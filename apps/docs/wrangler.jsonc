@@ -1,15 +1,13 @@
 {
   // The worker keeps its original name: it already owns these custom domains, and wrangler
   // replaces the worker's whole domain list on deploy, so every attached domain must be listed.
+  // beachside.sh and sandbarsdk.dev (+ www) go back here once their zones are on this account.
   "name": "sandbar-docs",
+  "account_id": "754c2fb8d1b8f134d9f8a1ddf9bf8fdc",
   "compatibility_date": "2026-09-25",
   "routes": [
     { "pattern": "beachside.run", "custom_domain": true },
     { "pattern": "www.beachside.run", "custom_domain": true },
-    { "pattern": "beachside.sh", "custom_domain": true },
-    { "pattern": "www.beachside.sh", "custom_domain": true },
-    { "pattern": "sandbarsdk.dev", "custom_domain": true },
-    { "pattern": "www.sandbarsdk.dev", "custom_domain": true },
   ],
   "assets": {
     "directory": "./dist",
