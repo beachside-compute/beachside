@@ -3,8 +3,8 @@
   // replaces the worker's whole domain list on deploy, so every attached domain must be listed.
   "name": "sandbar-docs",
   "compatibility_date": "2026-09-25",
-  // Static assets first; the worker only redirects /beta to https://beachsidecompute.com/beta/.
-  // No asset may exist at /beta/, or it would be served instead of the redirect.
+  // The worker only redirects /beta to https://beachsidecompute.com/beta/. It must run first for
+  // those paths: browser navigations to a missing asset get the 404 page without invoking it.
   "main": "./worker/index.ts",
   "routes": [
     { "pattern": "beachside.run", "custom_domain": true },
@@ -18,5 +18,6 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
+    "run_worker_first": ["/beta", "/beta/"],
   },
 }
