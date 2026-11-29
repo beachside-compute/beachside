@@ -200,17 +200,17 @@ Star on GitHub</a>
 <button type="button" data-pick="server" data-value="herdr" aria-pressed="false">Herdr</button>
 </div>
 <div role="group" aria-label="Provider" class="term-tabs" style="margin-left: auto">
-<button type="button" data-pick="provider" data-value="boxd" aria-pressed="true">boxd</button>
-<button type="button" data-pick="provider" data-value="freestyle" aria-pressed="false">Freestyle</button>
+<button type="button" data-pick="provider" data-value="boxd" aria-pressed="false">boxd</button>
+<button type="button" data-pick="provider" data-value="freestyle" aria-pressed="true">Freestyle</button>
 </div>
 </div>
 {sessions.map((s) => (
-<pre class="term-session" data-server={s.server} data-provider={s.provider} style="margin: 0; padding: 22px; min-height: 250px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere">{s.lines.map((line) => (<span style={`display: block; color: ${line.color}`}><span style="color: #FF86B7">{line.prompt}</span>{line.text}</span>))}</pre>
+<pre class="term-session" data-server={s.server} data-provider={s.provider} hidden={s.server !== "rex" || s.provider !== "freestyle"} style="margin: 0; padding: 22px; min-height: 250px; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere">{s.lines.map((line) => (<span style={`display: block; color: ${line.color}`}><span style="color: #FF86B7">{line.prompt}</span>{line.text}</span>))}</pre>
 ))}
 <div style="display: flex; align-items: center; gap: 10px; padding: 12px 22px; border-top: 1px solid rgba(255,255,255,0.08); font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #8189AE">
 <span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #1FB5A8"></span>
 <span style="color: #EAF2FF">ready · private to your tailnet</span>
-<span style="margin-left: auto">via <span class="term-provider">boxd</span></span>
+<span style="margin-left: auto">via <span class="term-provider">Freestyle</span></span>
 </div>
 </div>
 </div>
@@ -626,7 +626,7 @@ Star on GitHub</a>
   }
 
   // Terminal tabs: pick Rex or Herdr and boxd or Freestyle; one rendered session shows at a time.
-  const picked = { server: "rex", provider: "boxd" };
+  const picked = { server: "rex", provider: "freestyle" };
 
   // Ads pick the view like /remote/ does: ?for=, a utm_campaign containing rex or herdr
   // (for example "reddit-herdr-nov"), or #rex / #herdr. Rex stays the default.
