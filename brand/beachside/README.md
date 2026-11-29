@@ -6,4 +6,4 @@ It uses the striped sunset from `apps/docs/src/components/Logo.astro`, the docs 
 
 This is the Beachside product identity; parent-company assets are in `../beachside-compute/`.
 
-`src/beta-social-1200x630.html` is the source for the 1200 × 630 X / Open Graph link preview of the 1.0 beta page, now at https://beachsidecompute.com/beta/ (beachside.run/beta redirects there). It is published as `apps/docs/public/brand/beachside/beta-social-1200x630.png`, kept so earlier shares still show their preview, and copied to the `beachside-landing` repository. Render it at a 1200 × 630 viewport after its fonts load.
+`src/beta-social-1200x630.html` is the source for the 1200 × 630 X / Open Graph link preview of the 1.0 beta page (https://beachsidecompute.com/beta/, and the open source take at https://beachside.run/beta/). It is published as `apps/docs/public/brand/beachside/beta-social-1200x630.png`, used by both pages, and copied to the `beachside-landing` repository. Render it at a 1200 × 630 viewport after its fonts load.
