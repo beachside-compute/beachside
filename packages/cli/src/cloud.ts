@@ -7,7 +7,7 @@ import manifest from "../package.json" with { type: "json" };
 import { CloudConfig, resolveEnvReferences } from "./config";
 import type { Flags } from "./commands";
 import { noKeychain, storeFlag } from "./init";
-import { CliError, registerSecret, usage } from "./output";
+import { CliError, redact, registerSecret, usage } from "./output";
 import { renderRows, updateConfig } from "./profiles";
 import {
   keychainAvailable,
@@ -337,8 +337,10 @@ async function saveSignIn(
   return { store, previous };
 }
 
+type Forgotten = { revoked: boolean; keychainItemLeft: string | null };
+
 /** Best effort: end a session at the address that issued it, and remove a keychain item `login` made. */
-async function forget(session: Session, config: CloudConfig): Promise<boolean> {
+async function forget(session: Session, config: CloudConfig): Promise<Forgotten> {
   let revoked = false;
 
   try {
@@ -362,10 +364,11 @@ async function forget(session: Session, config: CloudConfig): Promise<boolean> {
     if (session.ctx.signal.aborted) throw cause;
   }
 
-  if (ownKeychainReference(config.token))
-    await removeFromKeychain(config.token, session.ctx.env, session.ctx.signal);
+  const removed =
+    !ownKeychainReference(config.token) ||
+    (await removeFromKeychain(config.token, session.ctx.env, session.ctx.signal));
 
-  return revoked;
+  return { revoked, keychainItemLeft: removed ? null : config.token };
 }
 
 export async function loginCommand(session: Session, flags: Flags): Promise<number> {
@@ -395,21 +398,26 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
     );
 
   const code = parsed.data;
+
+  // The device code redeems the sign-in; the user code is meant to be shown.
+  registerSecret(code.device_code);
   const page = code.verification_uri_complete ?? code.verification_uri;
   const opened = !flags.bool("no-browser") && canOpenBrowser(session);
 
   if (out.json)
     session.ctx.out.streams.stdout(
-      `${JSON.stringify({
-        ok: true,
-        data: {
-          state: "pending",
-          verificationUri: code.verification_uri,
-          verificationUriComplete: page,
-          userCode: formatCode(code.user_code),
-          expiresIn: code.expires_in,
-        },
-      })}\n`,
+      redact(
+        `${JSON.stringify({
+          ok: true,
+          data: {
+            state: "pending",
+            verificationUri: code.verification_uri,
+            verificationUriComplete: page,
+            userCode: formatCode(code.user_code),
+            expiresIn: code.expires_in,
+          },
+        })}\n`,
+      ),
     );
   else
     out.note(
@@ -466,7 +474,7 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
     return 0;
   }
 
-  const revoked = await forget(session, config);
+  const { revoked, keychainItemLeft } = await forget(session, config);
 
   await updateConfig(loaded.path, (raw) => {
     if (raw.cloud === undefined) return null;
@@ -476,10 +484,17 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
   });
 
   session.ctx.out.success(
-    { signedOut: true, url: config.url, revoked },
-    revoked
-      ? `signed out of ${config.url}`
-      : `signed out on this machine; ${config.url} could not be reached, so the session may still exist there until it expires`,
+    { signedOut: true, url: config.url, revoked, keychainItemLeft },
+    [
+      revoked
+        ? `signed out of ${config.url}`
+        : `signed out on this machine; ${config.url} could not be reached, so the session may still exist there until it expires`,
+      ...(keychainItemLeft
+        ? [
+            `note: the keychain item ${keychainItemLeft} could not be removed; delete it in your keychain`,
+          ]
+        : []),
+    ].join("\n"),
   );
 
   return 0;

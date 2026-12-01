@@ -1,5 +1,15 @@
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -320,3 +330,51 @@ test("logout ends the session, and still signs out when the server cannot be rea
   expect(again.code).toBe(0);
   expect(again.stdout).toContain("not signed in");
 });
+
+/** A secret-tool that keeps items as files and refuses anything it does not know. */
+async function fakeSecretTool(): Promise<{ bin: string; store: string }> {
+  const bin = join(dir, "bin");
+  const store = join(dir, "keyring");
+
+  await mkdir(bin, { recursive: true });
+  await mkdir(store, { recursive: true });
+  await writeFile(
+    join(bin, "secret-tool"),
+    `#!/bin/sh
+set -e
+action="$1"; shift
+case "$1" in --label=*) shift ;; esac
+[ "$1" = service ] && [ "$2" = beachside ] && [ "$3" = account ] || exit 2
+case "$action" in
+  store) cat > "${store}/$4" ;;
+  lookup) cat "${store}/$4" ;;
+  clear) rm "${store}/$4" ;;
+  *) exit 2 ;;
+esac
+`,
+  );
+  await chmod(join(bin, "secret-tool"), 0o755);
+
+  return { bin, store };
+}
+
+test.skipIf(process.platform === "darwin")(
+  "with --store keychain the session goes to the keychain, and logout removes it",
+  async () => {
+    const { bin, store } = await fakeSecretTool();
+    const env = { PATH: `${bin}:${process.env.PATH ?? ""}` };
+
+    expect((await cli(["login", "--no-browser", "--store", "keychain"], env)).code).toBe(0);
+    const reference = (await config()).cloud.token;
+
+    expect(reference).toMatch(/^keychain:\/\/beachside\/cloud\.token\.[0-9a-f]{8}$/);
+    expect(await readFile(join(store, reference.split("/").at(-1)), "utf8")).toBe(sessionToken);
+    expect((await cli(["whoami"], env)).code).toBe(0);
+
+    const out = await cli(["logout"], env);
+
+    expect(out.stdout).toContain("signed out of");
+    expect(out.stdout).not.toContain("could not be removed");
+    expect(await readdir(store)).toEqual([]);
+  },
+);
