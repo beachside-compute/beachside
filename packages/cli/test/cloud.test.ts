@@ -1,7 +1,10 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Each sign-in polls the fake server at its 1 second interval.
+setDefaultTimeout(20_000);
 
 const main = join(import.meta.dir, "..", "src", "main.ts");
 const sessionToken = "cloud-session-token-0123456789abcdef";

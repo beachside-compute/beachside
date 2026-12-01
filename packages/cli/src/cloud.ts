@@ -214,7 +214,7 @@ function openBrowser(url: string): void {
     process.platform === "darwin"
       ? ["open", [url]]
       : process.platform === "win32"
-        ? ["cmd", ["/c", "start", '""', url]]
+        ? ["rundll32", ["url.dll,FileProtocolHandler", url]]
         : ["xdg-open", [url]];
 
   try {
@@ -269,7 +269,7 @@ async function waitForApproval(
 
     if (error === "authorization_pending" && Date.now() < deadline) continue;
 
-    if (error === "slow_down" || response.status === 429) {
+    if ((error === "slow_down" || response.status === 429) && Date.now() < deadline) {
       interval += 5000;
       continue;
     }
@@ -277,7 +277,12 @@ async function waitForApproval(
     if (error === "access_denied")
       throw new CliError("FORBIDDEN", "The sign-in was denied in the browser", signInHint);
 
-    if (error === "expired_token" || error === "authorization_pending")
+    if (
+      error === "expired_token" ||
+      error === "authorization_pending" ||
+      error === "slow_down" ||
+      response.status === 429
+    )
       throw new CliError(
         "UNAUTHENTICATED",
         "The code expired before it was approved",
@@ -314,13 +319,20 @@ async function saveSignIn(
 
   let previous: CloudConfig | undefined;
 
-  await updateConfig(loaded.path, (raw) => {
-    previous = CloudConfig.safeParse(raw.cloud).data;
+  try {
+    // An existing file is made private before the token goes in; a new one is created 0600.
+    if (store === "config" && loaded.exists) await chmod(loaded.path, 0o600);
 
-    return { ...raw, cloud: { url, token: saved, ...(org && { org: org.id }) } };
-  });
+    await updateConfig(loaded.path, (raw) => {
+      previous = CloudConfig.safeParse(raw.cloud).data;
 
-  if (store === "config") await chmod(loaded.path, 0o600);
+      return { ...raw, cloud: { url, token: saved, ...(org && { org: org.id }) } };
+    });
+  } catch (cause) {
+    if (store === "keychain") await removeFromKeychain(saved, session.ctx.env, session.ctx.signal);
+
+    throw cause;
+  }
 
   return { store, previous };
 }
