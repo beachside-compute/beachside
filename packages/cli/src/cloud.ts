@@ -228,18 +228,22 @@ function openBrowser(url: string): void {
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((done, fail) => {
-    const timer = setTimeout(done, ms);
+    const interrupted = () => {
+      clearTimeout(timer);
+      fail(new CliError("INTERRUPTED", "Interrupted; not signed in"));
+    };
 
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        fail(new CliError("INTERRUPTED", "Interrupted; not signed in"));
-      },
-      { once: true },
-    );
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", interrupted);
+      done();
+    }, ms);
+
+    if (signal.aborted) interrupted();
+    else signal.addEventListener("abort", interrupted, { once: true });
   });
 }
+
+const maxPollInterval = 60_000;
 
 async function waitForApproval(
   session: Session,
@@ -247,10 +251,10 @@ async function waitForApproval(
   code: z.infer<typeof DeviceCode>,
 ): Promise<string> {
   const deadline = Date.now() + code.expires_in * 1000;
-  let interval = code.interval * 1000;
+  let interval = Math.min(code.interval * 1000, maxPollInterval);
 
   for (;;) {
-    await sleep(interval, session.ctx.signal);
+    await sleep(Math.max(0, Math.min(interval, deadline - Date.now())), session.ctx.signal);
 
     const response = await call(session, url, "/api/auth/device/token", {
       method: "POST",
@@ -270,7 +274,7 @@ async function waitForApproval(
     if (error === "authorization_pending" && Date.now() < deadline) continue;
 
     if ((error === "slow_down" || response.status === 429) && Date.now() < deadline) {
-      interval += 5000;
+      interval = Math.min(interval + 5000, maxPollInterval);
       continue;
     }
 
@@ -300,15 +304,11 @@ async function waitForApproval(
 /** Store the token the way `init` stores provider keys: beachside.json by default, or the keychain. */
 async function saveSignIn(
   session: Session,
-  flags: Flags,
+  store: "config" | "keychain",
   url: string,
   token: string,
   org: Org | null,
-): Promise<{ store: "config" | "keychain"; previous?: CloudConfig }> {
-  const store = storeFlag(flags) ?? "config";
-
-  if (store === "keychain" && !(await keychainAvailable(session.ctx.env))) throw noKeychain();
-
+): Promise<{ previous?: CloudConfig }> {
   const loaded = await session.config();
   let saved = token;
 
@@ -334,7 +334,7 @@ async function saveSignIn(
     throw cause;
   }
 
-  return { store, previous };
+  return { previous };
 }
 
 type Forgotten = { revoked: boolean; keychainItemLeft: string | null };
@@ -373,9 +373,12 @@ async function forget(session: Session, config: CloudConfig): Promise<Forgotten>
 
 export async function loginCommand(session: Session, flags: Flags): Promise<number> {
   if (flags.positionals.length) throw usage("login takes no arguments");
-  storeFlag(flags);
+  const store = storeFlag(flags) ?? "config";
   const url = cloudUrl(session.ctx.env);
   const { out } = session.ctx;
+
+  // Checked before the code is approved, so a missing keychain never strands a new session.
+  if (store === "keychain" && !(await keychainAvailable(session.ctx.env))) throw noKeychain();
 
   const started = await call(session, url, "/api/auth/device/code", {
     method: "POST",
@@ -433,11 +436,23 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
   const token = await waitForApproval(session, url, code);
 
   registerSecret(token);
-  const me = await fetchMe(session, url, token);
+  let me: Me;
+  let org: Org | null;
+  let previous: CloudConfig | undefined;
   const loaded = await session.config();
-  const kept = loaded.value.cloud?.url === url ? loaded.value.cloud.org : undefined;
-  const org = currentOrg(me, kept);
-  const { store, previous } = await saveSignIn(session, flags, url, token, org);
+
+  try {
+    me = await fetchMe(session, url, token);
+    const kept = loaded.value.cloud?.url === url ? loaded.value.cloud.org : undefined;
+
+    org = currentOrg(me, kept);
+    ({ previous } = await saveSignIn(session, store, url, token, org));
+  } catch (cause) {
+    // The new session was never saved, so it is ended rather than left live.
+    await forget(session, { url, token });
+
+    throw cause;
+  }
 
   // Signing in again replaces the earlier sign-in; its session ends where it was issued.
   if (previous) await forget(session, previous);

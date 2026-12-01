@@ -11,7 +11,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // Each sign-in polls the fake server at its 1 second interval.
 setDefaultTimeout(20_000);
@@ -73,8 +73,8 @@ beforeAll(async () => {
         return Response.json({
           device_code: "device-code-secret",
           user_code: "WDJBMJHT",
-          verification_uri: `${cloud.url.origin}/device`,
-          verification_uri_complete: `${cloud.url.origin}/device?user_code=WDJBMJHT`,
+          verification_uri: `${cloud.url.origin}/sign-in/device`,
+          verification_uri_complete: `${cloud.url.origin}/sign-in/device?user_code=WDJBMJHT`,
           expires_in: 600,
           interval: 1,
         });
@@ -179,7 +179,7 @@ test("login prints the address and code, waits for approval and keeps the sessio
   const login = await cli(["login", "--no-browser"]);
 
   expect(login.code).toBe(0);
-  expect(login.stderr).toContain(`open ${cloud.url.origin}/device`);
+  expect(login.stderr).toContain(`open ${cloud.url.origin}/sign-in/device`);
   expect(login.stderr).toContain("WDJB-MJHT");
   expect(login.stdout).toContain("signed in to");
   expect(login.stdout).toContain("current org: Riley's Org (rileys-org), owner");
@@ -205,8 +205,8 @@ test("login --json prints the code as data, then the result", async () => {
     data: {
       state: "pending",
       userCode: "WDJB-MJHT",
-      verificationUri: `${cloud.url.origin}/device`,
-      verificationUriComplete: `${cloud.url.origin}/device?user_code=WDJBMJHT`,
+      verificationUri: `${cloud.url.origin}/sign-in/device`,
+      verificationUriComplete: `${cloud.url.origin}/sign-in/device?user_code=WDJBMJHT`,
     },
   });
   expect(done).toMatchObject({
@@ -376,5 +376,18 @@ test.skipIf(process.platform === "darwin")(
     expect(out.stdout).toContain("signed out of");
     expect(out.stdout).not.toContain("could not be removed");
     expect(await readdir(store)).toEqual([]);
+  },
+);
+
+test.skipIf(process.platform === "darwin")(
+  "with --store keychain and no keychain, login stops before a code is issued",
+  async () => {
+    const login = await cli(["login", "--no-browser", "--store", "keychain"], {
+      PATH: dirname(process.execPath),
+    });
+
+    expect(login.code).not.toBe(0);
+    expect(login.stderr).toContain("no OS keychain");
+    expect(seen).toEqual([]);
   },
 );

@@ -14,8 +14,8 @@ beachside login
 The CLI prints an address and a short code:
 
 ```text
-To sign in, open https://cloud.beachsidecompute.com/device on any device and enter the code WDJB-MJHT
-or open https://cloud.beachsidecompute.com/device?user_code=WDJBMJHT
+To sign in, open https://cloud.beachsidecompute.com/sign-in/device on any device and enter the code WDJB-MJHT
+or open https://cloud.beachsidecompute.com/sign-in/device?user_code=WDJBMJHT
 The code expires in 10 minutes. Waiting for approval…
 ```
 
@@ -26,7 +26,7 @@ The code works once and expires after 10 minutes. If you deny it, or it expires,
 With `--json`, `login` prints one line as soon as the code is ready and a second when it finishes, so an agent can show the code to a person while it waits:
 
 ```json
-{"ok":true,"data":{"state":"pending","verificationUri":"https://cloud.beachsidecompute.com/device","verificationUriComplete":"https://cloud.beachsidecompute.com/device?user_code=WDJBMJHT","userCode":"WDJB-MJHT","expiresIn":600}}
+{"ok":true,"data":{"state":"pending","verificationUri":"https://cloud.beachsidecompute.com/sign-in/device","verificationUriComplete":"https://cloud.beachsidecompute.com/sign-in/device?user_code=WDJBMJHT","userCode":"WDJB-MJHT","expiresIn":600}}
 {"ok":true,"data":{"state":"signed_in","url":"https://cloud.beachsidecompute.com","user":{"id":"…","email":"you@example.com","name":"…"},"org":{"id":"org_…","slug":"you","name":"Your Org","role":"owner"},"store":"config","config":"…"}}
 ```
 
