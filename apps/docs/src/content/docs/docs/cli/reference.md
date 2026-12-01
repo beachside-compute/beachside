@@ -609,6 +609,71 @@ beachside board guard report --board fix-auth
 beachside board help   # every beachbar command
 ```
 
+## login
+
+Sign in to Beachside Cloud with a code you approve in a browser on any device (optional; no other command needs it).
+
+```sh
+beachside login [--store keychain|config] [--no-browser]
+```
+
+| Flag                         | Description                                                                        |
+| ---------------------------- | ---------------------------------------------------------------------------------- |
+| `--store <keychain\|config>` | Where the session goes: beachside.json (mode 0600, the default) or the OS keychain |
+| `--no-browser`               | Only print the address and code; never open a browser                              |
+
+Examples:
+
+```sh
+beachside login
+beachside login --store keychain
+beachside login --json   # one line with the code, one when it finishes
+```
+
+## logout
+
+Sign out of Beachside Cloud: end the session and remove it from this machine.
+
+```sh
+beachside logout
+```
+
+Examples:
+
+```sh
+beachside logout
+```
+
+## whoami
+
+Show the Beachside Cloud account you are signed in as, the current org and your role.
+
+```sh
+beachside whoami
+```
+
+Examples:
+
+```sh
+beachside whoami
+beachside whoami --json
+```
+
+## org
+
+List your Beachside Cloud orgs with your role in each, or pick the current one.
+
+```sh
+beachside org ls | use <slug>
+```
+
+Examples:
+
+```sh
+beachside org ls
+beachside org use sandcastle
+```
+
 ## providers
 
 List official providers, whether their adapter is installed and their credentials set.

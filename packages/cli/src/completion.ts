@@ -173,6 +173,15 @@ export async function complete(
       directive: 0,
     };
 
+  if (command.name === "org" && positionals.length === 0)
+    return {
+      candidates: [
+        { value: "ls", description: "List your orgs and your role in each" },
+        { value: "use", description: "Pick the current org" },
+      ],
+      directive: 0,
+    };
+
   if (command.name === "image") {
     if (positionals.length === 0)
       return { candidates: imageActions.map((action) => ({ value: action })), directive: 0 };

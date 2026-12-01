@@ -594,6 +594,34 @@
       "type": "string",
       "minLength": 1
     },
+    "cloud": {
+      "description": "The Beachside Cloud sign-in that `beachside login` writes and `beachside logout` removes",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "description": "The Beachside Cloud address that issued the session; the token is sent nowhere else"
+        },
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The session from `beachside login`: the value, or a keychain:// or other reference"
+        },
+        "org": {
+          "description": "The current org's id, set by `beachside org use`",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "url",
+        "token"
+      ],
+      "additionalProperties": false
+    },
     "projectSetups": {
       "description": "Also read setups from a checkout's .beachside/setup.json",
       "type": "boolean"
