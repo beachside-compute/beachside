@@ -1,0 +1,319 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const main = join(import.meta.dir, "..", "src", "main.ts");
+const sessionToken = "cloud-session-token-0123456789abcdef";
+
+let root: string;
+let dir: string;
+let cloud: ReturnType<typeof Bun.serve>;
+let other: ReturnType<typeof Bun.serve>;
+
+/** How the fake cloud answers the next sign-in: approve after one poll, deny, or let it expire. */
+let outcome: "approve" | "deny" | "expire" = "approve";
+let polls = 0;
+let sandcastleSlug = "sandcastle";
+let sessionValid = true;
+const seen: { server: string; path: string; auth: string | null }[] = [];
+
+function me() {
+  return {
+    user: { id: "user_1", email: "riley@example.com", name: "Riley Chen" },
+    orgs: [
+      {
+        id: "org_personal",
+        slug: "rileys-org",
+        name: "Riley's Org",
+        personal: true,
+        role: "owner",
+        previousSlugs: [],
+        color: "pink",
+      },
+      {
+        id: "org_sandcastle",
+        slug: sandcastleSlug,
+        name: "Sandcastle Labs",
+        personal: false,
+        role: "developer",
+        previousSlugs: sandcastleSlug === "sandcastle" ? [] : ["sandcastle"],
+        color: "aqua",
+      },
+    ],
+  };
+}
+
+beforeAll(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "beachside-cloud-")));
+  cloud = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      const auth = request.headers.get("authorization");
+      seen.push({ server: "cloud", path: pathname, auth });
+
+      if (pathname === "/api/auth/device/code") {
+        polls = 0;
+
+        return Response.json({
+          device_code: "device-code-secret",
+          user_code: "WDJBMJHT",
+          verification_uri: `${cloud.url.origin}/device`,
+          verification_uri_complete: `${cloud.url.origin}/device?user_code=WDJBMJHT`,
+          expires_in: 600,
+          interval: 1,
+        });
+      }
+
+      if (pathname === "/api/auth/device/token") {
+        polls++;
+
+        if (outcome === "deny") return Response.json({ error: "access_denied" }, { status: 400 });
+
+        if (outcome === "expire") return Response.json({ error: "expired_token" }, { status: 400 });
+
+        if (polls < 2) return Response.json({ error: "authorization_pending" }, { status: 400 });
+        sessionValid = true;
+
+        return Response.json({ access_token: sessionToken, token_type: "Bearer" });
+      }
+
+      if (auth !== `Bearer ${sessionToken}` || !sessionValid)
+        return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
+
+      if (pathname === "/api/me") return Response.json(me());
+
+      if (pathname === "/api/auth/sign-out") {
+        sessionValid = false;
+
+        return Response.json({ success: true });
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+  });
+
+  other = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      seen.push({
+        server: "other",
+        path: new URL(request.url).pathname,
+        auth: request.headers.get("authorization"),
+      });
+
+      return Response.json({ error: "nope" }, { status: 500 });
+    },
+  });
+});
+
+afterAll(async () => {
+  await cloud.stop(true);
+  await other.stop(true);
+  await rm(root, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  outcome = "approve";
+  sandcastleSlug = "sandcastle";
+  sessionValid = true;
+  seen.length = 0;
+  dir = await mkdtemp(join(root, "case-"));
+});
+
+async function cli(args: string[], env: Record<string, string> = {}) {
+  const child = Bun.spawn(["bun", main, ...args], {
+    cwd: dir,
+    env: {
+      PATH: process.env.PATH ?? "",
+      BEACHSIDE_TELEMETRY: "0",
+      HOME: dir,
+      BEACHSIDE_STATE_DIR: join(dir, "state"),
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      NO_PROXY: "127.0.0.1,localhost",
+      ...env,
+    },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+
+  // The session token never reaches the terminal, whatever the command.
+  expect(stdout).not.toContain(sessionToken);
+  expect(stderr).not.toContain(sessionToken);
+
+  return { code, stdout, stderr };
+}
+
+function configPath() {
+  return join(dir, ".config", "beachside", "beachside.json");
+}
+
+async function config() {
+  return JSON.parse(await readFile(configPath(), "utf8"));
+}
+
+test("login prints the address and code, waits for approval and keeps the session in beachside.json", async () => {
+  const login = await cli(["login", "--no-browser"]);
+
+  expect(login.code).toBe(0);
+  expect(login.stderr).toContain(`open ${cloud.url.origin}/device`);
+  expect(login.stderr).toContain("WDJB-MJHT");
+  expect(login.stdout).toContain("signed in to");
+  expect(login.stdout).toContain("current org: Riley's Org (rileys-org), owner");
+  expect((await config()).cloud).toEqual({
+    url: cloud.url.origin,
+    token: sessionToken,
+    org: "org_personal",
+  });
+  expect((await stat(configPath())).mode & 0o777).toBe(0o600);
+  expect(seen.find((call) => call.path === "/api/auth/device/token")?.auth).toBeNull();
+});
+
+test("login --json prints the code as data, then the result", async () => {
+  const login = await cli(["login", "--json"]);
+
+  const [pending, done] = login.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+
+  expect(pending).toMatchObject({
+    ok: true,
+    data: {
+      state: "pending",
+      userCode: "WDJB-MJHT",
+      verificationUri: `${cloud.url.origin}/device`,
+      verificationUriComplete: `${cloud.url.origin}/device?user_code=WDJBMJHT`,
+    },
+  });
+  expect(done).toMatchObject({
+    ok: true,
+    data: { state: "signed_in", user: { email: "riley@example.com" }, store: "config" },
+  });
+});
+
+test("a denied or expired code leaves the CLI signed out", async () => {
+  outcome = "deny";
+  const denied = await cli(["login", "--no-browser"]);
+
+  expect(denied.code).toBe(5);
+  expect(denied.stderr).toContain("denied");
+
+  outcome = "expire";
+  const expired = await cli(["login", "--no-browser"]);
+
+  expect(expired.code).toBe(5);
+  expect(expired.stderr).toContain("expired");
+  await expect(readFile(configPath(), "utf8")).rejects.toThrow();
+});
+
+test("whoami shows the account, org and role, and fails clearly when signed out or expired", async () => {
+  const before = await cli(["whoami"]);
+
+  expect(before.code).toBe(5);
+  expect(before.stderr).toContain("Not signed in to Beachside Cloud");
+  expect(before.stderr).toContain("beachside login");
+
+  await cli(["login", "--no-browser"]);
+  const who = await cli(["whoami", "--json"]);
+
+  expect(who.code).toBe(0);
+  expect(JSON.parse(who.stdout).data).toEqual({
+    url: cloud.url.origin,
+    user: { id: "user_1", email: "riley@example.com", name: "Riley Chen" },
+    org: { id: "org_personal", slug: "rileys-org", name: "Riley's Org", role: "owner" },
+  });
+
+  sessionValid = false;
+  const expired = await cli(["whoami"]);
+
+  expect(expired.code).toBe(5);
+  expect(expired.stderr).toContain("expired or was signed out");
+});
+
+test("org use stores the org's id, so a rename does not break it", async () => {
+  await cli(["login", "--no-browser"]);
+
+  const missing = await cli(["org", "use", "nowhere"]);
+
+  expect(missing.code).toBe(3);
+
+  expect((await cli(["org", "use", "sandcastle"])).code).toBe(0);
+  expect((await config()).cloud.org).toBe("org_sandcastle");
+
+  sandcastleSlug = "castle";
+  const list = await cli(["org", "ls", "--json"]);
+
+  expect(JSON.parse(list.stdout).data.orgs).toEqual([
+    {
+      id: "org_personal",
+      slug: "rileys-org",
+      name: "Riley's Org",
+      role: "owner",
+      personal: true,
+      current: false,
+    },
+    {
+      id: "org_sandcastle",
+      slug: "castle",
+      name: "Sandcastle Labs",
+      role: "developer",
+      personal: false,
+      current: true,
+    },
+  ]);
+  expect((await cli(["whoami"])).stdout).toContain("org: Sandcastle Labs (castle), developer");
+});
+
+test("the session is only sent to the address that issued it", async () => {
+  await cli(["login", "--no-browser"]);
+  seen.length = 0;
+
+  const elsewhere = await cli(["whoami"], { BEACHSIDE_CLOUD_URL: other.url.origin });
+
+  expect(elsewhere.code).toBe(5);
+  expect(elsewhere.stderr).toContain(`Signed in to ${cloud.url.origin}, not ${other.url.origin}`);
+  expect(seen).toEqual([]);
+
+  const plain = await cli(["whoami"], { BEACHSIDE_CLOUD_URL: "http://cloud.example.com" });
+
+  expect(plain.code).toBe(2);
+});
+
+test("logout ends the session, and still signs out when the server cannot be reached", async () => {
+  await cli(["login", "--no-browser"]);
+  const out = await cli(["logout"]);
+
+  expect(out.code).toBe(0);
+  expect(out.stdout).toContain("signed out of");
+  expect(sessionValid).toBe(false);
+  expect((await config()).cloud).toBeUndefined();
+
+  await cli(["login", "--no-browser"]);
+  const saved = await config();
+
+  await writeFile(
+    configPath(),
+    JSON.stringify({ ...saved, cloud: { ...saved.cloud, url: "http://127.0.0.1:9" } }),
+  );
+  const offline = await cli(["logout"], { BEACHSIDE_CLOUD_URL: "http://127.0.0.1:9" });
+
+  expect(offline.code).toBe(0);
+  expect(offline.stdout).toContain("may still exist");
+  expect((await config()).cloud).toBeUndefined();
+
+  const again = await cli(["logout"]);
+
+  expect(again.code).toBe(0);
+  expect(again.stdout).toContain("not signed in");
+});

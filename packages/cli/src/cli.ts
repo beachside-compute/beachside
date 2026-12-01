@@ -34,6 +34,7 @@ import { adapterCommand } from "./adapters";
 import { profileCommand } from "./profiles";
 import { brokerActions, brokerCommand, managedGroups } from "./broker";
 import { boardCommand } from "./board";
+import { loginCommand, logoutCommand, orgActions, orgCommand, whoamiCommand } from "./cloud";
 import { initCommand, initFlagSpecs, interactive } from "./init";
 import { gcCommand } from "./gc";
 import { complete, completionCommand, formatCompletion } from "./completion";
@@ -797,6 +798,62 @@ export const commands: readonly CommandSpec[] = [
     run: boardCommand,
   },
   {
+    name: "login",
+    summary:
+      "Sign in to Beachside Cloud with a code you approve in a browser on any device (optional; no other command needs it)",
+    usage: "beachside login [--store keychain|config] [--no-browser]",
+    flags: {
+      store: {
+        type: "string",
+        value: "keychain|config",
+        description:
+          "Where the session goes: beachside.json (mode 0600, the default) or the OS keychain",
+      },
+      "no-browser": {
+        type: "boolean",
+        description: "Only print the address and code; never open a browser",
+      },
+    },
+    passthrough: false,
+    remoteExit: false,
+    examples: [
+      "beachside login",
+      "beachside login --store keychain",
+      "beachside login --json   # one line with the code, one when it finishes",
+    ],
+    run: loginCommand,
+  },
+  {
+    name: "logout",
+    summary: "Sign out of Beachside Cloud: end the session and remove it from this machine",
+    usage: "beachside logout",
+    flags: {},
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside logout"],
+    run: logoutCommand,
+  },
+  {
+    name: "whoami",
+    summary: "Show the Beachside Cloud account you are signed in as, the current org and your role",
+    usage: "beachside whoami",
+    flags: {},
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside whoami", "beachside whoami --json"],
+    run: whoamiCommand,
+  },
+  {
+    name: "org",
+    summary: "List your Beachside Cloud orgs with your role in each, or pick the current one",
+    usage: "beachside org ls | use <slug>",
+    flags: {},
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside org ls", "beachside org use sandcastle"],
+    run: orgCommand,
+  },
+  {
     name: "providers",
     summary:
       "List official providers, whether their adapter is installed and their credentials set",
@@ -1227,9 +1284,11 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       signal: io.signal,
       stdin: io.stdin,
       terminal: io.stdinTerminal === true && io.stderrTerminal === true,
-      // `init` and `broker add` write the file, so a --config path that doesn't exist yet is fine.
+      // `init`, `login` and `broker add` write the file, so a --config path that doesn't exist yet is fine.
       createsConfig:
-        command.name === "init" || (command.name === "broker" && parsed.positionals[0] === "add"),
+        command.name === "init" ||
+        command.name === "login" ||
+        (command.name === "broker" && parsed.positionals[0] === "add"),
       flags: {
         json: out.json,
         profile: flags.string("profile"),
@@ -1279,6 +1338,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           adapter: ["add", "ls", "rm"],
           skill: ["show", "setup", "status", "remove"],
           broker: [...brokerActions, ...managedGroups],
+          org: orgActions,
         } satisfies Record<string, readonly string[]>;
 
         const first = flags.positionals[0];

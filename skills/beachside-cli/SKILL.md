@@ -125,6 +125,8 @@ beachside create --json --name agent --network internet --grant github --grant o
 beachside broker grant renew agent --ttl 4h --json   # before it expires; an expired grant cannot be renewed
 ```
 
+Signing in to Beachside Cloud is optional, and nothing else needs it. `beachside whoami --json` shows the account and current org; exit code 5 means not signed in. To sign in, run `beachside login --json`, show the person the `verificationUri` and `userCode` from its first line, and wait for its second line; only the person can approve the code.
+
 Copy results back before removing a sandbox: `beachside cp job-1:/home/user/out/report.json ./report.json`.
 
 ## Verify and report the result

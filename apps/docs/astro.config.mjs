@@ -109,6 +109,7 @@ export default defineConfig({
             { slug: "docs/cli/shell-and-agents" },
             { slug: "docs/cli/ci" },
             { slug: "docs/cli/rex", badge: "exp" },
+            { slug: "docs/cli/cloud" },
             { slug: "docs/cli/reference" },
           ],
         },
