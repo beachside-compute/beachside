@@ -1,11 +1,19 @@
-import type { ObservedSandboxRecord, SandboxReporter } from "beachside/reporting";
+import { ObservedSandboxRecord, type SandboxReporter } from "beachside/reporting";
+import { descriptor } from "./providers";
 import { SandboxRecord, type RecordKind, type StateStore } from "./store";
 
-const providerId = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** Labels within the cloud's limits; longer ones stay on this machine. */
+function boundedLabels(labels: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(labels)
+      .filter(([key, value]) => key.length >= 1 && key.length <= 128 && value.length <= 512)
+      .slice(0, 64),
+  );
+}
 
 /** The slice of a sandbox record Beachside Cloud keeps: no addons, setup, grant or board. */
 export function observedSandbox(record: SandboxRecord): ObservedSandboxRecord {
-  const reference = record.reference && {
+  const projected = record.reference && {
     version: record.reference.version,
     kind: record.reference.kind,
     provider: record.reference.provider,
@@ -15,15 +23,18 @@ export function observedSandbox(record: SandboxRecord): ObservedSandboxRecord {
     ownership: record.reference.ownership,
   };
 
+  // A reference with values beyond the cloud's limits is left out rather than losing the report.
+  const reference = ObservedSandboxRecord.shape.reference.safeParse(projected).data ?? null;
+
   return {
     format: 1,
     kind: "sandbox",
     name: record.name,
     status: record.status,
-    // A custom adapter module is named by its path, which stays on this machine.
-    provider: providerId.test(record.provider) ? record.provider : "custom",
+    // A custom adapter is named by its profile or module path, which stay on this machine.
+    provider: descriptor(record.provider) ? record.provider : "custom",
     createdAt: record.createdAt,
-    labels: record.labels,
+    labels: boundedLabels(record.labels),
     ...(record.image && record.image.length <= 512 && { image: record.image }),
     reference,
     ...(record.adopted && { adopted: true }),

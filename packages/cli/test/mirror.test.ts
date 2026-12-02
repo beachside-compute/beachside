@@ -112,3 +112,27 @@ test("a cloud that fails never fails the local write", async () => {
   expect(seen).toHaveLength(1);
   expect((await store.get("sandbox", "hello"))?.record.name).toBe("hello");
 });
+
+test("a custom adapter, an oversized label and a failing callback still leave a report", async () => {
+  const client = new StateClient({ url: cloud.url.origin, org: "org_one", token: () => "tok" });
+
+  const reporter = new SandboxReporter(client, () => {
+    throw new Error("callback failed");
+  });
+
+  const store = new MirroredStateStore(new FsStateStore(dir), reporter);
+  failing = true;
+  await store.create("sandbox", "first", { ...record, name: "first" });
+  await reporter.flush(2000);
+  failing = false;
+  await store.create("sandbox", "hello", {
+    ...record,
+    provider: "my-adapter",
+    labels: { team: "a", note: "x".repeat(600) },
+  });
+  await reporter.flush(2000);
+
+  expect(seen.at(-1)?.body).toMatchObject({
+    record: { name: "hello", provider: "custom", labels: { team: "a" } },
+  });
+});

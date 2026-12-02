@@ -12,7 +12,9 @@ export const ObservedSandboxRecord = z.strictObject({
   status: z.enum(["creating", "created", "unknown"]),
   provider: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
   createdAt: z.iso.datetime({ offset: true }),
-  labels: z.record(z.string().min(1).max(128), z.string().max(512)),
+  labels: z
+    .record(z.string().min(1).max(128), z.string().max(512))
+    .refine((labels) => Object.keys(labels).length <= 64),
   image: z.string().min(1).max(512).optional(),
   reference: z
     .strictObject({
@@ -21,7 +23,9 @@ export const ObservedSandboxRecord = z.strictObject({
       provider: z.string().min(1).max(128),
       scope: z.strictObject({
         authority: z.strictObject({ kind: z.string().min(1).max(64), id: z.string().max(512) }),
-        partition: z.record(z.string().min(1).max(64), z.string().max(512)),
+        partition: z
+          .record(z.string().min(1).max(64), z.string().max(512))
+          .refine((partition) => Object.keys(partition).length <= 32),
       }),
       nativeId: z.string().min(1).max(512),
       generation: z.string().min(1).max(512).optional(),
@@ -112,7 +116,7 @@ export class StateClient {
     await response.body?.cancel();
 
     const code: StateClientErrorCode =
-      response.status === 409
+      response.status === 409 || response.status === 412
         ? "CONFLICT"
         : response.status === 401
           ? "UNAUTHENTICATED"
@@ -203,14 +207,19 @@ export class SandboxReporter {
       try {
         await action();
       } catch (cause) {
-        this.onError(
+        const error =
           cause instanceof StateClientError
             ? cause
             : new StateClientError(
                 "REFUSED",
                 cause instanceof Error ? cause.message : String(cause),
-              ),
-        );
+              );
+
+        try {
+          this.onError(error);
+        } catch {
+          // A failing callback must not stop later reports or fail the caller.
+        }
       }
     });
   }
