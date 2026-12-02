@@ -11,6 +11,7 @@ import { FsStateStore, type SandboxRecord } from "../src/store";
 let dir: string;
 let cloud: ReturnType<typeof Bun.serve>;
 let failing = false;
+let hanging = false;
 const seen: { method: string; path: string; auth: string | null; body: unknown }[] = [];
 
 beforeAll(() => {
@@ -25,6 +26,8 @@ beforeAll(() => {
         auth: request.headers.get("authorization"),
         body: request.method === "PUT" ? await request.json() : null,
       });
+
+      if (hanging) await Bun.sleep(3000);
 
       if (failing) return Response.json({ error: { code: "internal" } }, { status: 500 });
 
@@ -42,6 +45,7 @@ afterAll(async () => {
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "beachside-mirror-"));
   failing = false;
+  hanging = false;
   seen.length = 0;
 });
 
@@ -135,4 +139,16 @@ test("a custom adapter, an oversized label and a failing callback still leave a 
   expect(seen.at(-1)?.body).toMatchObject({
     record: { name: "hello", provider: "custom", labels: { team: "a" } },
   });
+});
+
+test("a flush that times out stops sending, so the CLI can exit", async () => {
+  hanging = true;
+  const { store, reporter } = mirrored();
+  await store.create("sandbox", "hello", record);
+  await store.remove("sandbox", "hello");
+  const started = Date.now();
+
+  expect(await reporter.flush(100)).toBe(false);
+  expect(Date.now() - started).toBeLessThan(1000);
+  expect(seen.map((call) => call.method)).toEqual(["PUT"]);
 });

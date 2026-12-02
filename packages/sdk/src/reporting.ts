@@ -86,7 +86,12 @@ export class StateClient {
 
   private async call(
     url: URL,
-    init: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+    init: {
+      method?: string;
+      body?: unknown;
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<Response> {
     this.token ??= Promise.resolve(this.options.token());
     let response: Response;
@@ -102,7 +107,10 @@ export class StateClient {
           ...init.headers,
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 5000),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(this.options.timeoutMs ?? 5000),
+          ...(init.signal ? [init.signal] : []),
+        ]),
         redirect: "error",
       });
     } catch (cause) {
@@ -148,9 +156,11 @@ export class StateClient {
   async put(
     record: ObservedSandboxRecord,
     condition: { create?: true; version?: string } = {},
+    signal?: AbortSignal,
   ): Promise<{ version: string }> {
     const response = await this.call(this.address(record.kind, record.name), {
       method: "PUT",
+      signal,
       body: { record: ObservedSandboxRecord.parse(record) },
       headers: {
         ...(condition.create && { "if-none-match": "*" }),
@@ -163,9 +173,15 @@ export class StateClient {
     return z.object({ version: z.string().min(1) }).parse(await response.json());
   }
 
-  async remove(kind: StateRecordKind, name: string, version?: string): Promise<void> {
+  async remove(
+    kind: StateRecordKind,
+    name: string,
+    version?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const response = await this.call(this.address(kind, name), {
       method: "DELETE",
+      signal,
       ...(version && { headers: { "if-match": version } }),
     });
 
@@ -196,6 +212,7 @@ export class StateClient {
  */
 export class SandboxReporter {
   private queue: Promise<void> = Promise.resolve();
+  private readonly stopped = new AbortController();
 
   constructor(
     private readonly client: StateClient,
@@ -204,6 +221,8 @@ export class SandboxReporter {
 
   private enqueue(action: () => Promise<void>): void {
     this.queue = this.queue.then(async () => {
+      if (this.stopped.signal.aborted) return;
+
       try {
         await action();
       } catch (cause) {
@@ -227,23 +246,33 @@ export class SandboxReporter {
   /** The record as it is now. */
   report(record: ObservedSandboxRecord): void {
     this.enqueue(async () => {
-      await this.client.put(record);
+      await this.client.put(record, {}, this.stopped.signal);
     });
   }
 
   removed(name: string): void {
-    this.enqueue(() => this.client.remove("sandbox", name));
+    this.enqueue(() => this.client.remove("sandbox", name, undefined, this.stopped.signal));
   }
 
-  /** Waits for the reports sent so far, at most `timeoutMs`. */
-  async flush(timeoutMs: number): Promise<void> {
+  /**
+   * Waits up to `timeoutMs` for the reports sent so far, then abandons any still in flight and
+   * stops sending, so nothing is written after the caller has finished. Answers whether all of
+   * them were sent.
+   */
+  async flush(timeoutMs: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      this.queue,
-      new Promise<void>((done) => {
-        timer = setTimeout(done, timeoutMs);
+
+    const drained = await Promise.race([
+      this.queue.then(() => true),
+      new Promise<false>((done) => {
+        timer = setTimeout(() => done(false), timeoutMs);
       }),
     ]);
+
     clearTimeout(timer);
+
+    if (!drained) this.stopped.abort();
+
+    return drained;
   }
 }

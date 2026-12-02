@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod } from "node:fs/promises";
 import { hostname } from "node:os";
-import { SandboxReporter, StateClient, StateClientError } from "beachside/reporting";
+import { SandboxReporter, StateClient } from "beachside/reporting";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import { CloudConfig, resolveEnvReferences } from "./config";
@@ -162,9 +162,9 @@ async function signedIn(session: Session): Promise<SignedIn> {
 
 /** Whether `BEACHSIDE_CLOUD_REPORTING` or `cloud.reporting` turns fleet reporting off. */
 function reportingOff(env: Session["ctx"]["env"], config: CloudConfig): boolean {
-  const setting = env.BEACHSIDE_CLOUD_REPORTING?.toLowerCase();
+  const setting = env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase();
 
-  return config.reporting === false || setting === "0" || setting === "false" || setting === "off";
+  return config.reporting === false || ["0", "false", "off", "no", "n"].includes(setting ?? "");
 }
 
 /**
@@ -195,11 +195,15 @@ export async function cloudReporter(session: Session): Promise<SandboxReporter |
 
   let warned = false;
 
+  // One note per command: an expired session or a refused report is worth fixing. An unreachable
+  // cloud is not, so an offline laptop stays quiet.
   return new SandboxReporter(client, (error) => {
-    if (warned || !(error instanceof StateClientError) || error.code !== "UNAUTHENTICATED") return;
+    if (warned || error.code === "UNAVAILABLE" || error.code === "CONFLICT") return;
     warned = true;
     session.ctx.out.note(
-      "warning: sandboxes are not reaching your Beachside Cloud fleet: the session has expired; run `beachside login`",
+      error.code === "UNAUTHENTICATED"
+        ? "warning: sandboxes are not reaching your Beachside Cloud fleet: the session has expired; run `beachside login`"
+        : `warning: Beachside Cloud did not take this sandbox's fleet report (${error.message}); \`beachside whoami\` shows the org it goes to`,
     );
   });
 }
