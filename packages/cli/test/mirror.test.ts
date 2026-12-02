@@ -6,7 +6,7 @@ import { SandboxReporter, StateClient } from "beachside/reporting";
 // Loads the CLI modules in the order the CLI does; the store and config modules import each other.
 import "../src/session";
 import { MirroredStateStore } from "../src/mirror";
-import { FsStateStore, type SandboxRecord } from "../src/store";
+import { FsStateStore, newSandboxId, sandboxId, type SandboxRecord } from "../src/store";
 
 let dir: string;
 let cloud: ReturnType<typeof Bun.serve>;
@@ -33,7 +33,10 @@ beforeAll(() => {
 
       if (request.method === "DELETE") return new Response(null, { status: 204 });
 
-      return Response.json({ version: `v${seen.length}` }, { status: 201 });
+      return Response.json(
+        { id: `sbx_cloud${seen.length}`, version: `v${seen.length}` },
+        { status: 201 },
+      );
     },
   });
 });
@@ -87,10 +90,13 @@ test("each sandbox write is mirrored in order, without setup, grant or profile",
   await store.remove("sandbox", "hello");
   await reporter.flush(2000);
 
+  const path = `/api/orgs/org_one/state/sandbox/${sandboxId(record)}`;
+
+  expect(path).toMatch(/\/sbx_[0-9a-z]{26}$/);
   expect(seen.map((call) => `${call.method} ${call.path}`)).toEqual([
-    "PUT /api/orgs/org_one/state/sandbox/hello",
-    "PUT /api/orgs/org_one/state/sandbox/hello",
-    "DELETE /api/orgs/org_one/state/sandbox/hello",
+    `PUT ${path}`,
+    `PUT ${path}`,
+    `DELETE ${path}`,
   ]);
   expect(seen[0]?.auth).toBe("Bearer tok");
   expect(seen[1]?.body).toEqual({
@@ -111,8 +117,8 @@ test("a cloud that fails never fails the local write", async () => {
   failing = true;
   const { store, reporter } = mirrored();
   await store.create("sandbox", "hello", record);
-  await reporter.flush(2000);
 
+  expect(await reporter.flush(2000)).toBe(false);
   expect(seen).toHaveLength(1);
   expect((await store.get("sandbox", "hello"))?.record.name).toBe("hello");
 });
@@ -151,4 +157,21 @@ test("a flush that times out stops sending, so the CLI can exit", async () => {
   expect(await reporter.flush(100)).toBe(false);
   expect(Date.now() - started).toBeLessThan(1000);
   expect(seen.map((call) => call.method)).toEqual(["PUT"]);
+});
+
+test("a reused name reports a new sandbox, and the old one's removal leaves it alone", async () => {
+  const { store, reporter } = mirrored();
+  const first = { ...record, id: newSandboxId() };
+  await store.create("sandbox", "hello", first);
+  await store.remove("sandbox", "hello");
+  const second = { ...record, id: newSandboxId() };
+  await store.create("sandbox", "hello", second);
+
+  expect(await reporter.flush(2000)).toBe(true);
+  expect(seen.map((call) => `${call.method} ${call.path.split("/").at(-1)}`)).toEqual([
+    `PUT ${first.id}`,
+    `DELETE ${first.id}`,
+    `PUT ${second.id}`,
+  ]);
+  expect(first.id).not.toBe(second.id);
 });

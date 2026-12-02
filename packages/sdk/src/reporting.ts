@@ -39,6 +39,12 @@ export type ObservedSandboxRecord = z.infer<typeof ObservedSandboxRecord>;
 
 export type StateRecordKind = ObservedSandboxRecord["kind"];
 
+/**
+ * The client's own id for a record, such as the CLI's `sbx_…`. Unlike a name it is never reused,
+ * so a record from another machine or a removed sandbox's late report cannot land on this one.
+ */
+export const RecordRef = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
+
 export type StateClientOptions = {
   /** The Beachside Cloud origin that issued the token; the token is sent nowhere else. */
   url: string;
@@ -67,16 +73,17 @@ export class StateClientError extends Error {
 
 /**
  * The state store contract over HTTP: per-record get, create, compare-and-swap, unconditional
- * put and remove, for the caller's own records in one org.
+ * put and remove, for the caller's own records in one org, addressed by the client's ref. The
+ * cloud gives each record an id of its own, returned as `id`.
  */
 export class StateClient {
   private token?: Promise<string>;
 
   constructor(private readonly options: StateClientOptions) {}
 
-  private address(kind: StateRecordKind, name?: string, query?: URLSearchParams): URL {
+  private address(kind: StateRecordKind, ref?: string, query?: URLSearchParams): URL {
     const org = encodeURIComponent(this.options.org);
-    const path = `/api/orgs/${org}/state/${kind}${name === undefined ? "" : `/${encodeURIComponent(name)}`}`;
+    const path = `/api/orgs/${org}/state/${kind}${ref === undefined ? "" : `/${encodeURIComponent(RecordRef.parse(ref))}`}`;
     const url = new URL(path, this.options.url);
 
     if (query) url.search = query.toString();
@@ -141,24 +148,25 @@ export class StateClient {
 
   async get(
     kind: StateRecordKind,
-    name: string,
-  ): Promise<{ record: ObservedSandboxRecord; version: string } | null> {
-    const response = await this.call(this.address(kind, name));
+    ref: string,
+  ): Promise<{ id: string; record: ObservedSandboxRecord; version: string } | null> {
+    const response = await this.call(this.address(kind, ref));
 
     if (response.status === 404) return null;
 
     return z
-      .object({ record: ObservedSandboxRecord, version: z.string().min(1) })
+      .object({ id: z.string().min(1), record: ObservedSandboxRecord, version: z.string().min(1) })
       .parse(await response.json());
   }
 
-  /** `create` claims the name; `version` compares and swaps; neither writes unconditionally. */
+  /** `create` claims the ref; `version` compares and swaps; neither writes unconditionally. */
   async put(
+    ref: string,
     record: ObservedSandboxRecord,
     condition: { create?: true; version?: string } = {},
     signal?: AbortSignal,
-  ): Promise<{ version: string }> {
-    const response = await this.call(this.address(record.kind, record.name), {
+  ): Promise<{ id: string; version: string }> {
+    const response = await this.call(this.address(record.kind, ref), {
       method: "PUT",
       signal,
       body: { record: ObservedSandboxRecord.parse(record) },
@@ -170,16 +178,18 @@ export class StateClient {
 
     if (response.status === 404) throw new StateClientError("REFUSED", "No such org", 404);
 
-    return z.object({ version: z.string().min(1) }).parse(await response.json());
+    return z
+      .object({ id: z.string().min(1), version: z.string().min(1) })
+      .parse(await response.json());
   }
 
   async remove(
     kind: StateRecordKind,
-    name: string,
+    ref: string,
     version?: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const response = await this.call(this.address(kind, name), {
+    const response = await this.call(this.address(kind, ref), {
       method: "DELETE",
       signal,
       ...(version && { headers: { "if-match": version } }),
@@ -192,7 +202,7 @@ export class StateClient {
     kind: StateRecordKind,
     cursor?: string,
     limit?: number,
-  ): Promise<{ names: string[]; cursor?: string }> {
+  ): Promise<{ refs: string[]; cursor?: string }> {
     const query = new URLSearchParams();
 
     if (cursor) query.set("cursor", cursor);
@@ -201,7 +211,7 @@ export class StateClient {
     const response = await this.call(this.address(kind, undefined, query));
 
     return z
-      .object({ names: z.array(z.string()), cursor: z.string().optional() })
+      .object({ refs: z.array(z.string()), cursor: z.string().optional() })
       .parse(await response.json());
   }
 }
@@ -213,6 +223,7 @@ export class StateClient {
 export class SandboxReporter {
   private queue: Promise<void> = Promise.resolve();
   private readonly stopped = new AbortController();
+  private failed = false;
 
   constructor(
     private readonly client: StateClient,
@@ -226,6 +237,8 @@ export class SandboxReporter {
       try {
         await action();
       } catch (cause) {
+        this.failed = true;
+
         const error =
           cause instanceof StateClientError
             ? cause
@@ -243,21 +256,22 @@ export class SandboxReporter {
     });
   }
 
-  /** The record as it is now. */
-  report(record: ObservedSandboxRecord): void {
+  /** The record as it is now, under the client's ref for it. */
+  report(ref: string, record: ObservedSandboxRecord): void {
     this.enqueue(async () => {
-      await this.client.put(record, {}, this.stopped.signal);
+      await this.client.put(ref, record, {}, this.stopped.signal);
     });
   }
 
-  removed(name: string): void {
-    this.enqueue(() => this.client.remove("sandbox", name, undefined, this.stopped.signal));
+  /** The sandbox with this ref is gone; a later sandbox with the same name has another ref. */
+  removed(ref: string): void {
+    this.enqueue(() => this.client.remove("sandbox", ref, undefined, this.stopped.signal));
   }
 
   /**
    * Waits up to `timeoutMs` for the reports sent so far, then abandons any still in flight and
-   * stops sending, so nothing is written after the caller has finished. Answers whether all of
-   * them were sent.
+   * stops sending, so nothing is written after the caller has finished. Answers whether every
+   * report so far was delivered and accepted.
    */
   async flush(timeoutMs: number): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -273,6 +287,6 @@ export class SandboxReporter {
 
     if (!drained) this.stopped.abort();
 
-    return drained;
+    return drained && !this.failed;
   }
 }

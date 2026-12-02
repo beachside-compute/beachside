@@ -101,6 +101,7 @@ import {
   checkName,
   generatedName,
   listAll,
+  newSandboxId,
   RecordName,
   type SandboxRecord,
   type SnapshotRecord,
@@ -419,7 +420,7 @@ async function claimName(
 ): Promise<Versioned> {
   for (let attempt = 0; ; attempt++) {
     const name = requested ? checkName(requested) : generatedName();
-    const full = { ...record, name };
+    const full = { ...record, id: newSandboxId(), name };
 
     try {
       const { version } = await store.create("sandbox", name, full);

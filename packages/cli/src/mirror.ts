@@ -1,6 +1,6 @@
 import { ObservedSandboxRecord, type SandboxReporter } from "beachside/reporting";
 import { descriptor } from "./providers";
-import { SandboxRecord, type RecordKind, type StateStore } from "./store";
+import { SandboxRecord, sandboxId, type RecordKind, type StateStore } from "./store";
 
 /** Labels within the cloud's limits; longer ones stay on this machine. */
 function boundedLabels(labels: Record<string, string>): Record<string, string> {
@@ -58,7 +58,7 @@ export class MirroredStateStore implements StateStore {
   create: StateStore["create"] = async (kind, name, record) => {
     const written = await this.local.create(kind, name, record);
 
-    if (kind === "sandbox") this.reporter.report(observedSandbox(SandboxRecord.parse(record)));
+    if (kind === "sandbox") this.report(SandboxRecord.parse(record));
 
     return written;
   };
@@ -66,14 +66,19 @@ export class MirroredStateStore implements StateStore {
   update: StateStore["update"] = async (kind, name, record, version) => {
     const written = await this.local.update(kind, name, record, version);
 
-    if (kind === "sandbox") this.reporter.report(observedSandbox(SandboxRecord.parse(record)));
+    if (kind === "sandbox") this.report(SandboxRecord.parse(record));
 
     return written;
   };
 
   async remove(kind: RecordKind, name: string, version?: string): Promise<void> {
+    const removed = kind === "sandbox" ? await this.local.get(kind, name) : null;
     await this.local.remove(kind, name, version);
 
-    if (kind === "sandbox") this.reporter.removed(name);
+    if (removed) this.reporter.removed(sandboxId(SandboxRecord.parse(removed.record)));
+  }
+
+  private report(record: SandboxRecord): void {
+    this.reporter.report(sandboxId(record), observedSandbox(record));
   }
 }
