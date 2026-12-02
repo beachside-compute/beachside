@@ -254,6 +254,19 @@ test("whoami shows the account, org and role, and fails clearly when signed out 
   expect(expired.stderr).toContain("expired or was signed out");
 });
 
+test("signing in again keeps the reporting opt-out", async () => {
+  await cli(["login", "--no-browser"]);
+  const saved = await config();
+
+  await writeFile(
+    configPath(),
+    JSON.stringify({ ...saved, cloud: { ...saved.cloud, reporting: false } }),
+  );
+  await cli(["login", "--no-browser"]);
+
+  expect((await config()).cloud.reporting).toBe(false);
+});
+
 test("org use stores the org's id, so a rename does not break it", async () => {
   await cli(["login", "--no-browser"]);
 

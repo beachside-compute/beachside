@@ -375,7 +375,15 @@ async function saveSignIn(
     await updateConfig(loaded.path, (raw) => {
       previous = CloudConfig.safeParse(raw.cloud).data;
 
-      return { ...raw, cloud: { url, token: saved, ...(org && { org: org.id }) } };
+      return {
+        ...raw,
+        cloud: {
+          url,
+          token: saved,
+          ...(org && { org: org.id }),
+          ...(previous?.reporting !== undefined && { reporting: previous.reporting }),
+        },
+      };
     });
   } catch (cause) {
     if (store === "keychain") await removeFromKeychain(saved, session.ctx.env, session.ctx.signal);
