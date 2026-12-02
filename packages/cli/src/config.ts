@@ -97,6 +97,12 @@ export const CloudConfig = z.strictObject({
     .max(64)
     .optional()
     .describe("The current org's id, set by `beachside org use`"),
+  reporting: z
+    .boolean()
+    .optional()
+    .describe(
+      "false stops reporting sandboxes to the current org's fleet; BEACHSIDE_CLOUD_REPORTING=0 does the same",
+    ),
 });
 
 export type CloudConfig = z.infer<typeof CloudConfig>;

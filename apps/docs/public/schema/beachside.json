@@ -614,6 +614,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "reporting": {
+          "description": "false stops reporting sandboxes to the current org's fleet; BEACHSIDE_CLOUD_REPORTING=0 does the same",
+          "type": "boolean"
         }
       },
       "required": [
