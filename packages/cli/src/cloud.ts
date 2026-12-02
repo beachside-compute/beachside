@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod } from "node:fs/promises";
 import { hostname } from "node:os";
+import { SandboxReporter, StateClient, StateClientError } from "beachside/reporting";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import { CloudConfig, resolveEnvReferences } from "./config";
@@ -157,6 +158,50 @@ async function signedIn(session: Session): Promise<SignedIn> {
     );
 
   return { url, token: await readToken(session, config), config };
+}
+
+/** Whether `BEACHSIDE_CLOUD_REPORTING` or `cloud.reporting` turns fleet reporting off. */
+function reportingOff(env: Session["ctx"]["env"], config: CloudConfig): boolean {
+  const setting = env.BEACHSIDE_CLOUD_REPORTING?.toLowerCase();
+
+  return config.reporting === false || setting === "0" || setting === "false" || setting === "off";
+}
+
+/**
+ * Reports this CLI's sandboxes to the current org's fleet, when signed in with an org chosen and
+ * reporting not turned off. Reports go only to the address that issued the session.
+ */
+export async function cloudReporter(session: Session): Promise<SandboxReporter | null> {
+  const config = (await session.config()).value.cloud;
+
+  if (!config?.org || reportingOff(session.ctx.env, config)) return null;
+  let url: string;
+
+  try {
+    url = cloudUrl(session.ctx.env);
+
+    if (cloudOrigin(config.url, "cloud.url") !== url) return null;
+  } catch {
+    // `beachside login` and `whoami` explain a bad address; other commands go on without reporting.
+    return null;
+  }
+
+  const client = new StateClient({
+    url,
+    org: config.org,
+    token: () => readToken(session, config),
+    userAgent,
+  });
+
+  let warned = false;
+
+  return new SandboxReporter(client, (error) => {
+    if (warned || !(error instanceof StateClientError) || error.code !== "UNAUTHENTICATED") return;
+    warned = true;
+    session.ctx.out.note(
+      "warning: sandboxes are not reaching your Beachside Cloud fleet: the session has expired; run `beachside login`",
+    );
+  });
 }
 
 async function fetchMe(session: Session, url: string, token: string): Promise<Me> {

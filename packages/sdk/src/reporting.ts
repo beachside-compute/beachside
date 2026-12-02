@@ -1,0 +1,240 @@
+import { z } from "zod";
+
+/**
+ * What the CLI and SDK report to Beachside Cloud about a sandbox they created: a slice of the
+ * CLI's sandbox record. It carries the provider's reference and labels, never keys, tokens,
+ * commands or output.
+ */
+export const ObservedSandboxRecord = z.strictObject({
+  format: z.literal(1),
+  kind: z.literal("sandbox"),
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  status: z.enum(["creating", "created", "unknown"]),
+  provider: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+  createdAt: z.iso.datetime({ offset: true }),
+  labels: z.record(z.string().min(1).max(128), z.string().max(512)),
+  image: z.string().min(1).max(512).optional(),
+  reference: z
+    .strictObject({
+      version: z.literal(1),
+      kind: z.literal("sandbox"),
+      provider: z.string().min(1).max(128),
+      scope: z.strictObject({
+        authority: z.strictObject({ kind: z.string().min(1).max(64), id: z.string().max(512) }),
+        partition: z.record(z.string().min(1).max(64), z.string().max(512)),
+      }),
+      nativeId: z.string().min(1).max(512),
+      generation: z.string().min(1).max(512).optional(),
+      ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+    })
+    .nullable(),
+  adopted: z.literal(true).optional(),
+});
+
+export type ObservedSandboxRecord = z.infer<typeof ObservedSandboxRecord>;
+
+export type StateRecordKind = ObservedSandboxRecord["kind"];
+
+export type StateClientOptions = {
+  /** The Beachside Cloud origin that issued the token; the token is sent nowhere else. */
+  url: string;
+  /** The org's id. */
+  org: string;
+  /** The session or API token, read when the first call needs it. */
+  token: () => string | Promise<string>;
+  userAgent?: string;
+  /** Per call; defaults to 5 seconds. */
+  timeoutMs?: number;
+  fetch?: typeof fetch;
+};
+
+export type StateClientErrorCode = "CONFLICT" | "UNAUTHENTICATED" | "REFUSED" | "UNAVAILABLE";
+
+export class StateClientError extends Error {
+  constructor(
+    readonly code: StateClientErrorCode,
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+    this.name = "StateClientError";
+  }
+}
+
+/**
+ * The state store contract over HTTP: per-record get, create, compare-and-swap, unconditional
+ * put and remove, for the caller's own records in one org.
+ */
+export class StateClient {
+  private token?: Promise<string>;
+
+  constructor(private readonly options: StateClientOptions) {}
+
+  private address(kind: StateRecordKind, name?: string, query?: URLSearchParams): URL {
+    const org = encodeURIComponent(this.options.org);
+    const path = `/api/orgs/${org}/state/${kind}${name === undefined ? "" : `/${encodeURIComponent(name)}`}`;
+    const url = new URL(path, this.options.url);
+
+    if (query) url.search = query.toString();
+
+    return url;
+  }
+
+  private async call(
+    url: URL,
+    init: { method?: string; body?: unknown; headers?: Record<string, string> } = {},
+  ): Promise<Response> {
+    this.token ??= Promise.resolve(this.options.token());
+    let response: Response;
+
+    try {
+      response = await (this.options.fetch ?? fetch)(url, {
+        method: init.method ?? "GET",
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${await this.token}`,
+          ...(this.options.userAgent && { "user-agent": this.options.userAgent }),
+          ...(init.body !== undefined && { "content-type": "application/json" }),
+          ...init.headers,
+        },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 5000),
+        redirect: "error",
+      });
+    } catch (cause) {
+      throw new StateClientError(
+        "UNAVAILABLE",
+        `Cannot reach Beachside Cloud: ${cause instanceof Error ? cause.message : String(cause)}`,
+      );
+    }
+
+    if (response.ok || response.status === 404) return response;
+    await response.body?.cancel();
+
+    const code: StateClientErrorCode =
+      response.status === 409
+        ? "CONFLICT"
+        : response.status === 401
+          ? "UNAUTHENTICATED"
+          : response.status >= 500 || response.status === 429
+            ? "UNAVAILABLE"
+            : "REFUSED";
+
+    throw new StateClientError(
+      code,
+      `Beachside Cloud answered ${response.status}`,
+      response.status,
+    );
+  }
+
+  async get(
+    kind: StateRecordKind,
+    name: string,
+  ): Promise<{ record: ObservedSandboxRecord; version: string } | null> {
+    const response = await this.call(this.address(kind, name));
+
+    if (response.status === 404) return null;
+
+    return z
+      .object({ record: ObservedSandboxRecord, version: z.string().min(1) })
+      .parse(await response.json());
+  }
+
+  /** `create` claims the name; `version` compares and swaps; neither writes unconditionally. */
+  async put(
+    record: ObservedSandboxRecord,
+    condition: { create?: true; version?: string } = {},
+  ): Promise<{ version: string }> {
+    const response = await this.call(this.address(record.kind, record.name), {
+      method: "PUT",
+      body: { record: ObservedSandboxRecord.parse(record) },
+      headers: {
+        ...(condition.create && { "if-none-match": "*" }),
+        ...(condition.version && { "if-match": condition.version }),
+      },
+    });
+
+    if (response.status === 404) throw new StateClientError("REFUSED", "No such org", 404);
+
+    return z.object({ version: z.string().min(1) }).parse(await response.json());
+  }
+
+  async remove(kind: StateRecordKind, name: string, version?: string): Promise<void> {
+    const response = await this.call(this.address(kind, name), {
+      method: "DELETE",
+      ...(version && { headers: { "if-match": version } }),
+    });
+
+    await response.body?.cancel();
+  }
+
+  async list(
+    kind: StateRecordKind,
+    cursor?: string,
+    limit?: number,
+  ): Promise<{ names: string[]; cursor?: string }> {
+    const query = new URLSearchParams();
+
+    if (cursor) query.set("cursor", cursor);
+
+    if (limit) query.set("limit", String(limit));
+    const response = await this.call(this.address(kind, undefined, query));
+
+    return z
+      .object({ names: z.array(z.string()), cursor: z.string().optional() })
+      .parse(await response.json());
+  }
+}
+
+/**
+ * Fire-and-forget reporting: writes run one at a time in the order given, and a failure is
+ * passed to `onError` and never thrown, so reporting cannot block or fail the work it reports.
+ */
+export class SandboxReporter {
+  private queue: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly client: StateClient,
+    private readonly onError: (error: StateClientError) => void = () => {},
+  ) {}
+
+  private enqueue(action: () => Promise<void>): void {
+    this.queue = this.queue.then(async () => {
+      try {
+        await action();
+      } catch (cause) {
+        this.onError(
+          cause instanceof StateClientError
+            ? cause
+            : new StateClientError(
+                "REFUSED",
+                cause instanceof Error ? cause.message : String(cause),
+              ),
+        );
+      }
+    });
+  }
+
+  /** The record as it is now. */
+  report(record: ObservedSandboxRecord): void {
+    this.enqueue(async () => {
+      await this.client.put(record);
+    });
+  }
+
+  removed(name: string): void {
+    this.enqueue(() => this.client.remove("sandbox", name));
+  }
+
+  /** Waits for the reports sent so far, at most `timeoutMs`. */
+  async flush(timeoutMs: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.queue,
+      new Promise<void>((done) => {
+        timer = setTimeout(done, timeoutMs);
+      }),
+    ]);
+    clearTimeout(timer);
+  }
+}

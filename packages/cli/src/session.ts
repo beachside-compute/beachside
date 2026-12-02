@@ -1,8 +1,11 @@
 import type { BeachsideClient, SandboxHandle } from "beachside";
+import type { SandboxReporter } from "beachside/reporting";
+import { cloudReporter } from "./cloud";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
 import { CliError, registerSecret, type Output } from "./output";
 import { connect, descriptor, resolveProfile, type ResolvedProfile } from "./providers";
 import { SecretReader } from "./secrets";
+import { MirroredStateStore } from "./mirror";
 import { FsStateStore, type SandboxRecord, type StateStore } from "./store";
 
 export type GlobalFlags = {
@@ -33,6 +36,7 @@ export class Session {
   private loaded?: LoadedConfig;
   private opened: BeachsideClient<true>[] = [];
   private readonly secrets: SecretReader;
+  private reporter?: Promise<SandboxReporter | null>;
 
   constructor(readonly ctx: Context) {
     this.secrets = new SecretReader(ctx.env, ctx.signal);
@@ -47,7 +51,11 @@ export class Session {
   async store(): Promise<StateStore> {
     const { flags, env, cwd } = this.ctx;
 
-    return new FsStateStore(stateDir(flags.stateDir, await this.config(), env, cwd));
+    const local = new FsStateStore(stateDir(flags.stateDir, await this.config(), env, cwd));
+    this.reporter ??= cloudReporter(this);
+    const reporter = await this.reporter;
+
+    return reporter ? new MirroredStateStore(local, reporter) : local;
   }
 
   async limit(): Promise<number | null> {
@@ -112,5 +120,7 @@ export class Session {
 
   async close(): Promise<void> {
     await Promise.allSettled(this.opened.splice(0).map((client) => client.close()));
+    // Reports still in flight get a moment; the fleet misses whatever does not arrive.
+    await (await this.reporter)?.flush(3000);
   }
 }

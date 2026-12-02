@@ -3,7 +3,7 @@ title: Sign in to Beachside Cloud
 description: Sign the beachside CLI in to Beachside Cloud with a code, see who you are signed in as, and pick the org you work in.
 ---
 
-Signing in is optional. Every other command, and the SDK, works the same whether you are signed in or not.
+Signing in is optional. Every other command, and the SDK, works the same whether you are signed in or not. Signed in, the CLI also reports the sandboxes it creates to your current org's fleet, as described below.
 
 ## Sign in
 
@@ -47,6 +47,16 @@ beachside org use acme    # make acme the current org
 The current org starts as your personal org. `org use` stores the org's id, not its name, so renaming the org does not break it. Both take `--json`.
 
 When you are not signed in, or the session has expired or was ended, `whoami` and `org` exit with code 5 and tell you to run `beachside login`.
+
+## Your sandboxes in the fleet
+
+Signed in, the CLI tells your current org about each sandbox it creates and removes, so it shows in the org's fleet in the dashboard. Provider calls still go straight from your machine to the provider with your keys; Beachside Cloud never sees those keys.
+
+Each report holds the sandbox's name, status, provider, creation time, labels and image, and the provider's reference to it (such as its id). It never holds keys, tokens, setup commands, command text or output. Records on your machine stay the source of truth: a report is sent after the local write, never slows or fails a command, and a report that cannot be sent is dropped.
+
+Names are yours within the org: a teammate's `dev` sandbox is a separate row from yours.
+
+To stop reporting, set `"reporting": false` under `cloud` in `beachside.json`, or set `BEACHSIDE_CLOUD_REPORTING=0`.
 
 ## Sign out
 
