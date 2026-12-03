@@ -117,12 +117,18 @@ export class RecordCache {
     );
   }
 
-  /** Drops the cached records of the sandbox `target` names, such as one archived in cloud. */
+  /** Drops every cached record `target` names (ref, name, native id or cloud id). */
   async forget(target: string): Promise<void> {
     for (const file of await this.files()) {
       const record = (await this.read(file))?.record;
 
-      if (record && (record.name === target || record.cloudId === target))
+      if (
+        file === `${target}.json` ||
+        (record &&
+          (record.name === target ||
+            record.reference?.nativeId === target ||
+            record.cloudId === target))
+      )
         await unlink(join(this.dir, file)).catch(() => undefined);
     }
   }

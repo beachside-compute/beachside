@@ -525,10 +525,11 @@ async function cachedFiles(): Promise<string[]> {
 test("inspect finds a recently cached sandbox without asking Beachside Cloud", async () => {
   expect((await cli(create)).code).toBe(0);
   expect(await cachedFiles()).toEqual(["web.json"]);
+  const cloudId = activeRows.get("org_one/sandbox/web")!.id;
 
   seen = [];
   fail = () => 503;
-  const inspected = await cli(["inspect", "web", "--json"]);
+  const inspected = await cli(["inspect", cloudId, "--json"]);
 
   expect(inspected.code).toBe(0);
   expect(JSON.parse(inspected.stdout).data).toMatchObject({ name: "web" });

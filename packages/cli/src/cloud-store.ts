@@ -175,7 +175,7 @@ export class CloudStateStore implements StateStore {
       const found = await this.client.getRecord(kind, ref);
 
       if (!found) {
-        if (kind === "sandbox") await this.cache?.drop(ref);
+        if (kind === "sandbox") await this.cache?.forget(ref);
 
         return null;
       }
@@ -249,7 +249,8 @@ export class CloudStateStore implements StateStore {
         this.creating.delete(ref);
 
       if (kind === "sandbox") {
-        const sandbox = SandboxRecord.parse(record);
+        const cloudId = CloudSandboxId.safeParse(written.id).data;
+        const sandbox = SandboxRecord.parse(cloudId ? { ...record, cloudId } : record);
         await this.cache?.put(
           { record: sandbox, version: written.version, ...(ref !== sandbox.name && { ref }) },
           ref,

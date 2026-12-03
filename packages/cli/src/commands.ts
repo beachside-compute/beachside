@@ -829,6 +829,10 @@ export async function findTarget(
   try {
     return await lookUp(session, store, target);
   } catch (cause) {
+    // Beachside Cloud no longer has it, so no copy may find it again.
+    if (cause instanceof CliError && cause.code === "NOT_FOUND" && store instanceof CloudStateStore)
+      await store.cache?.forget(target);
+
     if (!usable || !(cause instanceof CliError) || cause.code !== "UNAVAILABLE") throw cause;
     session.ctx.out.note(
       `note: Beachside Cloud is unreachable; using the copy of ${usable.record.name} this machine saved ${new Date(usable.cachedAt).toISOString()}`,
