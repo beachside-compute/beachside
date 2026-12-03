@@ -177,7 +177,13 @@ test("the contract's paths, methods and headers", async () => {
     Response.json({ id: "sbx_abcdefghijklmnopqrst", version: "v2" }),
     new Response(null, { status: 204 }),
     new Response(null, { status: 204 }),
-    Response.json({ orgId: "org_one", sandboxes: [], total: 0, page: 0, pageSize: 50 }),
+    Response.json({
+      orgId: "org_one",
+      sandboxes: [],
+      total: 0,
+      pageSize: 50,
+      nextCursor: null,
+    }),
     Response.json({ id: "sbx_abcdefghijklmnopqrst", archivedAt: "2026-12-02T15:00:00.000Z" }),
   ]);
 
@@ -195,7 +201,7 @@ test("the contract's paths, methods and headers", async () => {
     "PUT https://cloud.example.com/api/orgs/org_one/state/sandbox/ref-1",
     "DELETE https://cloud.example.com/api/orgs/org_one/state/sandbox/ref-1",
     "POST https://cloud.example.com/api/orgs/org_one/state/sandbox/seen",
-    "GET https://cloud.example.com/api/orgs/org_one/fleet?page=0&name=web",
+    "GET https://cloud.example.com/api/orgs/org_one/fleet?name=web",
     "POST https://cloud.example.com/api/orgs/org_one/sandboxes/sbx_abcdefghijklmnopqrst/archive",
   ]);
   expect(fake.calls[0]?.headers.get("if-none-match")).toBe("*");
@@ -203,4 +209,52 @@ test("the contract's paths, methods and headers", async () => {
   expect(fake.calls[0]?.headers.get("authorization")).toBe("Bearer tok");
   expect(fake.calls[1]?.body).toEqual({ record: { ...record, status: "failed" } });
   expect(fake.calls[3]?.body).toEqual({ refs: ["ref-1", "ref-2"] });
+});
+
+test("getRecord, putRecord and cursor fleet pagination handle full records and 404 misses", async () => {
+  const image = {
+    format: 1 as const,
+    kind: "image" as const,
+    name: "node22",
+    status: "built",
+    provider: "e2b",
+    profile: "p",
+  };
+
+  const fake = fakeFetch([
+    Response.json({ id: "img_abcdefghijklmnopqrst", version: "v1" }, { status: 201 }),
+    Response.json({ id: "img_abcdefghijklmnopqrst", record: image, version: "v1" }),
+    new Response(null, { status: 404 }),
+    Response.json({
+      orgId: "org_one",
+      sandboxes: [],
+      total: 0,
+      pageSize: 25,
+      nextCursor: "1733151600000.sbx_abc",
+    }),
+  ]);
+
+  const cloud = client(fake.fetch);
+
+  expect(await cloud.putRecord("image", "node22", image, { create: true })).toEqual({
+    id: "img_abcdefghijklmnopqrst",
+    version: "v1",
+  });
+  expect(await cloud.getRecord("image", "node22")).toEqual({
+    id: "img_abcdefghijklmnopqrst",
+    record: image,
+    version: "v1",
+  });
+  expect(await cloud.getRecord("snapshot", "missing")).toBeNull();
+  expect(await cloud.fleet({ cursor: "1733151600000.sbx_000", limit: 25 })).toMatchObject({
+    pageSize: 25,
+    nextCursor: "1733151600000.sbx_abc",
+  });
+
+  expect(fake.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+    "PUT https://cloud.example.com/api/orgs/org_one/state/image/node22",
+    "GET https://cloud.example.com/api/orgs/org_one/state/image/node22",
+    "GET https://cloud.example.com/api/orgs/org_one/state/snapshot/missing",
+    "GET https://cloud.example.com/api/orgs/org_one/fleet?cursor=1733151600000.sbx_000&limit=25",
+  ]);
 });

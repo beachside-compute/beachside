@@ -674,21 +674,6 @@ beachside org ls
 beachside org use sandcastle
 ```
 
-## sync
-
-Send Beachside Cloud the updates it has not taken yet, for one sandbox or all of them.
-
-```sh
-beachside sync [name]
-```
-
-Examples:
-
-```sh
-beachside sync
-beachside sync web
-```
-
 ## archive
 
 Archive a sandbox's row in the Beachside Cloud fleet; the sandbox at the provider is untouched.

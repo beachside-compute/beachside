@@ -23,6 +23,7 @@ import {
   type SetupStep,
   type SetupStepOptions,
 } from "beachside";
+import { RecordRef } from "beachside/reporting";
 import { z } from "zod";
 import { valueAvailable, type Env, type LoadedConfig } from "./config";
 import {
@@ -97,13 +98,13 @@ import {
 import { registerRexHost, unregisterRexHost } from "./rex-local";
 import type { Session } from "./session";
 import { restoreSnapshot, snapshotSource } from "./snapshots";
+import { CloudStateStore } from "./cloud-store";
 import {
   checkName,
   generatedName,
   listAll,
   newSandboxId,
   RecordName,
-  sandboxId,
   type SandboxRecord,
   type SnapshotRecord,
   type StateStore,
@@ -467,16 +468,20 @@ async function restoreProfile(session: Session, source: SnapshotRecord): Promise
   const { profile, provider } = session.ctx.flags;
 
   if (profile !== undefined || provider !== undefined) {
+    const loaded = await session.config();
     const chosen = await session.profile();
+    const localHasSource = Boolean(loaded.value.profiles?.[source.profile]);
 
-    if (chosen.name !== source.profile)
+    if (chosen.provider !== source.provider || (localHasSource && chosen.name !== source.profile))
       throw usage(
         `Snapshot ${source.name} belongs to profile ${source.profile}, not ${chosen.name}`,
         "drop --profile/--provider; a restore uses the snapshot's profile",
       );
+
+    return chosen;
   }
 
-  return session.profileNamed(source.profile);
+  return session.profileNamed(source.profile, source.provider);
 }
 
 /** First wait between `--retry` attempts, doubled each time up to the cap. */
@@ -530,7 +535,9 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     const current = await store.get("sandbox", checkName(request.name));
 
     if (current?.record.status === "created" && current.record.reference) {
-      const client = await session.connect(await session.profileNamed(current.record.profile));
+      const client = await session.connect(
+        await session.profileNamed(current.record.profile, current.record.provider),
+      );
 
       try {
         const box = await session.reopen(current.record, client);
@@ -824,25 +831,27 @@ export async function findTarget(session: Session, target: string): Promise<Targ
     };
   }
 
-  if (RecordName.safeParse(target).success) {
+  const storeRef = store instanceof CloudStateStore ? RecordRef : RecordName;
+
+  if (storeRef.safeParse(target).success) {
     const entry = await store.get("sandbox", target);
 
     if (entry) return entry;
   }
 
-  const byId = (await listAll(store, "sandbox")).filter(
-    (entry) => entry.record.reference?.nativeId === target,
+  const matched = (await listAll(store, "sandbox")).filter(
+    (entry) => entry.record.reference?.nativeId === target || entry.record.name === target,
   );
 
-  // The same native id can exist in two accounts or projects; never guess between them.
-  if (byId.length > 1)
+  // The same native id (or SDK-chosen name) can match multiple sandboxes; never guess between them.
+  if (matched.length > 1)
     throw new CliError(
       "CONFLICT",
-      `${target} names more than one stored sandbox: ${byId.map((entry) => entry.record.name).join(", ")}`,
-      "use the store name instead of the id",
+      `${target} names more than one stored sandbox: ${matched.map((entry) => entry.ref ?? entry.record.name).join(", ")}`,
+      "use the store ref or native id instead",
     );
 
-  if (byId[0]) return byId[0];
+  if (matched[0]) return matched[0];
 
   throw new CliError(
     "NOT_FOUND",
@@ -991,7 +1000,6 @@ async function createCached(
 
 export async function createCommand(session: Session, flags: Flags): Promise<number> {
   const request = createRequest(flags, await envFlags(session, flags));
-  session.syncAtEnd({ single: false });
   const setup = await prepareSetup(session, request, flags.string("network"));
   const key = request.addons.length ? tailnetKey(session.ctx.env) : undefined;
   const caching = await prepareCaching(session, request, setup);
@@ -1056,11 +1064,16 @@ function requireSetup(record: SandboxRecord, setup: CliSetup | null): void {
 }
 
 /** Save the sandbox record as it stands; setup and add-ons call this after every step. */
-async function saveRecord(session: Session, record: SandboxRecord): Promise<void> {
+async function saveRecord(
+  session: Session,
+  record: SandboxRecord,
+  ref = record.name,
+): Promise<void> {
   const store = await session.store();
-  const current = await store.get("sandbox", record.name);
+  const current = await store.get("sandbox", ref);
 
-  if (current) await store.update("sandbox", record.name, record, current.version);
+  if (current && sameSandbox(current.record, record))
+    await store.update("sandbox", ref, record, current.version);
 }
 
 type SetupRun = {
@@ -1092,6 +1105,7 @@ async function runSetupSteps(
   box: SandboxHandle<true>,
   record: SandboxRecord,
   run: SetupRun,
+  ref = record.name,
 ): Promise<SetupFailedError | null> {
   const { out, signal } = session.ctx;
   const progress = setupProgress(out, run.quiet);
@@ -1109,7 +1123,7 @@ async function runSetupSteps(
 
   record.setup = entry;
 
-  if (steps.length || startup.length) await saveRecord(session, record);
+  if (steps.length || startup.length) await saveRecord(session, record, ref);
 
   try {
     const options: Parameters<typeof box.runSetup>[0] = {
@@ -1140,7 +1154,7 @@ async function runSetupSteps(
           else entry.steps.push(done);
         }
 
-        await saveRecord(session, record);
+        await saveRecord(session, record, ref);
       },
     };
 
@@ -1166,7 +1180,7 @@ async function runSetupSteps(
         status: "failed",
         exitCode: cause instanceof SetupFailedError ? cause.exitCode : null,
       };
-    await saveRecord(session, record).catch(() => undefined);
+    await saveRecord(session, record, ref).catch(() => undefined);
 
     if (cause instanceof SetupFailedError) return cause;
 
@@ -1176,13 +1190,13 @@ async function runSetupSteps(
   // Nothing asked for and nothing recorded to run: leave no setup entry behind.
   if (!entry.steps.length && !run.setup) {
     delete record.setup;
-    await saveRecord(session, record);
+    await saveRecord(session, record, ref);
 
     return null;
   }
 
   entry.state = "ready";
-  await saveRecord(session, record);
+  await saveRecord(session, record, ref);
 
   return null;
 }
@@ -1401,7 +1415,7 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
 
   if (target === "ls") return setupLs(session);
 
-  const { record } = await findTarget(session, target);
+  const { record, ref } = await findTarget(session, target);
   const recorded = record.setup?.request;
 
   const asked = setupRequest({
@@ -1452,7 +1466,7 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
 
   if (timeout !== undefined) run.timeoutSeconds = parseDuration(timeout, "setup-timeout");
 
-  const failure = await runSetupSteps(session, box, record, run);
+  const failure = await runSetupSteps(session, box, record, run, ref);
 
   if (failure) throw setupFailed(`${record.name}: ${failure.message}`, record.name, true);
 
@@ -1618,18 +1632,22 @@ async function stateOf(
   client: BeachsideClient<true> | null,
 ) {
   if (!record.reference || !client)
-    return record.status === "created" ? "unreachable" : record.status;
+    return { state: record.status === "created" ? "unreachable" : record.status, observed: false };
 
   try {
     const box = await session.reopen(record, client);
 
-    return (await box.inspect({ signal: session.ctx.signal })).state;
+    const { state } = await box.inspect({ signal: session.ctx.signal });
+
+    return { state, observed: true };
   } catch (cause) {
-    if (cause instanceof BeachsideError && cause.code === "NOT_FOUND") return "gone";
+    if (cause instanceof BeachsideError && cause.code === "NOT_FOUND")
+      return { state: "gone", observed: false };
 
-    if (cause instanceof BeachsideError && cause.code === "UNSUPPORTED") return "unknown";
+    if (cause instanceof BeachsideError && cause.code === "UNSUPPORTED")
+      return { state: "unknown", observed: false };
 
-    return "unreachable";
+    return { state: "unreachable", observed: false };
   }
 }
 
@@ -1822,41 +1840,64 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
 
   if (flags.bool("remote")) return remoteLs(session);
 
-  const entries = await listAll(await session.store(), "sandbox", (warning) =>
-    session.ctx.out.note(warning),
-  );
+  const store = await session.store();
+  const entries = await listAll(store, "sandbox", (warning) => session.ctx.out.note(warning));
 
   const offline = flags.bool("offline");
   const clients = new Map<string, BeachsideClient<true> | null>();
-  const sync = await session.cloud();
-  const pending = new Set((await sync?.pending())?.map((update) => update.ref));
 
-  // Listed sandboxes are marked seen, and pending updates resent, in one quick try at the end.
-  if (sync && !offline)
-    session.syncAtEnd({ single: true, seen: entries.map(({ record }) => sandboxId(record)) });
+  if (!offline) {
+    const profileKeys = new Map<string, { profile: string; provider: string }>();
 
-  if (!offline)
-    for (const profile of new Set(entries.map((entry) => entry.record.profile))) {
+    for (const { record } of entries)
+      profileKeys.set(`${record.profile}\0${record.provider}`, {
+        profile: record.profile,
+        provider: record.provider,
+      });
+
+    for (const [key, entry] of profileKeys) {
       try {
-        clients.set(profile, await session.connect(await session.profileNamed(profile)));
+        clients.set(
+          key,
+          await session.connect(await session.profileNamed(entry.profile, entry.provider)),
+        );
       } catch {
-        clients.set(profile, null);
+        clients.set(key, null);
       }
     }
+  }
 
-  const rows = await Promise.all(
-    entries.map(async ({ record }) => ({
-      ...sandboxSummary(record),
-      state: offline ? null : await stateOf(session, record, clients.get(record.profile) ?? null),
-      ...(sync && { pending: pending.has(sandboxId(record)) }),
-    })),
+  const results = await Promise.all(
+    entries.map(async (entry) => {
+      const { state, observed } = offline
+        ? { state: null, observed: false }
+        : await stateOf(
+            session,
+            entry.record,
+            clients.get(`${entry.record.profile}\0${entry.record.provider}`) ?? null,
+          );
+
+      return {
+        ref: entry.ref ?? entry.record.name,
+        observed,
+        row: { ...sandboxSummary(entry.record), state },
+      };
+    }),
   );
+
+  const rows = results.map(({ row }) => row);
+
+  if (store instanceof CloudStateStore && !offline) {
+    const observedRefs = results.flatMap(({ ref, observed }) => (observed ? [ref] : []));
+
+    if (observedRefs.length) await store.markSeen(observedRefs);
+  }
 
   const table = [
     ["NAME", "STATE", "PROVIDER", "PROFILE", "ID", "CREATED"],
     ...rows.map((row) => [
       row.name,
-      `${row.state ?? row.status}${row.pending ? "*" : ""}`,
+      row.state ?? row.status,
       row.provider,
       row.profile,
       row.id ?? "-",
@@ -1865,11 +1906,6 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
   ];
 
   const widths = table[0]!.map((_, column) => Math.max(...table.map((row) => row[column]!.length)));
-
-  if (rows.some((row) => row.pending))
-    session.ctx.out.note(
-      "* Beachside Cloud has not taken the latest update yet; `beachside sync` sends it now",
-    );
 
   session.ctx.out.success(
     { sandboxes: rows },
@@ -1899,6 +1935,7 @@ async function refreshRecordedHostKeys(
   session: Session,
   record: SandboxRecord,
   box: SandboxHandle<true>,
+  ref = record.name,
 ): Promise<void> {
   const result = await refreshHostKeys(sandboxShell(box), record.addons ?? [], session.ctx.signal);
 
@@ -1907,15 +1944,11 @@ async function refreshRecordedHostKeys(
   if (!result.changed) return;
 
   record.addons = result.addons;
-
-  const store = await session.store();
-  const current = await store.get("sandbox", record.name);
-
-  if (current) await store.update("sandbox", record.name, record, current.version);
+  await saveRecord(session, record, ref);
 }
 
 export async function inspectCommand(session: Session, flags: Flags): Promise<number> {
-  const { record } = await recoverCreate(
+  const { record, ref } = await recoverCreate(
     session,
     await session.store(),
     await findTarget(session, onePositional(flags, "sandbox")),
@@ -1926,7 +1959,7 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
 
   // Host keys can change after create, so a running sandbox's are read again, never assumed.
   if (info.state === "running" && hasHerdr(record.addons ?? []))
-    await refreshRecordedHostKeys(session, record, box);
+    await refreshRecordedHostKeys(session, record, box, ref);
 
   const lines = [
     `name      ${record.name}`,
@@ -2035,6 +2068,10 @@ export function storesSandbox(
 
 /** Whether two records describe the same sandbox, so a replacement under the name is left alone. */
 function sameSandbox(a: SandboxRecord, b: SandboxRecord): boolean {
+  if (a.id && b.id && a.id !== b.id) return false;
+
+  if (a.cloudId && b.cloudId && a.cloudId !== b.cloudId) return false;
+
   if (a.createdAt !== b.createdAt || a.provider !== b.provider || a.profile !== b.profile)
     return false;
 
@@ -2047,14 +2084,15 @@ function sameSandbox(a: SandboxRecord, b: SandboxRecord): boolean {
  */
 export async function forget(store: StateStore, target: Target): Promise<void> {
   if (target.fromFile) return;
+  const key = target.ref ?? target.record.name;
 
   for (let attempt = 0; ; attempt++) {
-    const current = await store.get("sandbox", target.record.name);
+    const current = await store.get("sandbox", key);
 
     if (!current || !sameSandbox(current.record, target.record)) return;
 
     try {
-      await store.remove("sandbox", target.record.name, current.version);
+      await store.remove("sandbox", key, current.version);
 
       return;
     } catch (cause) {
@@ -2075,7 +2113,7 @@ async function recoverCreate(session: Session, store: StateStore, target: Target
 
   if (record.recovery.kind !== "create") return target;
 
-  const client = await session.connect(await session.profileNamed(record.profile));
+  const client = await session.connect(await session.profileNamed(record.profile, record.provider));
   let value: unknown;
 
   try {
@@ -2089,10 +2127,17 @@ async function recoverCreate(session: Session, store: StateStore, target: Target
 
   const { recovery: _recovery, ...rest } = record;
   const recovered: SandboxRecord = { ...rest, status: "created", reference: value.reference };
-  const { version } = await store.update("sandbox", record.name, recovered, target.version);
+
+  const { version } = await store.update(
+    "sandbox",
+    target.ref ?? record.name,
+    recovered,
+    target.version,
+  );
+
   session.ctx.out.note(`${record.name}: recovered the uncertain create as ${value.id}`);
 
-  return { record: recovered, version };
+  return { ...target, record: recovered, version };
 }
 
 async function removeOne(
@@ -2154,7 +2199,25 @@ async function removeOne(
     box = await session.reopen(record);
   } catch (cause) {
     if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
-    await forget(store, target);
+
+    try {
+      await forget(store, target);
+    } catch (forgetCause) {
+      if (store instanceof CloudStateStore) {
+        const report = describeError(forgetCause);
+        throw new CliError(
+          report.code,
+          `${record.name} is already gone at ${record.provider}, but its record could not be removed from Beachside Cloud: ${report.message}`,
+          `once Beachside Cloud is reachable, run \`beachside rm --force ${record.name}\` or \`beachside archive ${record.name}\``,
+          undefined,
+          "partial",
+          undefined,
+          report.retryable,
+        );
+      }
+
+      throw forgetCause;
+    }
 
     return removed({ name: record.name, result: "gone", retainedResources: [] });
   }
@@ -2162,7 +2225,25 @@ async function removeOne(
   if (record.addons?.length)
     await teardownAddons(sandboxShell(box), record.addons, session.ctx.signal);
   const destroyed = await box.destroy({ signal: session.ctx.signal });
-  await forget(store, target);
+
+  try {
+    await forget(store, target);
+  } catch (forgetCause) {
+    if (store instanceof CloudStateStore) {
+      const report = describeError(forgetCause);
+      throw new CliError(
+        report.code,
+        `Destroyed ${record.name} at ${record.provider}, but could not remove its record from Beachside Cloud: ${report.message}`,
+        `once Beachside Cloud is reachable, run \`beachside rm --force ${record.name}\` or \`beachside archive ${record.name}\``,
+        undefined,
+        "partial",
+        undefined,
+        report.retryable,
+      );
+    }
+
+    throw forgetCause;
+  }
 
   return removed({
     name: record.name,
@@ -2173,7 +2254,6 @@ async function removeOne(
 
 export async function rmCommand(session: Session, flags: Flags): Promise<number> {
   const store = await session.store();
-  session.syncAtEnd({ single: false });
   const all = flags.bool("all");
   const force = flags.bool("force");
   const { out } = session.ctx;
@@ -2689,8 +2769,6 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
 }
 
 export async function runCommand(session: Session, flags: Flags): Promise<number> {
-  session.syncAtEnd({ single: false });
-
   if (flags.positionals.length)
     throw usage("run takes no positional arguments; put the command after --");
   const command = argvCommand(flags);

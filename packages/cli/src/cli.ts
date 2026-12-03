@@ -40,7 +40,6 @@ import {
   logoutCommand,
   orgActions,
   orgCommand,
-  syncCommand,
   whoamiCommand,
 } from "./cloud";
 import { initCommand, initFlagSpecs, interactive } from "./init";
@@ -860,17 +859,6 @@ export const commands: readonly CommandSpec[] = [
     remoteExit: false,
     examples: ["beachside org ls", "beachside org use sandcastle"],
     run: orgCommand,
-  },
-  {
-    name: "sync",
-    summary:
-      "Send Beachside Cloud the updates it has not taken yet, for one sandbox or all of them",
-    usage: "beachside sync [name]",
-    flags: {},
-    passthrough: false,
-    remoteExit: false,
-    examples: ["beachside sync", "beachside sync web"],
-    run: syncCommand,
   },
   {
     name: "archive",

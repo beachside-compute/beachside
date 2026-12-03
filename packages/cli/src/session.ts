@@ -1,10 +1,10 @@
 import type { BeachsideClient, SandboxHandle } from "beachside";
-import { cloudSync, noteStillPending } from "./cloud";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
+import { cloudStateClient, requireCloudStateClient } from "./cloud";
+import { CloudStateStore } from "./cloud-store";
 import { CliError, registerSecret, type Output } from "./output";
 import { connect, descriptor, resolveProfile, type ResolvedProfile } from "./providers";
 import { SecretReader } from "./secrets";
-import { MirroredStateStore, type CloudSync } from "./mirror";
 import { FsStateStore, type SandboxRecord, type StateStore } from "./store";
 
 export type GlobalFlags = {
@@ -35,10 +35,7 @@ export class Session {
   private loaded?: LoadedConfig;
   private opened: BeachsideClient<true>[] = [];
   private readonly secrets: SecretReader;
-  private sync?: Promise<CloudSync | null>;
-  private atEnd?: { single: boolean; seen: string[] };
-  /** Set by commands that already call the cloud; the rest only queue their updates. */
-  callsCloud = false;
+  private stateStore?: Promise<StateStore>;
 
   constructor(readonly ctx: Context) {
     this.secrets = new SecretReader(ctx.env, ctx.signal);
@@ -50,53 +47,34 @@ export class Session {
     return this.loaded;
   }
 
-  async store(): Promise<StateStore> {
-    const { flags, env, cwd } = this.ctx;
-
-    const local = new FsStateStore(stateDir(flags.stateDir, await this.config(), env, cwd));
-    const sync = await this.cloud();
-
-    return sync ? new MirroredStateStore(local, sync) : local;
-  }
-
-  /** Beachside Cloud sync, or null when signed out, without an org, or turned off. */
-  async cloud(): Promise<CloudSync | null> {
-    this.sync ??= cloudSync(this);
-
-    return this.sync;
-  }
-
   /**
-   * Once the command's own work is done, resend pending updates (and mark `seen` refs as seen).
-   * Only commands that already call the cloud ask for this; `single` keeps it to one quick try.
+   * The active state store:
+   * - `--state-dir` or `"state": { "kind": "fs" }` forces local `FsStateStore`.
+   * - `"state": { "kind": "cloud" }` requires Beachside Cloud and returns `CloudStateStore`.
+   * - Otherwise, signed-in invocations with an active org use `CloudStateStore`; signed-out
+   *   invocations use local `FsStateStore`.
    */
-  syncAtEnd(options: { single: boolean; seen?: string[] }): void {
-    this.callsCloud = true;
-    this.atEnd = {
-      single: (this.atEnd?.single ?? true) && options.single,
-      seen: [...(this.atEnd?.seen ?? []), ...(options.seen ?? [])],
-    };
+  async store(): Promise<StateStore> {
+    this.stateStore ??= this.openStore();
+
+    return this.stateStore;
   }
 
-  private async finishSync(): Promise<void> {
-    const wanted = this.atEnd;
-    this.atEnd = undefined;
+  private async openStore(): Promise<StateStore> {
+    const { flags, env, cwd } = this.ctx;
+    const loaded = await this.config();
 
-    if (!wanted || this.ctx.signal.aborted) return;
-    const sync = await this.cloud().catch(() => null);
+    if (flags.stateDir || env.BEACHSIDE_STATE_DIR || loaded.value.state?.kind === "fs")
+      return new FsStateStore(stateDir(flags.stateDir, loaded, env, cwd));
 
-    // A cloud that just failed this command would fail the resend the same way.
-    if (!sync || sync.failing) return;
-    const quick = { retry: { attempts: 1 }, quiet: true };
+    if (loaded.value.state?.kind === "cloud")
+      return new CloudStateStore(await requireCloudStateClient(this));
 
-    const [resent] = await Promise.all([
-      sync.resend({ single: wanted.single }).catch(() => null),
-      wanted.seen.length
-        ? sync.client.seen(wanted.seen, quick).catch(() => undefined)
-        : Promise.resolve(),
-    ]);
+    const client = await cloudStateClient(this);
 
-    if (resent) noteStillPending(this, resent);
+    return client
+      ? new CloudStateStore(client)
+      : new FsStateStore(stateDir(undefined, loaded, env, cwd));
   }
 
   async limit(): Promise<number | null> {
@@ -108,15 +86,55 @@ export class Session {
     return resolveProfile(this.ctx.flags, await this.config(), this.ctx.env, this.ctx.cwd);
   }
 
-  /** The profile a stored sandbox was created with: a configured profile, else an env-only provider. */
-  async profileNamed(name: string): Promise<ResolvedProfile> {
+  /**
+   * The profile for an existing record, supporting cross-machine state:
+   * 1. Explicit `--profile` or `--provider` flag (checking provider compatibility when known).
+   * 2. Local profile with the recorded name.
+   * 3. If `provider` is known: a unique local profile using that provider, else an official
+   *    env-only provider fallback; multiple matching local profiles ask for `--profile`.
+   */
+  async profileNamed(name: string, provider?: string): Promise<ResolvedProfile> {
+    const { flags, env, cwd } = this.ctx;
+
+    if (flags.profile !== undefined || flags.provider !== undefined) {
+      const chosen = await this.profile();
+
+      if (provider && descriptor(provider) && chosen.provider !== provider)
+        throw new CliError(
+          "USAGE",
+          `Profile ${chosen.name} uses provider ${chosen.provider}, not ${provider}`,
+          `pass a profile for ${provider}, or drop --profile/--provider`,
+        );
+
+      return chosen;
+    }
+
     const loaded = await this.config();
 
-    if (loaded.value.profiles?.[name])
-      return resolveProfile({ profile: name }, loaded, this.ctx.env, this.ctx.cwd);
+    if (loaded.value.profiles?.[name]) {
+      const resolved = await resolveProfile({ profile: name }, loaded, env, cwd);
 
-    if (descriptor(name))
-      return resolveProfile({ provider: name }, loaded, this.ctx.env, this.ctx.cwd);
+      if (!provider || !descriptor(provider) || resolved.provider === provider) return resolved;
+    }
+
+    if (provider) {
+      const matching = Object.entries(loaded.value.profiles ?? {})
+        .filter(([, entry]) => entry.provider === provider)
+        .map(([profileName]) => profileName);
+
+      if (matching.length === 1) return resolveProfile({ profile: matching[0] }, loaded, env, cwd);
+
+      if (matching.length > 1)
+        throw new CliError(
+          "USAGE",
+          `Profile ${name} is not defined here, and multiple local profiles use ${provider}: ${matching.join(", ")}`,
+          "pass --profile <name> to pick one",
+        );
+
+      if (descriptor(provider)) return resolveProfile({ provider }, loaded, env, cwd);
+    }
+
+    if (descriptor(name)) return resolveProfile({ provider: name }, loaded, env, cwd);
 
     throw new CliError(
       "USAGE",
@@ -154,13 +172,14 @@ export class Session {
         `Sandbox ${record.name} has no reopenable reference (status ${record.status})`,
         "inspect it with the provider's own tools; `beachside rm --force` drops the record",
       );
-    const connected = client ?? (await this.connect(await this.profileNamed(record.profile)));
+
+    const connected =
+      client ?? (await this.connect(await this.profileNamed(record.profile, record.provider)));
 
     return connected.sandboxes.get(record.reference, { signal: this.ctx.signal });
   }
 
   async close(): Promise<void> {
     await Promise.allSettled(this.opened.splice(0).map((client) => client.close()));
-    await this.finishSync();
   }
 }

@@ -95,7 +95,7 @@ async function recoverCapture(session: Session, store: StateStore, entry: Entry)
 
   if (record.status !== "unknown" || record.recovery?.kind !== "snapshot_capture") return entry;
 
-  const client = await session.connect(await session.profileNamed(record.profile));
+  const client = await session.connect(await session.profileNamed(record.profile, record.provider));
   let value: unknown;
 
   try {
@@ -193,7 +193,7 @@ async function createCommand(session: Session, flags: Flags, args: readonly stri
       "choose another --name",
     );
 
-  const client = await session.connect(await session.profileNamed(source.profile));
+  const client = await session.connect(await session.profileNamed(source.profile, source.provider));
   const box = await session.reopen(source, client);
   const plan = await box.checkSnapshot();
 
@@ -418,7 +418,9 @@ async function inspectSnapshot(session: Session, args: readonly string[]) {
   let state: string = record.status === "captured" ? "unknown" : record.status;
 
   if (record.status === "captured" && record.reference) {
-    const client = await session.connect(await session.profileNamed(record.profile));
+    const client = await session.connect(
+      await session.profileNamed(record.profile, record.provider),
+    );
 
     try {
       state = (await (await client.snapshots.get(record.reference)).inspect()).state;
@@ -501,7 +503,7 @@ async function rmSnapshot(session: Session, args: readonly string[], force: bool
   const store = await session.store();
   const entry = await recoverCapture(session, store, await findSnapshot(store, args[0]!));
   const { record } = entry;
-  const client = await session.connect(await session.profileNamed(record.profile));
+  const client = await session.connect(await session.profileNamed(record.profile, record.provider));
 
   if (record.status === "deleting" && record.recovery?.kind === "snapshot_delete") {
     let value: unknown;

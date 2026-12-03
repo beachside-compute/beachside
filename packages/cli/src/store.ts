@@ -186,18 +186,20 @@ export const SnapshotRecord = z.strictObject({
 
 export type SnapshotRecord = z.infer<typeof SnapshotRecord>;
 
-type Records = { sandbox: SandboxRecord; image: ImageRecord; snapshot: SnapshotRecord };
+export type Records = { sandbox: SandboxRecord; image: ImageRecord; snapshot: SnapshotRecord };
 
 export type RecordKind = keyof Records;
 
 /** The schema that guards each kind of record on every read and write. */
 type RecordSchemas = { [K in RecordKind]: z.ZodType<Records[K]> };
 
-const schemas: RecordSchemas = {
+export const recordSchemas: RecordSchemas = {
   sandbox: SandboxRecord,
   image: ImageRecord,
   snapshot: SnapshotRecord,
 };
+
+const schemas = recordSchemas;
 
 const folders = {
   sandbox: "sandboxes",
@@ -205,7 +207,12 @@ const folders = {
   snapshot: "snapshots",
 } satisfies Record<RecordKind, string>;
 
-export type Versioned<R = SandboxRecord> = { record: R; version: string };
+export type Versioned<R = SandboxRecord> = {
+  record: R;
+  version: string;
+  /** Underlying store ref when different from `record.name` (e.g. SDK `sbx_…` records in Cloud). */
+  ref?: string;
+};
 
 /**
  * Per-record operations only (no operations across records, no transactions), so an object

@@ -667,7 +667,10 @@ export async function deleteCaches(
     }
 
     try {
-      const client = await session.connect(await session.profileNamed(record.profile));
+      const client = await session.connect(
+        await session.profileNamed(record.profile, record.provider),
+      );
+
       let result: PruneItem["result"] = "deleted";
 
       try {

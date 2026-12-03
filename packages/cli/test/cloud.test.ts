@@ -254,6 +254,35 @@ test("whoami shows the account, org and role, and fails clearly when signed out 
   expect(expired.stderr).toContain("expired or was signed out");
 });
 
+test("login warns when local FsStateStore has existing records and state.kind is not fs", async () => {
+  const localDir = join(dir, ".config", "beachside", "state");
+  await mkdir(join(localDir, "sandboxes"), { recursive: true });
+  await mkdir(join(localDir, "snapshots"), { recursive: true });
+  await writeFile(join(localDir, "sandboxes", "dev.json"), "{}");
+  await writeFile(join(localDir, "snapshots", "snap-1.json"), "{}");
+
+  const login = await cli(["login", "--no-browser"], { BEACHSIDE_STATE_DIR: "" });
+
+  expect(login.code).toBe(0);
+  expect(login.stdout).toContain("found 1 sandbox, 1 snapshot in local state");
+  expect(login.stdout).toContain("Beachside Cloud is now the active state store");
+  expect(login.stdout).toContain("--state-dir");
+  expect(login.stdout).toContain('"state": { "kind": "fs" }');
+
+  // When BEACHSIDE_STATE_DIR keeps local state active, no warning is printed.
+  const loginEnvDir = await cli(["login", "--no-browser"]);
+  expect(loginEnvDir.code).toBe(0);
+  expect(loginEnvDir.stdout).not.toContain("Beachside Cloud is now the active state store");
+
+  // When state.kind is explicitly "fs", no warning is printed.
+  const saved = await config();
+  await writeFile(configPath(), JSON.stringify({ ...saved, state: { kind: "fs" } }));
+
+  const loginFs = await cli(["login", "--no-browser"], { BEACHSIDE_STATE_DIR: "" });
+  expect(loginFs.code).toBe(0);
+  expect(loginFs.stdout).not.toContain("Beachside Cloud is now the active state store");
+});
+
 test("signing in again keeps the reporting opt-out", async () => {
   await cli(["login", "--no-browser"]);
   const saved = await config();
