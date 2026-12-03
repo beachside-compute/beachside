@@ -117,7 +117,7 @@ In the organization's (or repository's) settings, open **Actions** > **Policies*
 
 - **Enforcement status**: Active.
 - **Target repositories**: the repositories you review.
-- **Target workflows**: remove *All workflows*, then **Add target** > **Include by pattern** with `.github/workflows/pr-review.yml`.
+- **Target workflows**: remove _All workflows_, then **Add target** > **Include by pattern** with `.github/workflows/pr-review.yml`.
 - **Restrict events**: on, with `pull_request_target` in the allowed events.
 
 The policy allows the event for this one workflow only. See [Securely using pull_request_target](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
