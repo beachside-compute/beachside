@@ -101,7 +101,9 @@ import {
   checkName,
   generatedName,
   listAll,
+  newSandboxId,
   RecordName,
+  sandboxId,
   type SandboxRecord,
   type SnapshotRecord,
   type StateStore,
@@ -419,7 +421,7 @@ async function claimName(
 ): Promise<Versioned> {
   for (let attempt = 0; ; attempt++) {
     const name = requested ? checkName(requested) : generatedName();
-    const full = { ...record, name };
+    const full = { ...record, id: newSandboxId(), name };
 
     try {
       const { version } = await store.create("sandbox", name, full);
@@ -989,6 +991,7 @@ async function createCached(
 
 export async function createCommand(session: Session, flags: Flags): Promise<number> {
   const request = createRequest(flags, await envFlags(session, flags));
+  session.syncAtEnd({ single: false });
   const setup = await prepareSetup(session, request, flags.string("network"));
   const key = request.addons.length ? tailnetKey(session.ctx.env) : undefined;
   const caching = await prepareCaching(session, request, setup);
@@ -1825,6 +1828,12 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
 
   const offline = flags.bool("offline");
   const clients = new Map<string, BeachsideClient<true> | null>();
+  const sync = await session.cloud();
+  const pending = new Set((await sync?.pending())?.map((update) => update.ref));
+
+  // Listed sandboxes are marked seen, and pending updates resent, in one quick try at the end.
+  if (sync && !offline)
+    session.syncAtEnd({ single: true, seen: entries.map(({ record }) => sandboxId(record)) });
 
   if (!offline)
     for (const profile of new Set(entries.map((entry) => entry.record.profile))) {
@@ -1839,6 +1848,7 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
     entries.map(async ({ record }) => ({
       ...sandboxSummary(record),
       state: offline ? null : await stateOf(session, record, clients.get(record.profile) ?? null),
+      ...(sync && { pending: pending.has(sandboxId(record)) }),
     })),
   );
 
@@ -1846,7 +1856,7 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
     ["NAME", "STATE", "PROVIDER", "PROFILE", "ID", "CREATED"],
     ...rows.map((row) => [
       row.name,
-      row.state ?? row.status,
+      `${row.state ?? row.status}${row.pending ? "*" : ""}`,
       row.provider,
       row.profile,
       row.id ?? "-",
@@ -1855,6 +1865,11 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
   ];
 
   const widths = table[0]!.map((_, column) => Math.max(...table.map((row) => row[column]!.length)));
+
+  if (rows.some((row) => row.pending))
+    session.ctx.out.note(
+      "* Beachside Cloud has not taken the latest update yet; `beachside sync` sends it now",
+    );
 
   session.ctx.out.success(
     { sandboxes: rows },
@@ -2158,6 +2173,7 @@ async function removeOne(
 
 export async function rmCommand(session: Session, flags: Flags): Promise<number> {
   const store = await session.store();
+  session.syncAtEnd({ single: false });
   const all = flags.bool("all");
   const force = flags.bool("force");
   const { out } = session.ctx;
@@ -2673,6 +2689,8 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
 }
 
 export async function runCommand(session: Session, flags: Flags): Promise<number> {
+  session.syncAtEnd({ single: false });
+
   if (flags.positionals.length)
     throw usage("run takes no positional arguments; put the command after --");
   const command = argvCommand(flags);

@@ -16,15 +16,15 @@ bun run --cwd apps/docs dev
 
 The credential broker example and generated API index use the external client revision pinned in this workspace. The docs check builds that client with Beachside's TypeScript compiler. To update the pin, change the commit in `package.json`, refresh the root lockfile, and regenerate the TypeScript API index.
 
-## Cloudflare Worker and static assets
+## Cloudflare static assets
 
-`wrangler.jsonc` points at `./dist` and configures `404-page` fallback. A small Worker (`worker/index.ts`) sits in front of the assets: it answers `/beta` and `/beta/` with a 301 to `https://beachsidecompute.com/beta/`, keeping the query string so ad UTM tags survive, and hands every other request to the `ASSETS` binding. The 1.0 beta page and its signup endpoint live in the `beachside-landing` repository. Assets are served before the Worker runs, so no page may be built at `/beta/`. Tests: `bun test apps/docs/worker`.
+`wrangler.jsonc` points at `./dist` and configures `404-page` fallback. The site is static assets only, with no Worker script. The 1.0 beta waitlist and its signup endpoint live in the `beachside-landing` repository at https://beachsidecompute.com/beta/; the docs `/beta/` page links there.
 
 To inspect routing locally after a build, use a Wrangler 4 installation and run `wrangler dev --config apps/docs/wrangler.jsonc` from the repository root (or run it in `apps/docs` with `--config wrangler.jsonc`). Unknown paths should return HTTP 404 with the generated `404.html`.
 
-The Worker keeps its original name, `sandbar-docs`. It serves `beachside.run`, `beachside.sh`, `sandbarsdk.dev` and their `www.` hosts; all are bound as custom domains in `wrangler.jsonc`, so a deploy keeps them attached. Pages canonicalize to `https://beachside.run/`.
+The Worker keeps its original name, `sandbar-docs`. It serves `beachside.run` and `www.beachside.run`, both bound as custom domains in `wrangler.jsonc`, so a deploy keeps them attached. Every listed domain's zone must be on the deploy account. Pages canonicalize to `https://beachside.run/`.
 
-`.github/workflows/docs-deploy.yml` deploys on pushes to `main` that change `apps/docs/**`, `bun.lock` or the workflow itself, and can be run manually. It reruns `bun run docs:check` before `wrangler deploy`. It reads `CLOUDFLARE_API_TOKEN` (Workers Scripts edit and Workers Custom Domains/Zone edit for `beachside.run`) and `CLOUDFLARE_ACCOUNT_ID` from the protected `production` GitHub environment. Pull request checks only build and test; they receive no deployment credentials. Preview deployments, if introduced, should use `noindex` and must not publish an unmerged stack to the canonical domain. The canonical site is public: `robots.txt` allows all crawlers and lists the sitemap, and the dist check rejects `noindex` on any page.
+`.github/workflows/docs-deploy.yml` deploys on pushes to `main` that change `apps/docs/**`, `bun.lock` or the workflow itself, and can be run manually. It reruns `bun run docs:check` before `wrangler deploy`. It reads `CLOUDFLARE_ACCOUNT_ID` (the Cloudflare account that owns the `beachside.run` zone) and `CLOUDFLARE_API_TOKEN` (Workers Scripts edit, Workers Routes edit and Zone read on that account) from the protected `production` GitHub environment. Pull request checks only build and test; they receive no deployment credentials. Preview deployments, if introduced, should use `noindex` and must not publish an unmerged stack to the canonical domain. The canonical site is public: `robots.txt` allows all crawlers and lists the sitemap, and the dist check rejects `noindex` on any page.
 
 ## Content structure
 

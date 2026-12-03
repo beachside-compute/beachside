@@ -1,0 +1,344 @@
+import {
+  DEFAULT_CLOUD_URL,
+  boundedLabels,
+  cloudCause,
+  observedReference,
+  StateClient,
+  StateClientError,
+  type CloudRetryEvent,
+  type ObservedSandboxRecord,
+} from "./reporting";
+import { BeachsideError } from "./resource";
+import type { SandboxReference } from "@beachside/adapter";
+import type { AdapterSandbox } from "./adapter-direct";
+
+/**
+ * Beachside Cloud sync for SDK sandboxes. On with an org API token (`token`, else
+ * `BEACHSIDE_TOKEN`), unless `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0`.
+ */
+export type CloudSyncOptions = {
+  /** Defaults to `BEACHSIDE_CLOUD_URL`, then Beachside Cloud. */
+  url?: string;
+  /** An org API token (`bst_…`); defaults to `BEACHSIDE_TOKEN`. */
+  token?: string;
+  /** Retries after the first attempt of each call; defaults to 2. */
+  retries?: number;
+  /** The limit for each attempt; defaults to 4000 ms. */
+  timeoutMs?: number;
+  /** Called before each retry. The SDK never prints. */
+  onRetry?: (event: CloudRetryEvent) => void;
+  /** Called when an update could not be delivered and is kept to resend with the next cloud call. */
+  onPending?: (event: CloudPendingEvent) => void;
+  fetch?: typeof fetch;
+};
+
+export type CloudPendingEvent = {
+  ref: string;
+  name: string;
+  op: "put" | "delete";
+  /** The status the cloud should show once the update arrives; absent for a delete. */
+  status?: ObservedSandboxRecord["status"];
+  cause: StateClientError;
+  /** Updates this connection holds, this one included. */
+  pending: number;
+};
+
+type Pending = { name: string; op: "put" | "delete"; record?: ObservedSandboxRecord };
+
+export type CloudRegistration = { ref: string; record: ObservedSandboxRecord };
+
+const offValues = ["0", "false", "off", "no", "n"];
+
+function environment(): Record<string, string | undefined> {
+  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+  return (
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
+  );
+}
+
+function cloudOrigin(value: string): string {
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw new BeachsideError("INVALID_ARGUMENT", `Beachside Cloud URL is not a URL: ${value}`);
+  }
+
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+
+  if (url.protocol !== "https:" && !(local && url.protocol === "http:"))
+    throw new BeachsideError(
+      "INVALID_ARGUMENT",
+      `Beachside Cloud URL must use https (http is allowed only for localhost): ${value}`,
+    );
+
+  return url.origin;
+}
+
+const alphabet = "0123456789abcdefghjkmnpqrstvwxyz";
+
+function random(length: number): string {
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
+
+  return Array.from(bytes, (byte) => alphabet[byte % 32]).join("");
+}
+
+const RecordName = /^[a-z0-9][a-z0-9-]{0,62}$/;
+
+const ProviderName = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/** Register-first creates, confirms and deletes after destroy, with updates kept in memory. */
+export class CloudSync {
+  private readonly pending = new Map<string, Pending>();
+
+  constructor(
+    private readonly client: StateClient,
+    private readonly provider: string,
+    private readonly onPending?: (event: CloudPendingEvent) => void,
+  ) {}
+
+  /** Held updates, by ref; resent with this connection's next cloud call. */
+  pendingUpdates(): ReadonlyMap<string, Readonly<Pending>> {
+    return this.pending;
+  }
+
+  /**
+   * Registers a `creating` record before anything happens at the provider. A cloud that cannot
+   * be reached or refuses fails the create with effect `none`.
+   */
+  async register(
+    labels: Record<string, string> = {},
+    signal?: AbortSignal,
+  ): Promise<CloudRegistration> {
+    const ref = `sbx_${random(26)}`;
+    const named = labels["beachside.name"];
+
+    const record: ObservedSandboxRecord = {
+      format: 1,
+      kind: "sandbox",
+      name: named && RecordName.test(named) ? named : `sdk-${random(8)}`,
+      status: "creating",
+      provider: ProviderName.test(this.provider) ? this.provider : "custom",
+      createdAt: new Date().toISOString(),
+      labels: boundedLabels(labels),
+      reference: null,
+    };
+
+    const [registered] = await Promise.allSettled([
+      this.client.register(ref, record, signal ? { signal } : undefined),
+      this.resend(),
+    ]);
+
+    if (registered.status === "rejected") throw registrationError(registered.reason);
+
+    return { ref, record };
+  }
+
+  /** Sends the create's outcome; one that cannot be delivered is held and reported. */
+  async settle(
+    registration: CloudRegistration,
+    status: "created" | "failed" | "unknown",
+    reference: SandboxReference | null = null,
+  ): Promise<void> {
+    const record: ObservedSandboxRecord = {
+      ...registration.record,
+      status,
+      reference: observedReference(reference),
+    };
+
+    await this.deliver(registration.ref, { name: record.name, op: "put", record });
+  }
+
+  /** Deletes the record after the provider confirmed the destroy. */
+  async removed(ref: string, name: string): Promise<void> {
+    await this.deliver(ref, { name, op: "delete" });
+  }
+
+  private async send(ref: string, update: Pending, quiet = false): Promise<void> {
+    if (update.op === "delete")
+      await this.client.remove("sandbox", ref, undefined, quiet ? oneTry : undefined);
+    else await this.client.put(ref, update.record!, {}, quiet ? oneTry : undefined);
+  }
+
+  private async deliver(ref: string, update: Pending): Promise<void> {
+    const [sent] = await Promise.allSettled([this.send(ref, update), this.resend(ref)]);
+
+    if (sent.status === "fulfilled") {
+      this.pending.delete(ref);
+
+      return;
+    }
+
+    const cause = asCloudError(sent.reason);
+    const held = this.pending.get(ref);
+    // A delete supersedes a put; otherwise the latest update wins.
+    this.pending.set(ref, held?.op === "delete" ? held : update);
+
+    try {
+      this.onPending?.({
+        ref,
+        name: update.name,
+        op: update.op,
+        ...(update.record && { status: update.record.status }),
+        cause,
+        pending: this.pending.size,
+      });
+    } catch {
+      // A failing callback must not fail the sandbox operation it reports on.
+    }
+  }
+
+  /** One quiet attempt for each held update, apart from `skip`, which is being sent now. */
+  private async resend(skip?: string): Promise<void> {
+    await Promise.allSettled(
+      [...this.pending].map(async ([ref, update]) => {
+        if (ref === skip) return;
+        await this.send(ref, update, true);
+
+        if (this.pending.get(ref) === update) this.pending.delete(ref);
+      }),
+    );
+  }
+}
+
+const oneTry = { retry: { attempts: 1 }, quiet: true };
+
+function asCloudError(cause: unknown): StateClientError {
+  return cause instanceof StateClientError
+    ? cause
+    : new StateClientError("REFUSED", cause instanceof Error ? cause.message : String(cause));
+}
+
+function registrationError(cause: unknown): BeachsideError {
+  const error = asCloudError(cause);
+
+  if (error.code === "INTERRUPTED")
+    return new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
+
+  if (error.code === "UNAUTHENTICATED")
+    return new BeachsideError(
+      "UNAUTHENTICATED",
+      "Beachside Cloud refused the token; check BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`",
+    );
+
+  if (error.retryable)
+    return new BeachsideError(
+      "UNAVAILABLE",
+      `Beachside Cloud is unreachable (${cloudCause(error)}); try again later, or turn Beachside Cloud sync off with \`cloud: false\``,
+    );
+
+  return new BeachsideError(
+    error.code === "FORBIDDEN" ? "FORBIDDEN" : "UNAVAILABLE",
+    `Beachside Cloud refused the sandbox (${cloudCause(error)})`,
+  );
+}
+
+/** The connection's sync, or null when it is off or there is no token. */
+export function cloudSync(
+  option: false | CloudSyncOptions | undefined,
+  provider: string,
+  signal?: AbortSignal,
+): CloudSync | null {
+  if (option === false) return null;
+  const env = environment();
+
+  if (offValues.includes(env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "")) return null;
+  const token = option?.token ?? env.BEACHSIDE_TOKEN;
+
+  if (!token) return null;
+  const retries = option?.retries ?? 2;
+  const timeoutMs = option?.timeoutMs ?? 4000;
+
+  if (!Number.isSafeInteger(retries) || retries < 0 || retries > 10)
+    throw new BeachsideError(
+      "INVALID_ARGUMENT",
+      "cloud.retries must be a whole number from 0 to 10",
+    );
+
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
+    throw new BeachsideError("INVALID_ARGUMENT", "cloud.timeoutMs must be a positive whole number");
+
+  const client: StateClient = new StateClient({
+    url: cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL)),
+    findOrg: async () => (await client.tokenInfo()).org.id,
+    token: () => token,
+    retry: { attempts: retries + 1, timeoutMs },
+    ...(option?.onRetry && { onRetry: option.onRetry }),
+    ...(option?.fetch && { fetch: option.fetch }),
+    ...(signal && { signal }),
+  });
+
+  return new CloudSync(client, provider, option?.onPending);
+}
+
+/**
+ * The cloud record of each sandbox created or forked here, by the provider's identity for it, so
+ * a handle reopened with `sandboxes.get` finds the record too.
+ */
+type Tracked = { sync: CloudSync; ref: string; name: string };
+
+const tracked = new Map<string, Tracked>();
+
+/** Sandboxes without a provider reference, which cannot be reopened anyway. */
+const trackedHandles = new WeakMap<AdapterSandbox, Tracked>();
+
+function identity(reference: SandboxReference | null): string | null {
+  return reference
+    ? JSON.stringify([reference.provider, reference.scope, reference.nativeId])
+    : null;
+}
+
+export function trackSandbox(
+  box: AdapterSandbox,
+  sync: CloudSync,
+  registration: CloudRegistration,
+): void {
+  const key = identity(box.reference);
+  const entry = { sync, ref: registration.ref, name: registration.record.name };
+
+  if (key) tracked.set(key, entry);
+  else trackedHandles.set(box, entry);
+}
+
+/** After a confirmed destroy: delete the sandbox's record, if one was made here. */
+export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
+  const key = identity(box.reference);
+  const entry = key ? tracked.get(key) : trackedHandles.get(box);
+
+  if (!entry) return;
+
+  if (key) tracked.delete(key);
+  else trackedHandles.delete(box);
+  await entry.sync.removed(entry.ref, entry.name);
+}
+
+/** Register, create, confirm: `failed` when the provider refused, `unknown` when it may exist. */
+export async function syncedCreate(
+  sync: CloudSync | null | undefined,
+  labels: Record<string, string> | undefined,
+  signal: AbortSignal | undefined,
+  create: () => Promise<AdapterSandbox>,
+): Promise<AdapterSandbox> {
+  if (!sync) return create();
+
+  // An abandoned create leaves no record behind.
+  if (signal?.aborted)
+    throw new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
+  const registration = await sync.register(labels, signal);
+  let box: AdapterSandbox;
+
+  try {
+    box = await create();
+  } catch (error) {
+    const refused = error instanceof BeachsideError && error.effect === "none";
+    await sync.settle(registration, refused ? "failed" : "unknown");
+    throw error;
+  }
+
+  trackSandbox(box, sync, registration);
+  await sync.settle(registration, "created", box.reference);
+
+  return box;
+}

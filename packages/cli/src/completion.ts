@@ -33,6 +33,8 @@ const sandboxArguments = new Map([
   ["exec", 1],
   ["sh", 1],
   ["rm", Infinity],
+  ["sync", 1],
+  ["archive", 1],
 ]);
 
 /** Sandbox names come from the local store only: pressing tab never calls a provider. */
@@ -169,6 +171,15 @@ export async function complete(
         { value: "setup", description: "Install the skill for your agents" },
         { value: "status", description: "Report where the skill is installed" },
         { value: "remove", description: "Remove the skill this CLI installed" },
+      ],
+      directive: 0,
+    };
+
+  if (command.name === "org" && positionals.length === 0)
+    return {
+      candidates: [
+        { value: "ls", description: "List your orgs and your role in each" },
+        { value: "use", description: "Pick the current org" },
       ],
       directive: 0,
     };

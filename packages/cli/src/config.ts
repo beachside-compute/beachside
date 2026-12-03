@@ -79,6 +79,34 @@ export const BrokerConfig = z.strictObject({
 
 export type BrokerConfig = z.infer<typeof BrokerConfig>;
 
+export const CloudConfig = z.strictObject({
+  url: z
+    .string()
+    .min(1)
+    .max(2048)
+    .describe(
+      "The Beachside Cloud address that issued the session; the token is sent nowhere else",
+    ),
+  token: z
+    .string()
+    .min(1)
+    .describe("The session from `beachside login`: the value, or a keychain:// or other reference"),
+  org: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe("The current org's id, set by `beachside org use`"),
+  reporting: z
+    .boolean()
+    .optional()
+    .describe(
+      "false turns Beachside Cloud sync off, so no command calls the cloud for sandbox records; BEACHSIDE_CLOUD_REPORTING=0 does the same",
+    ),
+});
+
+export type CloudConfig = z.infer<typeof CloudConfig>;
+
 /** Where the published JSON Schema for beachside.json lives; editors read it from `$schema`. */
 export const CONFIG_SCHEMA_URL = "https://beachside.run/schema/beachside.json";
 
@@ -121,6 +149,9 @@ export const CliConfig = z.strictObject({
     .min(1)
     .optional()
     .describe("The broker used when --broker and BEACHSIDE_BROKER pick none"),
+  cloud: CloudConfig.optional().describe(
+    "The Beachside Cloud sign-in that `beachside login` writes and `beachside logout` removes",
+  ),
   /** Also read setups from a checkout's `.beachside/setup.json` (off: a checkout could plant one). */
   projectSetups: z
     .boolean()

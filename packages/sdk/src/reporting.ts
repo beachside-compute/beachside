@@ -1,0 +1,638 @@
+import { z } from "zod";
+
+/** Where the CLI signs in and the SDK sends records unless told otherwise. */
+export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
+
+/**
+ * What the CLI and SDK send to Beachside Cloud about a sandbox they created: a slice of the
+ * CLI's sandbox record. It carries the provider's reference and labels, never keys, tokens,
+ * commands or output.
+ */
+export const ObservedSandboxRecord = z.strictObject({
+  format: z.literal(1),
+  kind: z.literal("sandbox"),
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  /** `failed` means the provider refused the create after the record was registered. */
+  status: z.enum(["creating", "created", "failed", "unknown"]),
+  provider: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+  createdAt: z.iso.datetime({ offset: true }),
+  labels: z
+    .record(z.string().min(1).max(128), z.string().max(512))
+    .refine((labels) => Object.keys(labels).length <= 64),
+  image: z.string().min(1).max(512).optional(),
+  reference: z
+    .strictObject({
+      version: z.literal(1),
+      kind: z.literal("sandbox"),
+      provider: z.string().min(1).max(128),
+      scope: z.strictObject({
+        authority: z.strictObject({ kind: z.string().min(1).max(64), id: z.string().max(512) }),
+        partition: z
+          .record(z.string().min(1).max(64), z.string().max(512))
+          .refine((partition) => Object.keys(partition).length <= 32),
+      }),
+      nativeId: z.string().min(1).max(512),
+      generation: z.string().min(1).max(512).optional(),
+      ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+    })
+    .nullable(),
+  adopted: z.literal(true).optional(),
+});
+
+export type ObservedSandboxRecord = z.infer<typeof ObservedSandboxRecord>;
+
+export type StateRecordKind = ObservedSandboxRecord["kind"];
+
+/** The id Beachside Cloud gives a sandbox in the fleet, as shown in the dashboard. */
+export const CloudSandboxId = z.string().regex(/^sbx_[0-9A-Za-z]{20}$/);
+
+/**
+ * The client's own id for a record, such as the CLI's `sbx_…`. Unlike a name it is never reused,
+ * so a record from another machine or a removed sandbox's late report cannot land on this one.
+ */
+export const RecordRef = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
+
+/** Labels within the cloud's limits; longer ones stay with the caller. */
+export function boundedLabels(labels: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(labels)
+      .filter(([key, value]) => key.length >= 1 && key.length <= 128 && value.length <= 512)
+      .slice(0, 64),
+  );
+}
+
+type ReferenceInput = {
+  version: number;
+  kind: string;
+  provider: string;
+  scope: unknown;
+  nativeId: string;
+  generation?: string;
+  ownership: string;
+};
+
+/** The provider reference as the cloud keeps it; one beyond the cloud's limits is left out. */
+export function observedReference(
+  reference: ReferenceInput | null | undefined,
+): ObservedSandboxRecord["reference"] {
+  const projected = reference && {
+    version: reference.version,
+    kind: reference.kind,
+    provider: reference.provider,
+    scope: reference.scope,
+    nativeId: reference.nativeId,
+    ...(reference.generation && { generation: reference.generation }),
+    ownership: reference.ownership,
+  };
+
+  return ObservedSandboxRecord.shape.reference.safeParse(projected).data ?? null;
+}
+
+/** How the fleet shows a record's status. */
+export function fleetStatus(status: ObservedSandboxRecord["status"]): string {
+  return status === "created" ? "running" : status;
+}
+
+/**
+ * How every control-plane call is retried. Only failures that can pass are retried: no
+ * connection, a timeout, 429 and 5xx. Every other answer fails at once.
+ */
+export type RetryPolicy = {
+  /** Attempts in all, the first included. */
+  attempts: number;
+  /** The limit for each attempt. */
+  timeoutMs: number;
+  /** The limit for all attempts and the waits between them. */
+  budgetMs: number;
+  /** The wait before each retry, with jitter; the last value repeats. */
+  backoffMs: readonly number[];
+};
+
+export const DEFAULT_RETRY_POLICY: RetryPolicy = {
+  attempts: 3,
+  timeoutMs: 4000,
+  budgetMs: 15_000,
+  backoffMs: [300, 800],
+};
+
+export type StateClientErrorCode =
+  | "CONFLICT"
+  | "UNAUTHENTICATED"
+  | "FORBIDDEN"
+  | "NOT_FOUND"
+  | "REFUSED"
+  | "UNAVAILABLE"
+  | "TIMEOUT"
+  | "UNREACHABLE"
+  | "INTERRUPTED";
+
+const retryableCodes: ReadonlySet<StateClientErrorCode> = new Set([
+  "UNAVAILABLE",
+  "TIMEOUT",
+  "UNREACHABLE",
+]);
+
+export class StateClientError extends Error {
+  /** How many attempts were made before giving up; 0 when it failed before the first. */
+  attempts = 0;
+
+  constructor(
+    readonly code: StateClientErrorCode,
+    message: string,
+    readonly status?: number,
+    /** The cloud's own explanation, when it gave one. */
+    readonly detail?: string,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
+    this.name = "StateClientError";
+  }
+
+  /** Whether trying again may pass: no connection, a timeout, 429 or 5xx. */
+  get retryable(): boolean {
+    return retryableCodes.has(this.code);
+  }
+}
+
+/** A retry about to start: `attempt` is its number, counting the first try as 1. */
+export type CloudRetryEvent = { attempt: number; attempts: number; cause: StateClientError };
+
+function tries(error: StateClientError): string {
+  return error.attempts > 1 ? ` after ${error.attempts} tries` : "";
+}
+
+/** What went wrong, short enough for a parenthesis: "timed out after 3 tries". */
+export function cloudCause(error: StateClientError): string {
+  if (error.code === "TIMEOUT") return `timed out${tries(error)}`;
+
+  if (error.code === "UNREACHABLE") return `unreachable${tries(error)}`;
+
+  if (error.code === "INTERRUPTED") return "interrupted";
+
+  if (error.code === "UNAUTHENTICATED") return "the session or token was refused (401)";
+
+  if (error.code === "NOT_FOUND") return "no such org, or not a member (404)";
+
+  if (error.status === undefined) return error.message;
+
+  // A refusal's own explanation helps (a missing role); an outage's does not.
+  if (error.retryable) return `answered ${error.status}${tries(error)}`;
+
+  return `answered ${error.status}${error.detail ? `: ${error.detail}` : ""}`;
+}
+
+/** "Beachside Cloud timed out, retrying (2 of 3)". */
+export function describeRetry(event: CloudRetryEvent): string {
+  const { cause } = event;
+
+  const what =
+    cause.code === "TIMEOUT"
+      ? "timed out"
+      : cause.code === "UNREACHABLE"
+        ? "is unreachable"
+        : `answered ${cause.status}`;
+
+  return `Beachside Cloud ${what}, retrying (${event.attempt} of ${event.attempts})`;
+}
+
+export type StateClientOptions = {
+  /** The Beachside Cloud origin that issued the token; the token is sent nowhere else. */
+  url: string;
+  /** The org's id. */
+  org?: string;
+  /** Without `org`: finds the org's id once, when the first call needs it, such as from `tokenInfo`. */
+  findOrg?: () => string | Promise<string>;
+  /** The session or API token, read when the first call needs it. */
+  token: () => string | Promise<string>;
+  userAgent?: string;
+  retry?: Partial<RetryPolicy>;
+  /** Called before each retry of a call that is not `quiet`. */
+  onRetry?: (event: CloudRetryEvent) => void;
+  /** Stops every call, such as on an interrupt. */
+  signal?: AbortSignal;
+  fetch?: typeof fetch;
+};
+
+export type CallOptions = {
+  /** Overrides the client's policy for this call, such as one attempt for a background resend. */
+  retry?: Partial<RetryPolicy>;
+  /** Retries without calling `onRetry`. */
+  quiet?: boolean;
+  /** Stops waiting, along with the client's own signal. */
+  signal?: AbortSignal;
+};
+
+const ErrorBody = z.object({
+  error: z.object({ code: z.string().optional(), message: z.string().optional() }),
+});
+
+const Written = z.object({ id: z.string().min(1), version: z.string().min(1) });
+
+export type TokenInfo = {
+  org: { id: string; slug: string; name: string };
+  role: string;
+  name: string;
+};
+
+const TokenInfo = z.object({
+  org: z.object({ id: z.string().min(1), slug: z.string(), name: z.string() }),
+  role: z.string(),
+  name: z.string(),
+});
+
+export const FleetSandbox = z.object({
+  id: z.string().min(1),
+  ref: z.string(),
+  name: z.string(),
+  provider: z.string(),
+  status: z.string(),
+  user: z.object({ id: z.string(), name: z.string() }),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  lastSeenAt: z.string().nullable(),
+  archivedAt: z.string().nullable(),
+});
+
+export type FleetSandbox = z.infer<typeof FleetSandbox>;
+
+const Fleet = z.object({
+  sandboxes: z.array(FleetSandbox),
+  total: z.number(),
+  page: z.number(),
+  pageSize: z.number(),
+});
+
+function retryAfter(response: Response): number | undefined {
+  const value = response.headers.get("retry-after");
+
+  if (!value) return undefined;
+  const seconds = Number(value);
+
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(value);
+
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
+async function failure(response: Response): Promise<StateClientError> {
+  const body = ErrorBody.safeParse(await response.json().catch(() => undefined));
+  const detail = body.data?.error.message?.slice(0, 200);
+  const { status } = response;
+
+  const code: StateClientErrorCode =
+    status === 409 || status === 412
+      ? "CONFLICT"
+      : status === 401
+        ? "UNAUTHENTICATED"
+        : status === 403
+          ? "FORBIDDEN"
+          : status === 404
+            ? "NOT_FOUND"
+            : status >= 500 || status === 429
+              ? "UNAVAILABLE"
+              : "REFUSED";
+
+  return new StateClientError(
+    code,
+    `Beachside Cloud answered ${status}${detail ? `: ${detail}` : ""}`,
+    status,
+    detail,
+    retryAfter(response),
+  );
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      done();
+    };
+
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}
+
+/** Too little budget left for another attempt to be worth starting. */
+const MIN_ATTEMPT_MS = 100;
+
+/**
+ * Runs `attempt` under `policy`: each try gets its own timeout, retryable failures wait with
+ * jittered backoff (or the cloud's retry-after when longer) while the budget allows.
+ */
+export async function withRetry<T>(
+  policy: RetryPolicy,
+  attempt: (signal: AbortSignal) => Promise<T>,
+  options: { onRetry?: (event: CloudRetryEvent) => void; signal?: AbortSignal } = {},
+): Promise<T> {
+  const started = Date.now();
+  const attempts = Math.max(1, Math.floor(policy.attempts));
+
+  for (let tried = 1; ; tried++) {
+    const remaining = policy.budgetMs - (Date.now() - started);
+    const timeout = AbortSignal.timeout(Math.max(1, Math.min(policy.timeoutMs, remaining)));
+    let error: StateClientError;
+
+    try {
+      return await attempt(options.signal ? AbortSignal.any([timeout, options.signal]) : timeout);
+    } catch (cause) {
+      if (options.signal?.aborted)
+        error = new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted");
+      else if (cause instanceof StateClientError) error = cause;
+      else if (timeout.aborted)
+        error = new StateClientError("TIMEOUT", "Beachside Cloud did not answer in time");
+      else
+        error = new StateClientError(
+          "UNREACHABLE",
+          `Cannot reach Beachside Cloud: ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+    }
+
+    error.attempts = tried;
+
+    if (!error.retryable || tried >= attempts) throw error;
+    const base = policy.backoffMs[Math.min(tried - 1, policy.backoffMs.length - 1)] ?? 0;
+    // ±25%, so clients that failed together spread out.
+    const wait = Math.max(Math.round(base * (0.75 + Math.random() * 0.5)), error.retryAfterMs ?? 0);
+
+    if (Date.now() - started + wait + MIN_ATTEMPT_MS > policy.budgetMs) throw error;
+    options.onRetry?.({ attempt: tried + 1, attempts, cause: error });
+    await sleep(wait, options.signal);
+
+    if (options.signal?.aborted) {
+      const interrupted = new StateClientError(
+        "INTERRUPTED",
+        "The call to Beachside Cloud was interrupted",
+      );
+
+      interrupted.attempts = tried;
+      throw interrupted;
+    }
+  }
+}
+
+/**
+ * The state store contract over HTTP: per-record get, register, put and remove, for the caller's
+ * own records in one org, addressed by the client's ref, plus the org's fleet. The cloud gives
+ * each record an id of its own, returned as `id`. Every call goes through one retry policy.
+ */
+export class StateClient {
+  private token?: Promise<string>;
+  private org?: Promise<string>;
+  readonly policy: RetryPolicy;
+
+  constructor(private readonly options: StateClientOptions) {
+    this.policy = { ...DEFAULT_RETRY_POLICY, ...options.retry };
+  }
+
+  /** The org's id; a failed lookup is asked again by the next call. */
+  orgId(): Promise<string> {
+    const { org, findOrg } = this.options;
+    this.org ??= Promise.resolve()
+      .then(async () => org ?? (await findOrg?.()) ?? Promise.reject(new Error("No org given")))
+      .catch((cause: unknown) => {
+        this.org = undefined;
+        throw cause;
+      });
+
+    return this.org;
+  }
+
+  private async orgPath(path: string): Promise<string> {
+    return `/api/orgs/${encodeURIComponent(await this.orgId())}${path}`;
+  }
+
+  private recordPath(kind: StateRecordKind, ref?: string): Promise<string> {
+    return this.orgPath(
+      `/state/${kind}${ref === undefined ? "" : `/${encodeURIComponent(RecordRef.parse(ref))}`}`,
+    );
+  }
+
+  private async bearer(): Promise<string> {
+    this.token ??= Promise.resolve()
+      .then(this.options.token)
+      .catch((cause: unknown) => {
+        this.token = undefined;
+        throw cause;
+      });
+
+    return this.token;
+  }
+
+  /** One call under the retry policy; answers a response that is ok, or 404 when allowed. */
+  private async call<T>(
+    path: () => string | Promise<string>,
+    init: {
+      method?: string;
+      body?: unknown;
+      headers?: Record<string, string>;
+      allow404?: boolean;
+    },
+    read: (response: Response) => Promise<T>,
+    options: CallOptions = {},
+  ): Promise<T> {
+    const policy = { ...this.policy, ...options.retry };
+    const address = new URL(await path(), this.options.url);
+    const token = await this.bearer();
+
+    return withRetry(
+      policy,
+      async (signal) => {
+        const response = await (this.options.fetch ?? fetch)(address, {
+          method: init.method ?? "GET",
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${token}`,
+            ...(this.options.userAgent && { "user-agent": this.options.userAgent }),
+            ...(init.body !== undefined && { "content-type": "application/json" }),
+            ...init.headers,
+          },
+          body: init.body === undefined ? undefined : JSON.stringify(init.body),
+          signal,
+          redirect: "error",
+        });
+
+        if (!response.ok && !(init.allow404 && response.status === 404))
+          throw await failure(response);
+
+        try {
+          return await read(response);
+        } catch (cause) {
+          if (signal.aborted) throw cause;
+
+          throw new StateClientError(
+            "REFUSED",
+            `Beachside Cloud sent an answer this client does not understand (${response.status})`,
+            response.status,
+          );
+        }
+      },
+      {
+        onRetry: options.quiet ? undefined : this.options.onRetry,
+        signal:
+          this.options.signal && options.signal
+            ? AbortSignal.any([this.options.signal, options.signal])
+            : (options.signal ?? this.options.signal),
+      },
+    );
+  }
+
+  /** What an org API token is for: `GET /api/token`. */
+  tokenInfo(options?: CallOptions): Promise<TokenInfo> {
+    return this.call(
+      () => "/api/token",
+      {},
+      async (response) => TokenInfo.parse(await response.json()),
+      options,
+    );
+  }
+
+  get(
+    kind: StateRecordKind,
+    ref: string,
+    options?: CallOptions,
+  ): Promise<{ id: string; record: ObservedSandboxRecord; version: string } | null> {
+    return this.call(
+      () => this.recordPath(kind, ref),
+      { allow404: true },
+      async (response) => {
+        if (response.status === 404) {
+          await response.body?.cancel();
+
+          return null;
+        }
+
+        return z
+          .object({ id: z.string().min(1), record: ObservedSandboxRecord, version: z.string() })
+          .parse(await response.json());
+      },
+      options,
+    );
+  }
+
+  /**
+   * Claims the ref with a `creating` record before anything exists at the provider. A replay
+   * whose row is still `creating` answers the same id, so a retry after a lost answer is safe.
+   */
+  register(
+    ref: string,
+    record: ObservedSandboxRecord,
+    options?: CallOptions,
+  ): Promise<{ id: string; version: string }> {
+    return this.put(ref, record, { create: true }, options);
+  }
+
+  /** `create` claims the ref; `version` compares and swaps; with neither it writes as given. */
+  put(
+    ref: string,
+    record: ObservedSandboxRecord,
+    condition: { create?: true; version?: string } = {},
+    options?: CallOptions,
+  ): Promise<{ id: string; version: string }> {
+    const body = { record: ObservedSandboxRecord.parse(record) };
+
+    return this.call(
+      () => this.recordPath(record.kind, ref),
+      {
+        method: "PUT",
+        body,
+        headers: {
+          ...(condition.create && { "if-none-match": "*" }),
+          ...(condition.version && { "if-match": condition.version }),
+        },
+      },
+      async (response) => Written.parse(await response.json()),
+      options,
+    );
+  }
+
+  /** Removes the record; one already gone counts as removed. */
+  remove(
+    kind: StateRecordKind,
+    ref: string,
+    version?: string,
+    options?: CallOptions,
+  ): Promise<void> {
+    return this.call(
+      () => this.recordPath(kind, ref),
+      {
+        method: "DELETE",
+        allow404: true,
+        ...(version && { headers: { "if-match": version } }),
+      },
+      async (response) => {
+        await response.body?.cancel();
+      },
+      options,
+    );
+  }
+
+  /** Refreshes when the caller's own rows with these refs were last seen. */
+  async seen(refs: readonly string[], options?: CallOptions): Promise<void> {
+    const unique = [...new Set(refs)];
+
+    for (let start = 0; start < unique.length; start += 1000)
+      await this.call(
+        () => this.orgPath("/state/sandbox/seen"),
+        { method: "POST", body: { refs: unique.slice(start, start + 1000) } },
+        async (response) => {
+          await response.body?.cancel();
+        },
+        options,
+      );
+  }
+
+  /** One page of the org's fleet; archived rows only with `archived`. */
+  fleet(
+    query: { page?: number; name?: string; archived?: boolean } = {},
+    options?: CallOptions,
+  ): Promise<z.infer<typeof Fleet>> {
+    const search = new URLSearchParams({ page: String(query.page ?? 0) });
+
+    if (query.name !== undefined) search.set("name", query.name);
+
+    if (query.archived) search.set("archived", "1");
+
+    return this.call(
+      async () => `${await this.orgPath("/fleet")}?${search}`,
+      {},
+      async (response) => Fleet.parse(await response.json()),
+      options,
+    );
+  }
+
+  /** Archives a row of the fleet by the cloud's id; the sandbox at the provider is untouched. */
+  archive(id: string, options?: CallOptions): Promise<{ id: string; archivedAt: string }> {
+    return this.call(
+      () => this.orgPath(`/sandboxes/${encodeURIComponent(id)}/archive`),
+      { method: "POST", body: {} },
+      async (response) =>
+        z.object({ id: z.string(), archivedAt: z.string() }).parse(await response.json()),
+      options,
+    );
+  }
+
+  async list(
+    kind: StateRecordKind,
+    cursor?: string,
+    limit?: number,
+    options?: CallOptions,
+  ): Promise<{ refs: string[]; cursor?: string }> {
+    const query = new URLSearchParams();
+
+    if (cursor) query.set("cursor", cursor);
+
+    if (limit) query.set("limit", String(limit));
+
+    return this.call(
+      async () => `${await this.recordPath(kind)}?${query}`,
+      {},
+      async (response) =>
+        z
+          .object({ refs: z.array(z.string()), cursor: z.string().optional() })
+          .parse(await response.json()),
+      options,
+    );
+  }
+}

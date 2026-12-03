@@ -640,7 +640,8 @@ export async function connect(
   const adapter = await loadAdapter(profile, cwd, env, secrets);
 
   try {
-    return await Beachside.connect(adapter);
+    // The CLI syncs its own records with Beachside Cloud; the SDK's sync stays off.
+    return await Beachside.connect(adapter, { cloud: false });
   } catch (cause) {
     // Connecting changes nothing, so a refused key is a plain rejection with a fix, not "unknown".
     const auth = cause instanceof CliError ? null : AuthFailure.safeParse(cause);

@@ -9,6 +9,29 @@ import { CliError, usage } from "./output";
 
 export const RecordName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 
+const base32 = "0123456789abcdefghjkmnpqrstvwxyz";
+
+function sandboxIdFrom(bytes: Uint8Array): string {
+  return `sbx_${Array.from(bytes.subarray(0, 26), (byte) => base32[byte % 32]).join("")}`;
+}
+
+/** A new sandbox's id: unlike its name, it is never reused, here or on another machine. */
+export function newSandboxId(): string {
+  return sandboxIdFrom(randomBytes(26));
+}
+
+/** The record's id; records from older CLIs get one derived from what they hold, so it is stable. */
+export function sandboxId(record: Pick<SandboxRecord, "id" | "provider" | "name" | "createdAt">) {
+  return (
+    record.id ??
+    sandboxIdFrom(
+      createHash("sha256")
+        .update(`${record.provider}\0${record.name}\0${record.createdAt}`)
+        .digest(),
+    )
+  );
+}
+
 export const SandboxGrantRecord = z.strictObject({
   /** The broker's name in beachside.json; absent when it came from BEACHSIDE_BROKER_URL. */
   broker: z.string().min(1).optional(),
@@ -38,6 +61,16 @@ export type SandboxBoardRecord = z.infer<typeof SandboxBoardRecord>;
 export const SandboxRecord = z.strictObject({
   format: z.literal(1),
   kind: z.literal("sandbox"),
+  /** Set once when the record is first written; absent on records from older CLIs. */
+  id: z
+    .string()
+    .regex(/^sbx_[0-9a-z]{26}$/)
+    .optional(),
+  /** Beachside Cloud's own id for the sandbox, set when its create registered there. */
+  cloudId: z
+    .string()
+    .regex(/^sbx_[0-9A-Za-z]{20}$/)
+    .optional(),
   name: RecordName,
   /** `creating` claims the name before the provider call; `unknown` keeps an uncertain create for gc. */
   status: z.enum(["creating", "created", "unknown"]),
