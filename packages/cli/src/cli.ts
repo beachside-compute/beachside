@@ -238,7 +238,7 @@ const createFlags = {
     type: "string",
     value: "name",
     description:
-      "Broker from beachside.json for --grant (default: defaultBroker or BEACHSIDE_BROKER)",
+      "Broker for --grant: a name in beachside.json, or cloud for your signed-in Beachside Cloud org (default: BEACHSIDE_BROKER, BEACHSIDE_BROKER_URL, defaultBroker, or cloud)",
   },
   ...setupFlags,
   ...cacheFlags,
@@ -736,7 +736,7 @@ export const commands: readonly CommandSpec[] = [
         type: "string",
         value: "name",
         description:
-          "The broker to manage (default: defaultBroker, BEACHSIDE_BROKER, or BEACHSIDE_BROKER_URL)",
+          "The broker to manage: a name in beachside.json, or cloud for your signed-in Beachside Cloud org (default: BEACHSIDE_BROKER, BEACHSIDE_BROKER_URL, defaultBroker, or cloud)",
       },
       url: { type: "string", value: "origin", description: "add: the broker's HTTPS origin" },
       "issuer-key": {

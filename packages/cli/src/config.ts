@@ -148,7 +148,9 @@ export const CliConfig = z.strictObject({
     .string()
     .min(1)
     .optional()
-    .describe("The broker used when --broker and BEACHSIDE_BROKER pick none"),
+    .describe(
+      'The broker used when --broker, BEACHSIDE_BROKER and BEACHSIDE_BROKER_URL pick none (a name in brokers, or "cloud" for your signed-in Beachside Cloud org)',
+    ),
   cloud: CloudConfig.optional().describe(
     "The Beachside Cloud sign-in that `beachside login` writes and `beachside logout` removes",
   ),
