@@ -106,6 +106,8 @@ async function call(
     body?: unknown;
     timeoutMs?: number;
     signal?: AbortSignal;
+    /** Ignore `session.ctx.signal` so post-interrupt cleanup can finish within a bounded timeout. */
+    detached?: boolean;
   } = {},
 ): Promise<Response> {
   const headers = {
@@ -115,7 +117,7 @@ async function call(
     ...(init.body !== undefined && { "content-type": "application/json" }),
   };
 
-  const signals = [session.ctx.signal];
+  const signals: AbortSignal[] = init.detached ? [] : [session.ctx.signal];
 
   if (init.signal) signals.push(init.signal);
 
@@ -126,11 +128,12 @@ async function call(
       method: init.method ?? "GET",
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: AbortSignal.any(signals),
+      signal: signals.length ? AbortSignal.any(signals) : undefined,
       redirect: "error",
     });
   } catch (cause) {
-    if (session.ctx.signal.aborted) throw new CliError("INTERRUPTED", "Interrupted");
+    if (!init.detached && session.ctx.signal.aborted)
+      throw new CliError("INTERRUPTED", "Interrupted");
 
     throw new CliError(
       "UNAVAILABLE",
@@ -146,12 +149,16 @@ async function parseBody<T>(response: Response, schema: z.ZodType<T>) {
 }
 
 /** The stored session token, read from its reference if it is one; never printed. */
-async function readToken(session: Session, config: CloudConfig): Promise<string> {
+async function readToken(
+  session: Session,
+  config: CloudConfig,
+  signal?: AbortSignal,
+): Promise<string> {
   const resolved = z
     .string()
     .parse(resolveEnvReferences(config.token, session.ctx.env, "cloud.token"));
 
-  const token = await session.secret(resolved, "cloud.token");
+  const token = await session.secret(resolved, "cloud.token", signal);
 
   registerSecret(token);
 
@@ -161,7 +168,7 @@ async function readToken(session: Session, config: CloudConfig): Promise<string>
 type SignedIn = { url: string; token: string; config: CloudConfig };
 
 /** The stored sign-in, its token read; refuses when the address in use is not the one it is for. */
-async function signedIn(session: Session): Promise<SignedIn> {
+async function signedIn(session: Session, signal?: AbortSignal): Promise<SignedIn> {
   const { value } = await session.config();
   const config = value.cloud;
   const url = cloudUrl(session.ctx.env);
@@ -176,7 +183,7 @@ async function signedIn(session: Session): Promise<SignedIn> {
       `${signInHint} to sign in to ${url}, or unset BEACHSIDE_CLOUD_URL`,
     );
 
-  return { url, token: await readToken(session, config), config };
+  return { url, token: await readToken(session, config, signal), config };
 }
 
 export type CloudBrokerState =
@@ -213,12 +220,21 @@ const CloudErrorBody = z.object({
   error: z.object({ code: z.string().optional(), message: z.string().optional() }),
 });
 
+export type MintCloudBrokerTokenOptions = {
+  signal?: AbortSignal;
+  /** Ignore `session.ctx.signal` so cleanup can still mint a revocation token after Ctrl-C. */
+  detached?: boolean;
+};
+
 /** Mint a short-lived issuer JWT for the active org's hosted broker. */
 export async function mintCloudBrokerToken(
   session: Session,
-  signal?: AbortSignal,
+  options: MintCloudBrokerTokenOptions = {},
 ): Promise<CloudBrokerToken> {
-  const { url, token, config } = await signedIn(session);
+  const { url, token, config } = await signedIn(
+    session,
+    options.detached ? options.signal : undefined,
+  );
 
   if (!config.org)
     throw new CliError(
@@ -231,7 +247,13 @@ export async function mintCloudBrokerToken(
     session,
     url,
     `/api/orgs/${encodeURIComponent(config.org)}/broker/token`,
-    { method: "POST", token, signal, timeoutMs: 15_000 },
+    {
+      method: "POST",
+      token,
+      signal: options.signal,
+      detached: options.detached,
+      timeoutMs: 15_000,
+    },
   );
 
   if (response.status === 401)
@@ -745,9 +767,10 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
   if (previous) await forget(session, previous);
 
   const localBrokers = Object.keys(loaded.value.brokers ?? {});
+  const hasLocalCloud = Boolean(loaded.value.brokers?.cloud);
 
   const keptDefault =
-    loaded.value.defaultBroker && loaded.value.defaultBroker !== "cloud"
+    loaded.value.defaultBroker && (loaded.value.defaultBroker !== "cloud" || hasLocalCloud)
       ? loaded.value.defaultBroker
       : !loaded.value.defaultBroker && localBrokers.length === 1
         ? localBrokers[0]
@@ -755,7 +778,9 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
 
   const brokerNote =
     org && keptDefault
-      ? `Keeping your default broker (${keptDefault}). Run \`beachside broker use cloud\` to use ${org.slug}'s hosted broker.`
+      ? keptDefault === "cloud"
+        ? `Keeping your existing self-hosted broker (cloud). Remove it with \`beachside broker rm cloud\` to use ${org.slug}'s hosted broker.`
+        : `Keeping your default broker (${keptDefault}). Run \`beachside broker use cloud\` to use ${org.slug}'s hosted broker.`
       : org && !loaded.value.defaultBroker && localBrokers.length > 1
         ? `Keeping your configured brokers (${localBrokers.join(", ")}). Run \`beachside broker use cloud\` to use ${org.slug}'s hosted broker.`
         : undefined;
@@ -796,10 +821,14 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
   const { revoked, keychainItemLeft } = await forget(session, config);
 
   await updateConfig(loaded.path, (raw) => {
-    if (raw.cloud === undefined && raw.defaultBroker !== "cloud") return null;
+    const localBrokers = z.record(z.string(), z.json()).safeParse(raw.brokers);
+    const hasLocalCloud = Boolean(localBrokers.success && localBrokers.data.cloud !== undefined);
+    const clearCloudDefault = raw.defaultBroker === "cloud" && !hasLocalCloud;
+
+    if (raw.cloud === undefined && !clearCloudDefault) return null;
     const { cloud: _removed, ...rest } = raw;
 
-    if (rest.defaultBroker === "cloud") {
+    if (clearCloudDefault) {
       const { defaultBroker: _defaultBroker, ...cleaned } = rest;
 
       return cleaned;

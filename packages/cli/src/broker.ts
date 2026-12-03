@@ -16,8 +16,9 @@ import {
   mintCloudBrokerToken,
   type CloudBrokerState,
   type CloudBrokerToken,
+  type MintCloudBrokerTokenOptions,
 } from "./cloud";
-import { BrokerConfig, BrokerName, resolveEnvReferences } from "./config";
+import { BrokerConfig, BrokerName, resolveEnvReferences, type CliConfig, type Env } from "./config";
 import type { Flags } from "./commands";
 import { CliError, redact, registerSecret, usage } from "./output";
 import { renderRows, updateConfig } from "./profiles";
@@ -59,7 +60,7 @@ export type ResolvedBroker =
       name: typeof CLOUD_BROKER;
       orgId: string;
       cloudUrl: string;
-      mintIssuerToken: (signal?: AbortSignal) => Promise<CloudBrokerToken>;
+      mintIssuerToken: (options?: MintCloudBrokerTokenOptions) => Promise<CloudBrokerToken>;
     };
 
 const setupHint = `sign in with \`beachside login\` to use your org's hosted broker, add a self-hosted broker with \`${prefix} add <name> --url https://broker.example.com --issuer-key env:BEACHSIDE_BROKER_ISSUER_KEY\`, or set BEACHSIDE_BROKER_URL and BEACHSIDE_BROKER_ISSUER_KEY`;
@@ -131,7 +132,7 @@ function makeCloudBroker(
     name: CLOUD_BROKER,
     orgId: state.orgId,
     cloudUrl: state.url,
-    mintIssuerToken: (signal) => mintCloudBrokerToken(session, signal),
+    mintIssuerToken: (options) => mintCloudBrokerToken(session, options),
   };
 }
 
@@ -149,74 +150,87 @@ function makeLocalBroker(session: Session, name: string, config: BrokerConfig): 
   };
 }
 
+type BrokerSelection =
+  | { source: "explicit"; name: string }
+  | { source: "env_url" }
+  | { source: "config_default"; name: string }
+  | { source: "sole_local"; name: string }
+  | { source: "multiple_local"; names: string[] }
+  | { source: "implicit_cloud" };
+
+/** Single selection order shared by `resolveBroker` and `listBrokers`. */
+function selectBroker(value: CliConfig, env: Env, chosen?: string): BrokerSelection {
+  const explicit = chosen ?? (env.BEACHSIDE_BROKER || undefined);
+
+  if (explicit !== undefined) return { source: "explicit", name: explicit };
+
+  if (env.BEACHSIDE_BROKER_URL) return { source: "env_url" };
+
+  if (value.defaultBroker !== undefined)
+    return { source: "config_default", name: value.defaultBroker };
+
+  const names = Object.keys(value.brokers ?? {});
+
+  if (names.length === 1) return { source: "sole_local", name: names[0]! };
+
+  if (names.length > 1) return { source: "multiple_local", names };
+
+  return { source: "implicit_cloud" };
+}
+
 /**
  * The broker a command uses: --broker or BEACHSIDE_BROKER, then BEACHSIDE_BROKER_URL, then
  * `defaultBroker`, then the sole local broker, or `cloud` when signed in with no local brokers.
+ * Existing self-hosted brokers named `cloud` in `beachside.json` keep taking precedence over the
+ * virtual hosted broker until removed.
  */
 export async function resolveBroker(session: Session, chosen?: string): Promise<ResolvedBroker> {
   const { value, path } = await session.config();
   const { env } = session.ctx;
   const brokers = value.brokers ?? {};
   const names = Object.keys(brokers);
+  const selected = selectBroker(value, env, chosen);
 
-  const explicit = chosen ?? (env.BEACHSIDE_BROKER || undefined);
+  if (selected.source === "explicit" || selected.source === "config_default") {
+    const config = brokers[selected.name];
 
-  if (explicit !== undefined) {
-    if (explicit === CLOUD_BROKER) {
+    if (config) return makeLocalBroker(session, selected.name, config);
+
+    if (selected.name === CLOUD_BROKER) {
       const state = await configuredCloudBroker(session);
 
-      if (state.kind !== "ready") throw cloudBrokerError(state, "explicit", names);
+      if (state.kind !== "ready")
+        throw cloudBrokerError(
+          state,
+          selected.source === "explicit" ? "explicit" : "default",
+          names,
+        );
 
       return makeCloudBroker(session, state);
     }
 
-    const config = brokers[explicit];
-
-    if (!config)
-      throw new CliError(
-        "NOT_FOUND",
-        `Broker ${explicit} is not defined in ${path}`,
-        names.length ? `configured brokers: ${names.join(", ")}` : setupHint,
-      );
-
-    return makeLocalBroker(session, explicit, config);
+    throw new CliError(
+      "NOT_FOUND",
+      `Broker ${selected.name} is not defined in ${path}`,
+      names.length ? `configured brokers: ${names.join(", ")}` : setupHint,
+    );
   }
 
-  if (env.BEACHSIDE_BROKER_URL)
+  if (selected.source === "env_url")
     return {
       kind: "local",
-      url: env.BEACHSIDE_BROKER_URL,
+      url: env.BEACHSIDE_BROKER_URL!,
       issuerKey: () => envKey(session, "BEACHSIDE_BROKER_ISSUER_KEY"),
       adminKey: () => envKey(session, "BEACHSIDE_BROKER_ADMIN_KEY"),
     };
 
-  if (value.defaultBroker !== undefined) {
-    if (value.defaultBroker === CLOUD_BROKER) {
-      const state = await configuredCloudBroker(session);
+  if (selected.source === "sole_local")
+    return makeLocalBroker(session, selected.name, brokers[selected.name]!);
 
-      if (state.kind !== "ready") throw cloudBrokerError(state, "default", names);
-
-      return makeCloudBroker(session, state);
-    }
-
-    const config = brokers[value.defaultBroker];
-
-    if (!config)
-      throw new CliError(
-        "NOT_FOUND",
-        `Broker ${value.defaultBroker} is not defined in ${path}`,
-        names.length ? `configured brokers: ${names.join(", ")}` : setupHint,
-      );
-
-    return makeLocalBroker(session, value.defaultBroker, config);
-  }
-
-  if (names.length === 1) return makeLocalBroker(session, names[0]!, brokers[names[0]!]!);
-
-  if (names.length > 1)
+  if (selected.source === "multiple_local")
     throw new CliError(
       "USAGE",
-      `Several brokers are configured (${names.join(", ")}) and none is the default`,
+      `Several brokers are configured (${selected.names.join(", ")}) and none is the default`,
       `pick one with --broker <name> or \`${prefix} use <name>\``,
     );
 
@@ -233,9 +247,13 @@ function brokerLabel(broker: ResolvedBroker): string {
   return broker.name ?? "BEACHSIDE_BROKER_URL";
 }
 
-async function issuerClient(session: Session, broker: ResolvedBroker) {
+async function issuerClient(
+  session: Session,
+  broker: ResolvedBroker,
+  mintOptions?: MintCloudBrokerTokenOptions,
+) {
   if (broker.kind === "cloud") {
-    let current = await broker.mintIssuerToken(session.ctx.signal);
+    let current = await broker.mintIssuerToken(mintOptions ?? { signal: session.ctx.signal });
 
     try {
       const client = createCredentialBroker({
@@ -243,7 +261,10 @@ async function issuerClient(session: Session, broker: ResolvedBroker) {
         auth: {
           token: async (signal) => {
             if (Date.parse(current.expiresAt) - Date.now() <= 30_000)
-              current = await broker.mintIssuerToken(signal);
+              current = await broker.mintIssuerToken({
+                signal,
+                detached: mintOptions?.detached,
+              });
 
             return current.token;
           },
@@ -458,6 +479,7 @@ type RecordedBrokerResult =
 async function recordedBroker(
   session: Session,
   grant: SandboxGrantRecord,
+  mintOptions?: MintCloudBrokerTokenOptions,
 ): Promise<RecordedBrokerResult> {
   const broker = await resolveBroker(session, grant.broker).catch(() => null);
 
@@ -475,7 +497,7 @@ async function recordedBroker(
       hint: setupHint,
     };
 
-  const { client, url } = await issuerClient(session, broker);
+  const { client, url } = await issuerClient(session, broker, mintOptions);
   const origin = new URL(url).origin;
 
   if (origin !== grant.url)
@@ -502,10 +524,12 @@ export async function revokeRecordedGrant(session: Session, record: SandboxRecor
       `${record.name}: could not revoke grant ${grant.id} (${why}); it expires ${grant.expiresAt}. Revoke it with \`${prefix} grant revoke ${grant.id}\``,
     );
 
+  // Use a fresh bounded signal so cleanup still revokes hosted grants after Ctrl-C.
+  const cleanupSignal = AbortSignal.timeout(15_000);
   let resolved: RecordedBrokerResult;
 
   try {
-    resolved = await recordedBroker(session, grant);
+    resolved = await recordedBroker(session, grant, { signal: cleanupSignal, detached: true });
   } catch (cause) {
     keep(cause instanceof Error ? cause.message : String(cause));
 
@@ -515,7 +539,7 @@ export async function revokeRecordedGrant(session: Session, record: SandboxRecor
   if (!resolved.ok) return keep(resolved.why);
 
   try {
-    await resolved.client.revoke(grant.id, { signal: AbortSignal.timeout(15_000) });
+    await resolved.client.revoke(grant.id, { signal: cleanupSignal });
   } catch (cause) {
     if (cause instanceof CredentialBrokerError && cause.code === "NOT_FOUND") return;
     keep(cause instanceof Error ? cause.message : String(cause));
@@ -717,8 +741,10 @@ async function listBrokers(session: Session): Promise<number> {
   const { value, path } = await session.config();
   const { env } = session.ctx;
   const localEntries = Object.entries(value.brokers ?? {});
+  const hasLocalCloud = Boolean(value.brokers?.[CLOUD_BROKER]);
   const cloudState = await configuredCloudBroker(session).catch(() => null);
-  const hasCloud = cloudState?.kind === "ready";
+  const hasHostedCloud = cloudState?.kind === "ready" && !hasLocalCloud;
+  const selected = selectBroker(value, env);
 
   const fromEnv = env.BEACHSIDE_BROKER_URL
     ? {
@@ -728,14 +754,20 @@ async function listBrokers(session: Session): Promise<number> {
       }
     : null;
 
-  const effectiveDefault = fromEnv
-    ? undefined
-    : (value.defaultBroker ??
-      (localEntries.length === 1
-        ? localEntries[0]![0]
-        : localEntries.length === 0 && hasCloud
-          ? CLOUD_BROKER
-          : undefined));
+  const effectiveDefault =
+    selected.source === "explicit" ||
+    selected.source === "config_default" ||
+    selected.source === "sole_local"
+      ? selected.name
+      : selected.source === "implicit_cloud" && hasHostedCloud
+        ? CLOUD_BROKER
+        : undefined;
+
+  const defaultMarker = (name: string) => {
+    if (effectiveDefault !== name) return "";
+
+    return selected.source === "explicit" ? "(default via BEACHSIDE_BROKER)" : "(default)";
+  };
 
   const localRows = localEntries.map(([name, config]) => ({
     name,
@@ -759,7 +791,7 @@ async function listBrokers(session: Session): Promise<number> {
 
   let cloudTableRow: string[] | undefined;
 
-  if (hasCloud) {
+  if (hasHostedCloud) {
     const info = await cloudBrokerInfo(session);
     const orgLabel = info?.orgSlug ?? cloudState.orgId;
     const isDefault = effectiveDefault === CLOUD_BROKER;
@@ -778,7 +810,7 @@ async function listBrokers(session: Session): Promise<number> {
       CLOUD_BROKER,
       info?.brokerUrl ?? `hosted (${orgLabel})`,
       info?.brokerUrl ? `hosted (${orgLabel})` : "issuer",
-      isDefault ? "(default)" : "",
+      defaultMarker(CLOUD_BROKER),
     ];
   }
 
@@ -787,20 +819,18 @@ async function listBrokers(session: Session): Promise<number> {
 
   const brokers = cloudRow ? [...localRows, cloudRow] : localRows;
 
+  const envMarker =
+    selected.source !== "env_url"
+      ? ""
+      : brokers.length
+        ? "(default via env)"
+        : "used without a name";
+
   const table = [
     ["NAME", "URL", "KEYS", ""],
-    ...localRows.map((row) => [row.name, row.url, keys(row), row.default ? "(default)" : ""]),
+    ...localRows.map((row) => [row.name, row.url, keys(row), defaultMarker(row.name)]),
     ...(cloudTableRow ? [cloudTableRow] : []),
-    ...(fromEnv
-      ? [
-          [
-            "(env)",
-            fromEnv.url,
-            keys(fromEnv),
-            brokers.length ? "(default via env)" : "used without a name",
-          ],
-        ]
-      : []),
+    ...(fromEnv ? [["(env)", fromEnv.url, keys(fromEnv), envMarker]] : []),
   ];
 
   session.ctx.out.success(
@@ -816,17 +846,19 @@ async function useBroker(session: Session, args: string[]): Promise<number> {
   const name = args[0]!;
   const loaded = await session.config();
 
-  if (name === CLOUD_BROKER) {
-    const state = await configuredCloudBroker(session);
+  if (!loaded.value.brokers?.[name]) {
+    if (name === CLOUD_BROKER) {
+      const state = await configuredCloudBroker(session);
 
-    if (state.kind !== "ready")
-      throw cloudBrokerError(state, "explicit", Object.keys(loaded.value.brokers ?? {}));
-  } else if (!loaded.value.brokers?.[name]) {
-    throw new CliError(
-      "NOT_FOUND",
-      `Broker ${name} is not defined in ${loaded.path}`,
-      `\`${prefix} ls\` lists brokers`,
-    );
+      if (state.kind !== "ready")
+        throw cloudBrokerError(state, "explicit", Object.keys(loaded.value.brokers ?? {}));
+    } else {
+      throw new CliError(
+        "NOT_FOUND",
+        `Broker ${name} is not defined in ${loaded.path}`,
+        `\`${prefix} ls\` lists brokers`,
+      );
+    }
   }
 
   await updateConfig(loaded.path, (raw) =>
@@ -840,21 +872,21 @@ async function useBroker(session: Session, args: string[]): Promise<number> {
 async function removeBroker(session: Session, args: string[]): Promise<number> {
   if (args.length !== 1) throw usage("broker rm takes one broker name");
   const name = args[0]!;
-
-  if (name === CLOUD_BROKER)
-    throw usage(
-      `"${CLOUD_BROKER}" is a built-in broker for Beachside Cloud and cannot be removed`,
-      `switch defaults with \`${prefix} use <name>\`, or sign out with \`beachside logout\``,
-    );
-
   const loaded = await session.config();
 
-  if (!loaded.value.brokers?.[name])
+  if (!loaded.value.brokers?.[name]) {
+    if (name === CLOUD_BROKER)
+      throw usage(
+        `"${CLOUD_BROKER}" is a built-in broker for Beachside Cloud and cannot be removed`,
+        `switch defaults with \`${prefix} use <name>\`, or sign out with \`beachside logout\``,
+      );
+
     throw new CliError(
       "NOT_FOUND",
       `Broker ${name} is not defined in ${loaded.path}`,
       `\`${prefix} ls\` lists brokers`,
     );
+  }
 
   await updateConfig(loaded.path, (raw) => {
     const { [name]: _removed, ...others } = z.record(z.string(), z.json()).parse(raw.brokers ?? {});
@@ -982,13 +1014,19 @@ async function managedBrokerAuth(
       );
     }
 
-    let current = await broker.mintIssuerToken(session.ctx.signal);
+    let current = await broker.mintIssuerToken({ signal: session.ctx.signal });
 
     return {
       env: { BEACHSIDE_BROKER_URL: current.url },
-      issuerToken: async (signal: AbortSignal) => {
+      issuerToken: async (signal: AbortSignal, origin: string) => {
+        if (origin !== current.url)
+          throw new CliError(
+            "USAGE",
+            `Refusing to send a hosted broker token to ${origin} (expected ${current.url})`,
+          );
+
         if (Date.parse(current.expiresAt) - Date.now() <= 30_000)
-          current = await broker.mintIssuerToken(signal);
+          current = await broker.mintIssuerToken({ signal });
 
         return current.token;
       },

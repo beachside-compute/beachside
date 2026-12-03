@@ -3,6 +3,10 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
+import { revokeRecordedGrant } from "../src/broker";
+import { Output } from "../src/output";
+import { Session } from "../src/session";
+import type { SandboxRecord } from "../src/store";
 
 const providerToken = "local-test-token-12345";
 const cloudSessionToken = "cloud-session-token-0123456789abcdef";
@@ -530,4 +534,170 @@ test("origin pinning refuses sending the session token to a different BEACHSIDE_
     `Signed in to ${cloudServer.url.origin}, not ${otherCloudServer.url.origin}`,
   );
   expect(calls.filter((call) => call.server === "other-cloud")).toEqual([]);
+});
+
+test("revokeRecordedGrant still revokes a hosted grant after the command signal is aborted", async () => {
+  await writeConfig(signedInConfig());
+
+  const controller = new AbortController();
+  controller.abort(new Error("SIGINT"));
+  const notes: string[] = [];
+
+  const session = new Session({
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: dir,
+      BEACHSIDE_CONFIG: join(dir, "beachside.json"),
+      BEACHSIDE_STATE_DIR: join(dir, "state"),
+      BEACHSIDE_CLOUD_URL: cloudServer.url.origin,
+      NO_PROXY: "127.0.0.1,localhost",
+    },
+    cwd: dir,
+    out: new Output(false, {
+      stdout: () => {},
+      stderr: (text) =>
+        notes.push(text instanceof Uint8Array ? Buffer.from(text).toString() : text),
+    }),
+    flags: { json: false, config: join(dir, "beachside.json"), stateDir: join(dir, "state") },
+    signal: controller.signal,
+    stdin: async function* () {},
+  });
+
+  const record: SandboxRecord = {
+    format: 1,
+    kind: "sandbox",
+    name: "interrupted",
+    status: "created",
+    profile: "fake",
+    provider: "fake",
+    createdAt: new Date().toISOString(),
+    labels: {},
+    reference: null,
+    grant: {
+      broker: "cloud",
+      url: hostedBrokerA.url.origin,
+      id: grantId,
+      integrations: ["claude"],
+      env: ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  };
+
+  await revokeRecordedGrant(session, record);
+
+  expect(notes).toEqual([]);
+  expect(
+    calls.some(
+      (call) => call.server === "cloud" && call.path === "/api/orgs/org_alpha/broker/token",
+    ),
+  ).toBe(true);
+  expect(
+    calls.some(
+      (call) =>
+        call.server === "hosted-a" &&
+        call.method === "DELETE" &&
+        call.path === `/v1/grants/${grantId}`,
+    ),
+  ).toBe(true);
+});
+
+test("preserves an existing self-hosted broker named cloud until it is removed", async () => {
+  await writeConfig({
+    ...signedInConfig(),
+    defaultBroker: "cloud",
+    brokers: { cloud: { url: localBroker.url.origin, issuerKey: localIssuerKey } },
+  });
+
+  // Resolves the legacy self-hosted broker named "cloud" instead of the hosted broker.
+  const status = await cli(["broker", "status", "--json"]);
+  expect(status.code, status.stderr).toBe(0);
+  expect(JSON.parse(status.stdout).data.url).toBe(localBroker.url.origin);
+  expect(calls.some((call) => call.server === "cloud")).toBe(false);
+
+  // broker ls keeps the legacy local broker and does not emit a duplicate hosted cloud row.
+  const listed = await cli(["broker", "ls", "--json"]);
+  expect(listed.code, listed.stderr).toBe(0);
+  expect(JSON.parse(listed.stdout).data.brokers).toEqual([
+    {
+      name: "cloud",
+      url: localBroker.url.origin,
+      default: true,
+      issuerKey: true,
+      adminKey: false,
+    },
+  ]);
+
+  // broker rm cloud removes the legacy self-hosted entry, then cloud resolves to hosted.
+  const removed = await cli(["broker", "rm", "cloud"]);
+  expect(removed.code, removed.stderr).toBe(0);
+  expect(removed.stdout).toContain("removed broker cloud");
+
+  calls.length = 0;
+
+  const afterRm = await cli(["broker", "status", "--json"]);
+  expect(afterRm.code, afterRm.stderr).toBe(0);
+  expect(JSON.parse(afterRm.stdout).data.url).toBe(hostedBrokerA.url.origin);
+});
+
+test("broker ls reflects BEACHSIDE_BROKER precedence over BEACHSIDE_BROKER_URL and defaultBroker", async () => {
+  await writeConfig({
+    ...signedInConfig(),
+    defaultBroker: "cloud",
+    brokers: { work: { url: localBroker.url.origin, issuerKey: localIssuerKey } },
+  });
+
+  const bothEnv = await cli(["broker", "ls", "--json"], {
+    BEACHSIDE_BROKER: "work",
+    BEACHSIDE_BROKER_URL: hostedBrokerB.url.origin,
+  });
+
+  expect(bothEnv.code, bothEnv.stderr).toBe(0);
+  expect(JSON.parse(bothEnv.stdout).data.brokers).toEqual([
+    {
+      name: "work",
+      url: localBroker.url.origin,
+      default: true,
+      issuerKey: true,
+      adminKey: false,
+    },
+    {
+      name: "cloud",
+      url: hostedBrokerA.url.origin,
+      org: "alpha-labs",
+      hosted: true,
+      default: false,
+      issuerKey: true,
+      adminKey: false,
+    },
+  ]);
+
+  const bothText = await cli(["broker", "ls"], {
+    BEACHSIDE_BROKER: "work",
+    BEACHSIDE_BROKER_URL: hostedBrokerB.url.origin,
+  });
+
+  expect(bothText.code, bothText.stderr).toBe(0);
+  expect(bothText.stdout).toMatch(/work\s+.*\(default via BEACHSIDE_BROKER\)/);
+  expect(bothText.stdout).not.toContain("(default via env)");
+
+  const cloudEnv = await cli(["broker", "ls", "--json"], { BEACHSIDE_BROKER: "cloud" });
+  expect(cloudEnv.code, cloudEnv.stderr).toBe(0);
+  expect(JSON.parse(cloudEnv.stdout).data.brokers).toEqual([
+    {
+      name: "work",
+      url: localBroker.url.origin,
+      default: false,
+      issuerKey: true,
+      adminKey: false,
+    },
+    {
+      name: "cloud",
+      url: hostedBrokerA.url.origin,
+      org: "alpha-labs",
+      hosted: true,
+      default: true,
+      issuerKey: true,
+      adminKey: false,
+    },
+  ]);
 });
