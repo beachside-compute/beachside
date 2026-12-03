@@ -33,31 +33,19 @@ For repositories owned by the GitHub account named `gateway`, include the `.git`
 
 ## GitHub Actions
 
-A workflow can issue grants with its own OIDC token instead of an issuer key, so there is no long-lived secret in the repository. The broker only accepts workflows you list in its deployment configuration, and only for the integrations listed there.
+A workflow can issue grants with its own OIDC token, so there is no long-lived secret in the repository. The broker accepts only trusted workflows and only for integrations that both the workflow policy and the administrator's allowlist permit.
 
-1. Add the workflow to `BROKER_CONFIG` in the broker's `.env.deploy` and run `bun run deploy` again. Deploys update settings like this one and leave the keys alone. Changes take effect only after a deploy. [Workflow policy reference](https://github.com/beachside-compute/credential-broker/blob/main/services/credential-broker/README.md#authenticate-grant-issuance).
+1. With Broker Worker v0.5.0 or later, use `beachside-broker` from `@beachside/credential-client` v0.7.0 or later. Set `BEACHSIDE_BROKER_URL` and `BEACHSIDE_BROKER_ADMIN_KEY` for the broker you want to configure, then add the workflow. The policy takes effect without a redeploy. For a hosted tenant, use the tenant URL and admin key, and set `--audience` to `beachside-broker:<id>`.
 
-   ```json
-   {
-     "githubActions": {
-       "audience": "https://broker.example.com/github-actions",
-       "workflows": [
-         {
-           "repositoryId": "123456789",
-           "repositoryOwnerId": "23456789",
-           "repository": "example-org/review-service",
-           "ref": "refs/heads/main",
-           "workflowRef": "example-org/review-service/.github/workflows/review.yml@refs/heads/main",
-           "event": "push",
-           "integrations": ["github", "openrouter"]
-         }
-       ]
-     }
-   }
+   ```sh
+   beachside-broker workflow add example-org/review-service review.yml github openrouter \
+     --event push --audience https://broker.example.com/github-actions
    ```
 
-2. Allow the same integrations for issuance, if they aren't already: `beachside broker issuer allow github openrouter`.
-3. `beachside broker config show` confirms what the deployed broker trusts.
+   You can also seed the policy with `BROKER_CONFIG.githubActions`. The first `workflow add` or `workflow delete` copies the policy to the broker's registry, which becomes the active source. [Workflow policy reference](https://github.com/beachside-compute/credential-broker/blob/main/services/credential-broker/README.md#authenticate-grant-issuance).
+
+2. Allow the same integrations for issuance if needed with `beachside-broker issuer allow github openrouter`.
+3. Run `beachside-broker workflow list` to verify the policy. Use `beachside-broker workflow delete example-org/review-service review.yml --event push` to remove this workflow entry later.
 4. Give the job `permissions: { id-token: write }`, install the client with `npm install @beachside/credential-client`, and request grants on the runner:
 
    ```ts
