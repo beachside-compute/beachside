@@ -187,16 +187,23 @@ function makeStateClient(session: Session, url: string, org: string, config: Clo
   });
 }
 
+/** Legacy reporting opt-out (`cloud.reporting: false` or `BEACHSIDE_CLOUD_REPORTING=0`). */
+export function reportingOff(env: Session["ctx"]["env"], config: CloudConfig): boolean {
+  const setting = env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase();
+
+  return config.reporting === false || ["0", "false", "off", "no", "n"].includes(setting ?? "");
+}
+
 /**
  * Beachside Cloud StateClient for this invocation when signed in with an active org matching
- * `BEACHSIDE_CLOUD_URL`, else null (caller falls back to local `FsStateStore`).
+ * `BEACHSIDE_CLOUD_URL` and not opted out via legacy reporting settings, else null.
  */
 export async function cloudStateClient(session: Session): Promise<StateClient | null> {
   const loaded = await session.config();
   const config = loaded.value.cloud;
   const org = config?.org;
 
-  if (!config || !org) return null;
+  if (!config || !org || reportingOff(session.ctx.env, config)) return null;
   let url: string;
 
   try {
@@ -588,7 +595,13 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
     snapshots: number;
   } | null = null;
 
-  if (org && loaded.value.state?.kind !== "fs" && !session.ctx.flags.stateDir) {
+  const forcedLocal =
+    Boolean(session.ctx.flags.stateDir || session.ctx.env.BEACHSIDE_STATE_DIR) ||
+    loaded.value.state?.kind === "fs" ||
+    (loaded.value.state?.kind !== "cloud" &&
+      Boolean(previous && reportingOff(session.ctx.env, previous)));
+
+  if (org && !forcedLocal) {
     const localDir = stateDir(undefined, loaded, session.ctx.env, session.ctx.cwd);
     const local = await localRecordsCount(localDir);
 
@@ -776,7 +789,14 @@ export async function archiveCommand(session: Session, flags: Flags): Promise<nu
   try {
     if (!CloudSandboxId.safeParse(target).success) {
       name = checkName(target);
-      const rows = (await client.fleet({ name })).sandboxes;
+      const rows: FleetSandbox[] = [];
+      let cursor: string | undefined;
+
+      do {
+        const page = await client.fleet({ name, ...(cursor && { cursor }) });
+        rows.push(...page.sandboxes);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor && rows.length <= 1);
 
       if (!rows.length)
         throw new CliError(

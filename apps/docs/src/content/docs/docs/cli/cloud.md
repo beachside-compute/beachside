@@ -76,8 +76,8 @@ beachside archive sbx_0123456789abcdefghij
 
 To keep CLI state in local files while signed in:
 
-- Pass `--state-dir <path>` on any command for a one-off local state directory, or
-- Set `"state": { "kind": "fs" }` (with an optional `"dir"`) in `beachside.json`.
+- Pass `--state-dir <path>` on any command (or set `BEACHSIDE_STATE_DIR`) for a local state directory, or
+- Set `"state": { "kind": "fs" }` (with an optional `"dir"`) in `beachside.json`. Existing `"cloud": { "reporting": false }` or `BEACHSIDE_CLOUD_REPORTING=0` opt-outs also stay on local state unless `"state": { "kind": "cloud" }` is set.
 
 To require Beachside Cloud state (and fail rather than falling back to local files if signed out), set `"state": { "kind": "cloud" }`.
 

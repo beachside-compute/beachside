@@ -207,7 +207,12 @@ const folders = {
   snapshot: "snapshots",
 } satisfies Record<RecordKind, string>;
 
-export type Versioned<R = SandboxRecord> = { record: R; version: string };
+export type Versioned<R = SandboxRecord> = {
+  record: R;
+  version: string;
+  /** Underlying store ref when different from `record.name` (e.g. SDK `sbx_…` records in Cloud). */
+  ref?: string;
+};
 
 /**
  * Per-record operations only (no operations across records, no transactions), so an object

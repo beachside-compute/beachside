@@ -293,6 +293,7 @@ test("CloudStateStore projects SDK ObservedSandboxRecord entries onto their prov
 
   expect(loaded?.record.profile).toBe("freestyle");
   expect(loaded?.record.cloudId).toBe("sbx_00000000000000000099");
+  expect(loaded?.ref).toBe("sbx_sdk1234567890abcdef123456");
 });
 
 test("Session.profileNamed resolves profiles across machines by local name, unique provider, env-only fallback, or explicit --profile", async () => {
@@ -371,6 +372,22 @@ test("Session.profileNamed resolves profiles across machines by local name, uniq
     await expect(mismatched.profileNamed("laptop-a-boxd", "boxd")).rejects.toMatchObject({
       code: "USAGE",
     });
+
+    // 5. Local profile sharing the same name but configured for a different provider falls through
+    //    to the provider-compatible local profile instead of silently using the wrong provider.
+    const sameNameWrongProvider = join(dir, "wrong-provider.json");
+    await writeFile(
+      sameNameWrongProvider,
+      JSON.stringify({
+        profiles: {
+          work: { provider: "e2b", credentials: { apiKey: "k1" } },
+          "my-boxd": { provider: "boxd", credentials: { apiKey: "k2" }, config: { org: "o2" } },
+        },
+      }),
+    );
+
+    const wrongProviderSession = makeSession(sameNameWrongProvider);
+    expect((await wrongProviderSession.profileNamed("work", "boxd")).name).toBe("my-boxd");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

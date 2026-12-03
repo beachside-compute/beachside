@@ -64,7 +64,7 @@ export class Session {
     const { flags, env, cwd } = this.ctx;
     const loaded = await this.config();
 
-    if (flags.stateDir || loaded.value.state?.kind === "fs")
+    if (flags.stateDir || env.BEACHSIDE_STATE_DIR || loaded.value.state?.kind === "fs")
       return new FsStateStore(stateDir(flags.stateDir, loaded, env, cwd));
 
     if (loaded.value.state?.kind === "cloud")
@@ -99,7 +99,7 @@ export class Session {
     if (flags.profile !== undefined || flags.provider !== undefined) {
       const chosen = await this.profile();
 
-      if (provider && chosen.provider !== provider)
+      if (provider && descriptor(provider) && chosen.provider !== provider)
         throw new CliError(
           "USAGE",
           `Profile ${chosen.name} uses provider ${chosen.provider}, not ${provider}`,
@@ -111,7 +111,11 @@ export class Session {
 
     const loaded = await this.config();
 
-    if (loaded.value.profiles?.[name]) return resolveProfile({ profile: name }, loaded, env, cwd);
+    if (loaded.value.profiles?.[name]) {
+      const resolved = resolveProfile({ profile: name }, loaded, env, cwd);
+
+      if (!provider || !descriptor(provider) || resolved.provider === provider) return resolved;
+    }
 
     if (provider) {
       const matching = Object.entries(loaded.value.profiles ?? {})

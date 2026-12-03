@@ -268,6 +268,7 @@ beforeEach(async () => {
 async function writeConfig(options: {
   org?: string | null;
   url?: string;
+  reporting?: boolean;
   state?: { kind: "fs"; dir?: string } | { kind: "cloud" };
 }) {
   const url = options.url ?? cloud.url.origin;
@@ -279,7 +280,14 @@ async function writeConfig(options: {
       default: "fake",
       profiles: { fake: { module: fixture, export: "fake" } },
       ...(options.state && { state: options.state }),
-      ...(org && { cloud: { url, token: sessionToken, org } }),
+      ...(org && {
+        cloud: {
+          url,
+          token: sessionToken,
+          org,
+          ...(options.reporting !== undefined && { reporting: options.reporting }),
+        },
+      }),
     }),
   );
 }
@@ -292,7 +300,6 @@ async function cli(args: string[], env: Record<string, string> = {}) {
       BEACHSIDE_TELEMETRY: "0",
       HOME: dir,
       BEACHSIDE_CONFIG: join(dir, "beachside.json"),
-      BEACHSIDE_STATE_DIR: join(dir, "state"),
       BEACHSIDE_FAKE_URL: provider.url.origin,
       BEACHSIDE_FAKE_TOKEN: providerToken,
       BEACHSIDE_CLOUD_URL: cloud.url.origin,
@@ -403,24 +410,37 @@ test("rm destroys at the provider first and gives a clear recovery message if Cl
   expect(removed.stderr).toContain("beachside archive web");
 });
 
-test("--state-dir flag and state.kind: fs force local FsStateStore with zero Cloud calls", async () => {
+test("--state-dir, BEACHSIDE_STATE_DIR, state.kind: fs, and legacy cloud.reporting: false force local FsStateStore", async () => {
   // 1. --state-dir overrides Cloud even when signed in.
   const customDir = join(dir, "local-override");
   expect((await cli(["--state-dir", customDir, ...create])).code).toBe(0);
   expect(seen).toEqual([]);
   expect(await readdir(join(customDir, "sandboxes"))).toEqual(["web.json"]);
 
-  // 2. state.kind: "fs" in beachside.json forces local FsStateStore.
-  await writeConfig({ org: "org_one", state: { kind: "fs", dir: "fs-state" } });
+  // 2. BEACHSIDE_STATE_DIR overrides Cloud even when signed in.
+  const envDir = join(dir, "env-override");
   expect(
     (
-      await cli(["create", "--name", "local-box", "--prepared", "fake-starter"], {
-        BEACHSIDE_STATE_DIR: "",
+      await cli(["create", "--name", "env-box", "--prepared", "fake-starter"], {
+        BEACHSIDE_STATE_DIR: envDir,
       })
     ).code,
   ).toBe(0);
   expect(seen).toEqual([]);
+  expect(await readdir(join(envDir, "sandboxes"))).toEqual(["env-box.json"]);
+
+  // 3. state.kind: "fs" in beachside.json forces local FsStateStore.
+  await writeConfig({ org: "org_one", state: { kind: "fs", dir: "fs-state" } });
+  expect((await cli(["create", "--name", "local-box", "--prepared", "fake-starter"])).code).toBe(0);
+  expect(seen).toEqual([]);
   expect(await readdir(join(dir, "fs-state", "sandboxes"))).toEqual(["local-box.json"]);
+
+  // 4. Legacy cloud.reporting: false opt-out keeps local FsStateStore.
+  await writeConfig({ org: "org_one", reporting: false });
+  expect((await cli(["create", "--name", "optout-box", "--prepared", "fake-starter"])).code).toBe(
+    0,
+  );
+  expect(seen).toEqual([]);
 });
 
 test("state.kind: cloud requires sign-in instead of silently falling back to local state", async () => {
@@ -431,7 +451,7 @@ test("state.kind: cloud requires sign-in instead of silently falling back to loc
   expect(res.stderr).toContain("Not signed in to Beachside Cloud");
 });
 
-test("archive frees the name in Cloud without touching the provider sandbox", async () => {
+test("archive frees the name in Cloud without touching the provider sandbox and lets CLI recreate it", async () => {
   expect((await cli(create)).code).toBe(0);
 
   const archived = await cli(["archive", "web"]);
@@ -440,4 +460,42 @@ test("archive frees the name in Cloud without touching the provider sandbox", as
   expect(archived.stdout).toContain("does not touch the sandbox at the provider");
   expect(activeRows.size).toBe(0);
   expect(await providerSandboxes()).toHaveLength(1);
+
+  // Archived row is gone from ls and the name can immediately be created again via the CLI.
+  const listed = await cli(["ls", "--json"]);
+  expect(JSON.parse(listed.stdout).data.sandboxes).toEqual([]);
+  expect((await cli(create)).code).toBe(0);
+  expect(activeRows.has("org_one/sandbox/web")).toBe(true);
+});
+
+test("SDK-created sandboxes stored under sbx_ refs can be inspected and removed by name", async () => {
+  expect((await cli(["create", "--name", "tmp-for-ref", "--prepared", "fake-starter"])).code).toBe(
+    0,
+  );
+  const createdRow = activeRows.get("org_one/sandbox/tmp-for-ref")!;
+  activeRows.delete("org_one/sandbox/tmp-for-ref");
+
+  // Simulate an SDK ObservedSandboxRecord keyed by an sbx_ ref rather than its user-facing name.
+  const sdkRef = "sbx_sdk0123456789abcdefghjkmnp";
+  activeRows.set(`org_one/sandbox/${sdkRef}`, {
+    id: createdRow.id,
+    version: "v99",
+    record: {
+      format: 1,
+      kind: "sandbox",
+      name: "sdk-worker",
+      status: "created",
+      provider: "fake",
+      createdAt: "2026-12-03T12:00:00.000Z",
+      labels: {},
+      reference: createdRow.record.reference,
+    },
+  });
+
+  const inspected = await cli(["inspect", "sdk-worker", "--json"]);
+  expect(inspected.code).toBe(0);
+  expect(JSON.parse(inspected.stdout).data).toMatchObject({ name: "sdk-worker" });
+
+  expect((await cli(["rm", "sdk-worker"])).code).toBe(0);
+  expect(activeRows.has(`org_one/sandbox/${sdkRef}`)).toBe(false);
 });

@@ -97,6 +97,7 @@ import {
 import { registerRexHost, unregisterRexHost } from "./rex-local";
 import type { Session } from "./session";
 import { restoreSnapshot, snapshotSource } from "./snapshots";
+import { RecordRef } from "beachside/reporting";
 import { CloudStateStore } from "./cloud-store";
 import {
   checkName,
@@ -830,25 +831,25 @@ export async function findTarget(session: Session, target: string): Promise<Targ
     };
   }
 
-  if (RecordName.safeParse(target).success) {
+  if (RecordRef.safeParse(target).success) {
     const entry = await store.get("sandbox", target);
 
     if (entry) return entry;
   }
 
-  const byId = (await listAll(store, "sandbox")).filter(
-    (entry) => entry.record.reference?.nativeId === target,
+  const matched = (await listAll(store, "sandbox")).filter(
+    (entry) => entry.record.reference?.nativeId === target || entry.record.name === target,
   );
 
-  // The same native id can exist in two accounts or projects; never guess between them.
-  if (byId.length > 1)
+  // The same native id (or SDK-chosen name) can match multiple sandboxes; never guess between them.
+  if (matched.length > 1)
     throw new CliError(
       "CONFLICT",
-      `${target} names more than one stored sandbox: ${byId.map((entry) => entry.record.name).join(", ")}`,
-      "use the store name instead of the id",
+      `${target} names more than one stored sandbox: ${matched.map((entry) => entry.ref ?? entry.record.name).join(", ")}`,
+      "use the store ref or native id instead",
     );
 
-  if (byId[0]) return byId[0];
+  if (matched[0]) return matched[0];
 
   throw new CliError(
     "NOT_FOUND",
@@ -1854,21 +1855,32 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
     }
   }
 
-  const rows = await Promise.all(
-    entries.map(async ({ record }) => ({
-      ...sandboxSummary(record),
-      state: offline
+  const results = await Promise.all(
+    entries.map(async (entry) => {
+      const state = offline
         ? null
         : await stateOf(
             session,
-            record,
-            clients.get(`${record.profile}\0${record.provider}`) ?? null,
-          ),
-    })),
+            entry.record,
+            clients.get(`${entry.record.profile}\0${entry.record.provider}`) ?? null,
+          );
+
+      return {
+        ref: entry.ref ?? entry.record.name,
+        row: { ...sandboxSummary(entry.record), state },
+      };
+    }),
   );
 
-  if (store instanceof CloudStateStore && !offline && entries.length)
-    await store.markSeen(entries.map(({ record }) => record.name));
+  const rows = results.map(({ row }) => row);
+
+  if (store instanceof CloudStateStore && !offline) {
+    const observedRefs = results.flatMap(({ ref, row }) =>
+      row.state !== null && row.state !== "unreachable" ? [ref] : [],
+    );
+
+    if (observedRefs.length) await store.markSeen(observedRefs);
+  }
 
   const table = [
     ["NAME", "STATE", "PROVIDER", "PROFILE", "ID", "CREATED"],
@@ -2060,14 +2072,15 @@ function sameSandbox(a: SandboxRecord, b: SandboxRecord): boolean {
  */
 export async function forget(store: StateStore, target: Target): Promise<void> {
   if (target.fromFile) return;
+  const key = target.ref ?? target.record.name;
 
   for (let attempt = 0; ; attempt++) {
-    const current = await store.get("sandbox", target.record.name);
+    const current = await store.get("sandbox", key);
 
     if (!current || !sameSandbox(current.record, target.record)) return;
 
     try {
-      await store.remove("sandbox", target.record.name, current.version);
+      await store.remove("sandbox", key, current.version);
 
       return;
     } catch (cause) {

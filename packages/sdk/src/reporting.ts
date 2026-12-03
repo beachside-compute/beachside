@@ -503,7 +503,7 @@ export class StateClient {
   }
 
   get(
-    kind: StateRecordKind,
+    kind: "sandbox",
     ref: string,
     options?: CallOptions,
   ): Promise<{ id: string; record: ObservedSandboxRecord; version: string } | null> {

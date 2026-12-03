@@ -211,7 +211,7 @@ test("the contract's paths, methods and headers", async () => {
   expect(fake.calls[3]?.body).toEqual({ refs: ["ref-1", "ref-2"] });
 });
 
-test("supports full StateStore operations across sandbox, image and snapshot kinds", async () => {
+test("getRecord, putRecord and cursor fleet pagination handle full records and 404 misses", async () => {
   const image = {
     format: 1 as const,
     kind: "image" as const,
@@ -221,22 +221,17 @@ test("supports full StateStore operations across sandbox, image and snapshot kin
     profile: "p",
   };
 
-  const snapshot = {
-    format: 1 as const,
-    kind: "snapshot" as const,
-    name: "snap-1",
-    status: "captured",
-    provider: "boxd",
-  };
-
   const fake = fakeFetch([
     Response.json({ id: "img_abcdefghijklmnopqrst", version: "v1" }, { status: 201 }),
     Response.json({ id: "img_abcdefghijklmnopqrst", record: image, version: "v1" }),
-    Response.json({ id: "img_abcdefghijklmnopqrst", version: "v2" }),
-    Response.json({ refs: ["node22"], cursor: "node22" }),
-    Response.json({ id: "snp_abcdefghijklmnopqrst", version: "s1" }, { status: 201 }),
     new Response(null, { status: 404 }),
-    new Response(null, { status: 204 }),
+    Response.json({
+      orgId: "org_one",
+      sandboxes: [],
+      total: 0,
+      pageSize: 25,
+      nextCursor: "1733151600000.sbx_abc",
+    }),
   ]);
 
   const cloud = client(fake.fetch);
@@ -250,28 +245,16 @@ test("supports full StateStore operations across sandbox, image and snapshot kin
     record: image,
     version: "v1",
   });
-  expect(await cloud.putRecord("image", "node22", image, { version: "v1" })).toEqual({
-    id: "img_abcdefghijklmnopqrst",
-    version: "v2",
-  });
-  expect(await cloud.list("image", undefined, 10)).toEqual({ refs: ["node22"], cursor: "node22" });
-  expect(await cloud.putRecord("snapshot", "snap-1", snapshot, { create: true })).toEqual({
-    id: "snp_abcdefghijklmnopqrst",
-    version: "s1",
-  });
   expect(await cloud.getRecord("snapshot", "missing")).toBeNull();
-  await cloud.remove("snapshot", "snap-1", "s1");
+  expect(await cloud.fleet({ cursor: "1733151600000.sbx_000", limit: 25 })).toMatchObject({
+    pageSize: 25,
+    nextCursor: "1733151600000.sbx_abc",
+  });
 
-  expect(fake.calls[0]?.headers.get("if-none-match")).toBe("*");
-  expect(fake.calls[2]?.headers.get("if-match")).toBe("v1");
-  expect(fake.calls[6]?.headers.get("if-match")).toBe("s1");
   expect(fake.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
     "PUT https://cloud.example.com/api/orgs/org_one/state/image/node22",
     "GET https://cloud.example.com/api/orgs/org_one/state/image/node22",
-    "PUT https://cloud.example.com/api/orgs/org_one/state/image/node22",
-    "GET https://cloud.example.com/api/orgs/org_one/state/image?limit=10",
-    "PUT https://cloud.example.com/api/orgs/org_one/state/snapshot/snap-1",
     "GET https://cloud.example.com/api/orgs/org_one/state/snapshot/missing",
-    "DELETE https://cloud.example.com/api/orgs/org_one/state/snapshot/snap-1",
+    "GET https://cloud.example.com/api/orgs/org_one/fleet?cursor=1733151600000.sbx_000&limit=25",
   ]);
 });
