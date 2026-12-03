@@ -373,6 +373,44 @@ test("logout ends the session, and still signs out when the server cannot be rea
   expect(again.stdout).toContain("not signed in");
 });
 
+test("login keeps an existing self-hosted default broker and prints a switch hint; logout clears defaultBroker: cloud", async () => {
+  await mkdir(dirname(configPath()), { recursive: true });
+  await writeFile(
+    configPath(),
+    JSON.stringify({
+      defaultBroker: "work",
+      brokers: { work: { url: "https://broker.example.com", issuerKey: "env:BROKER_ISSUER_KEY" } },
+    }),
+  );
+
+  const login = await cli(["login", "--no-browser"]);
+
+  expect(login.code, login.stderr).toBe(0);
+  expect(login.stdout).toContain(
+    "Keeping your default broker (work). Run `beachside broker use cloud` to use rileys-org's hosted broker.",
+  );
+  expect((await config()).defaultBroker).toBe("work");
+
+  // Logout preserves a self-hosted defaultBroker.
+  const logoutSelfHosted = await cli(["logout"]);
+  expect(logoutSelfHosted.code, logoutSelfHosted.stderr).toBe(0);
+  expect((await config()).defaultBroker).toBe("work");
+  expect((await config()).brokers).toHaveProperty("work");
+
+  // Switching defaultBroker to cloud and logging out clears defaultBroker while keeping self-hosted brokers.
+  await cli(["login", "--no-browser"]);
+  const switched = await cli(["broker", "use", "cloud"]);
+  expect(switched.code, switched.stderr).toBe(0);
+  expect((await config()).defaultBroker).toBe("cloud");
+
+  const logoutCloud = await cli(["logout"]);
+  expect(logoutCloud.code, logoutCloud.stderr).toBe(0);
+  const after = await config();
+  expect(after.cloud).toBeUndefined();
+  expect(after.defaultBroker).toBeUndefined();
+  expect(after.brokers).toHaveProperty("work");
+});
+
 /** A secret-tool that keeps items as files and refuses anything it does not know. */
 async function fakeSecretTool(): Promise<{ bin: string; store: string }> {
   const bin = join(dir, "bin");

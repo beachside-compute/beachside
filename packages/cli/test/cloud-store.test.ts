@@ -263,6 +263,38 @@ test("CloudStateStore settles a rejected creating claim to failed, freeing the n
   expect(reused.version).toBeTruthy();
 });
 
+test("Cloud keeps setup outcomes without sharing inline commands or local script paths", async () => {
+  const fake = fakeCloudFetch();
+  const store = makeStore(fake.fetch);
+  const record = sandbox("web", "created");
+
+  record.setup = {
+    digest: "setup-digest",
+    state: "ready",
+    sources: ["base", "/home/dev/private.sh", "cmd"],
+    request: {
+      setups: ["/home/dev/private.sh"],
+      commands: ["export TOKEN=test-secret"],
+      startups: [],
+      startupCommands: ["echo test-startup-secret"],
+      defaults: ["base"],
+    },
+    steps: [{ phase: "setup", name: "export TOKEN=test-secret", status: "ran" }],
+  };
+
+  await store.create("sandbox", "web", record);
+  const stored = fake.active.get("sandbox/web")?.record;
+
+  expect(stored?.setup).toEqual({
+    digest: "setup-digest",
+    state: "ready",
+    sources: ["base", "cmd"],
+    steps: [{ phase: "setup", name: "step 1", status: "ran" }],
+  });
+  expect(JSON.stringify(stored)).not.toContain("test-secret");
+  expect(JSON.stringify(stored)).not.toContain("/home/dev/private.sh");
+});
+
 test("CloudStateStore projects SDK ObservedSandboxRecord entries onto their provider profile", async () => {
   const fake = fakeCloudFetch();
 

@@ -3,6 +3,8 @@ import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
+import { ResourceReference } from "beachside";
+import { ObservedSandboxRecord } from "beachside/reporting";
 import { z } from "zod";
 
 // Failing cloud calls wait out the retry backoff in each CLI process.
@@ -333,7 +335,9 @@ async function providerSandboxes(): Promise<{ state: string }[]> {
 const create = ["create", "--name", "web", "--prepared", "fake-starter"];
 
 test("signed-in CLI uses Beachside Cloud as its sole state store without writing local state files", async () => {
-  expect((await cli(create)).code).toBe(0);
+  const created = await cli(create);
+  expect(created.stderr).toBe("");
+  expect(created.code).toBe(0);
 
   // Cloud holds the full record (including profile); local FsStateStore has nothing.
   const stored = activeRows.get("org_one/sandbox/web");
@@ -342,7 +346,9 @@ test("signed-in CLI uses Beachside Cloud as its sole state store without writing
     status: "created",
     profile: "fake",
   });
-  expect(await readdir(join(dir, "state")).catch(() => [])).toEqual([]);
+  expect(
+    await readdir(join(dir, ".config", "beachside", "state", "sandboxes")).catch(() => []),
+  ).toEqual([]);
 
   // ls, inspect, and rm all operate directly against Cloud state.
   const listed = await cli(["ls", "--json"]);
@@ -474,13 +480,14 @@ test("SDK-created sandboxes stored under sbx_ refs can be inspected and removed 
   );
   const createdRow = activeRows.get("org_one/sandbox/tmp-for-ref")!;
   activeRows.delete("org_one/sandbox/tmp-for-ref");
+  const { receipt: _receipt, ...reference } = ResourceReference.parse(createdRow.record.reference);
 
   // Simulate an SDK ObservedSandboxRecord keyed by an sbx_ ref rather than its user-facing name.
   const sdkRef = "sbx_sdk0123456789abcdefghjkmnp";
   activeRows.set(`org_one/sandbox/${sdkRef}`, {
     id: createdRow.id,
     version: "v99",
-    record: {
+    record: ObservedSandboxRecord.parse({
       format: 1,
       kind: "sandbox",
       name: "sdk-worker",
@@ -488,13 +495,16 @@ test("SDK-created sandboxes stored under sbx_ refs can be inspected and removed 
       provider: "fake",
       createdAt: "2026-12-03T12:00:00.000Z",
       labels: {},
-      reference: createdRow.record.reference,
-    },
+      reference,
+    }),
   });
 
   const inspected = await cli(["inspect", "sdk-worker", "--json"]);
-  expect(inspected.code).toBe(0);
+  expect(inspected).toMatchObject({ code: 0 });
   expect(JSON.parse(inspected.stdout).data).toMatchObject({ name: "sdk-worker" });
+
+  expect((await cli(["ls", "--json"])).code).toBe(0);
+  expect(seen.find((call) => call.path.endsWith("/seen"))?.body).toEqual({ refs: [sdkRef] });
 
   expect((await cli(["rm", "sdk-worker"])).code).toBe(0);
   expect(activeRows.has(`org_one/sandbox/${sdkRef}`)).toBe(false);

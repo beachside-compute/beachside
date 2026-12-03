@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import {
   CloudSandboxId,
   ObservedSandboxRecord,
@@ -73,6 +74,39 @@ function validateRecord<K extends RecordKind>(
   return parsed.data;
 }
 
+function cloudPayload<K extends RecordKind>(
+  kind: K,
+  name: string,
+  record: Records[K],
+): StateRecordPayload {
+  const parsed = validateRecord(kind, name, record);
+
+  if (kind !== "sandbox") return parsed;
+
+  const { cloudId: _cloudId, ...sandbox } = SandboxRecord.parse(parsed);
+
+  if (!sandbox.setup) return sandbox;
+
+  const { request, ...setup } = sandbox.setup;
+
+  const namedOnly =
+    request &&
+    !request.commands.length &&
+    !request.startupCommands.length &&
+    !request.startups.length &&
+    !request.setups.some(isAbsolute);
+
+  return {
+    ...sandbox,
+    setup: {
+      ...setup,
+      sources: setup.sources.filter((source) => !/[/\\]/.test(source)),
+      ...(namedOnly && { request }),
+      steps: setup.steps.map((step, index) => ({ ...step, name: `step ${index + 1}` })),
+    },
+  };
+}
+
 function parseRecord<K extends RecordKind>(
   kind: K,
   name: string,
@@ -83,7 +117,7 @@ function parseRecord<K extends RecordKind>(
     const parsed = SandboxRecord.safeParse(raw);
 
     if (parsed.success) {
-      const value = cloudId && !parsed.data.cloudId ? { ...parsed.data, cloudId } : parsed.data;
+      const value = cloudId ? { ...parsed.data, cloudId } : parsed.data;
 
       return recordSchemas[kind].parse(value);
     }
@@ -120,8 +154,6 @@ function parseRecord<K extends RecordKind>(
 export class CloudStateStore implements StateStore {
   /** Creating sandbox claims made by this process, keyed by ref and version. */
   private readonly creating = new Map<string, { record: SandboxRecord; version: string }>();
-  /** Cloud-assigned `sbx_` ids from creates/reads, scoped by ref and sandbox id. */
-  private readonly cloudIds = new Map<string, { sandboxId?: string; cloudId: string }>();
 
   constructor(readonly client: StateClient) {}
 
@@ -134,11 +166,6 @@ export class CloudStateStore implements StateStore {
       if (!found) return null;
       const cloudId = kind === "sandbox" ? CloudSandboxId.safeParse(found.id).data : undefined;
       const record = parseRecord(kind, ref, found.record, cloudId);
-
-      if (kind === "sandbox" && cloudId) {
-        const sandbox = SandboxRecord.parse(record);
-        this.cloudIds.set(ref, { sandboxId: sandbox.id, cloudId });
-      }
 
       return {
         record,
@@ -158,19 +185,14 @@ export class CloudStateStore implements StateStore {
     record: Records[K],
   ): Promise<{ version: string }> {
     const validName = RecordName.parse(name);
-    const parsed = validateRecord(kind, validName, record);
+    const parsed = cloudPayload(kind, validName, record);
 
     try {
       const written = await this.client.putRecord(kind, validName, parsed, { create: true });
 
       if (kind === "sandbox") {
         const sandbox = SandboxRecord.parse(parsed);
-        const cloudId = CloudSandboxId.safeParse(written.id).data;
-
         this.creating.delete(validName);
-
-        if (cloudId) this.cloudIds.set(validName, { sandboxId: sandbox.id, cloudId });
-        else this.cloudIds.delete(validName);
 
         if (sandbox.status === "creating")
           this.creating.set(validName, { record: sandbox, version: written.version });
@@ -195,27 +217,15 @@ export class CloudStateStore implements StateStore {
     version: string,
   ): Promise<{ version: string }> {
     const ref = RecordRef.parse(name);
-    let payload: StateRecordPayload = validateRecord(kind, ref, record);
-
-    if (kind === "sandbox") {
-      const sandbox = SandboxRecord.parse(payload);
-      const cached = this.cloudIds.get(ref);
-
-      const cloudId =
-        sandbox.cloudId ??
-        (cached && (cached.sandboxId === undefined || cached.sandboxId === sandbox.id)
-          ? cached.cloudId
-          : undefined);
-
-      if (cloudId && !sandbox.cloudId) payload = { ...sandbox, cloudId };
-    }
+    const payload = cloudPayload(kind, ref, record);
 
     try {
       const written = await this.client.putRecord(kind, ref, payload, { version });
 
       // Clear the creating claim only after the CAS update succeeds, so a failed update never
       // discards recovery for an in-flight create.
-      if (kind === "sandbox") this.creating.delete(ref);
+      if (kind === "sandbox" && this.creating.get(ref)?.version === version)
+        this.creating.delete(ref);
 
       return { version: written.version };
     } catch (cause) {
@@ -239,16 +249,13 @@ export class CloudStateStore implements StateStore {
         const pending = this.creating.get(ref);
 
         if (pending && (version === undefined || pending.version === version)) {
-          const cached = this.cloudIds.get(ref);
-          const cloudId = pending.record.cloudId ?? cached?.cloudId;
           await this.client.putRecord(
             "sandbox",
             ref,
-            { ...pending.record, ...(cloudId && { cloudId }), status: "failed" },
-            version ? { version } : {},
+            { ...pending.record, status: "failed" },
+            { version: pending.version },
           );
           this.creating.delete(ref);
-          this.cloudIds.delete(ref);
 
           return;
         }
@@ -256,10 +263,8 @@ export class CloudStateStore implements StateStore {
 
       await this.client.remove(kind, ref, version);
 
-      if (kind === "sandbox") {
+      if (kind === "sandbox" && this.creating.get(ref)?.version === version)
         this.creating.delete(ref);
-        this.cloudIds.delete(ref);
-      }
     } catch (cause) {
       if (cause instanceof StateClientError) {
         if (cause.code === "CONFLICT")

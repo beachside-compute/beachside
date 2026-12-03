@@ -72,6 +72,8 @@ beachside archive sbx_0123456789abcdefghij
 
 `archive` removes a row from the org's active fleet, immediately frees its name for reuse, and does not touch the sandbox at the provider. Give a sandbox name or the `sbx_` id the dashboard shows; when several rows share the name, the CLI lists them with their owner and when each was last seen, and asks for the id. It needs a sign-in with an org chosen.
 
+Cloud state stores setup outcomes and digests. Replay is available for requests that use named setups only. For a setup that used an inline command or a local script, pass the setup flags again to replay it. Use the local state store to retain those replay inputs.
+
 ### Local state escape hatch
 
 To keep CLI state in local files while signed in:

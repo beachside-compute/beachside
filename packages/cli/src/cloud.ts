@@ -98,7 +98,15 @@ async function call(
   session: Session,
   origin: string,
   path: string,
-  init: { method?: string; token?: string; body?: unknown; timeoutMs?: number } = {},
+  init: {
+    method?: string;
+    token?: string;
+    body?: unknown;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    /** Ignore `session.ctx.signal` so post-interrupt cleanup can finish within a bounded timeout. */
+    detached?: boolean;
+  } = {},
 ): Promise<Response> {
   const headers = {
     "user-agent": userAgent,
@@ -107,7 +115,9 @@ async function call(
     ...(init.body !== undefined && { "content-type": "application/json" }),
   };
 
-  const signals = [session.ctx.signal];
+  const signals: AbortSignal[] = init.detached ? [] : [session.ctx.signal];
+
+  if (init.signal) signals.push(init.signal);
 
   if (init.timeoutMs) signals.push(AbortSignal.timeout(init.timeoutMs));
 
@@ -116,11 +126,12 @@ async function call(
       method: init.method ?? "GET",
       headers,
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: AbortSignal.any(signals),
+      signal: signals.length ? AbortSignal.any(signals) : undefined,
       redirect: "error",
     });
   } catch (cause) {
-    if (session.ctx.signal.aborted) throw new CliError("INTERRUPTED", "Interrupted");
+    if (!init.detached && session.ctx.signal.aborted)
+      throw new CliError("INTERRUPTED", "Interrupted");
 
     throw new CliError(
       "UNAVAILABLE",
@@ -136,12 +147,16 @@ async function parseBody<T>(response: Response, schema: z.ZodType<T>) {
 }
 
 /** The stored session token, read from its reference if it is one; never printed. */
-async function readToken(session: Session, config: CloudConfig): Promise<string> {
+async function readToken(
+  session: Session,
+  config: CloudConfig,
+  signal?: AbortSignal,
+): Promise<string> {
   const resolved = z
     .string()
     .parse(resolveEnvReferences(config.token, session.ctx.env, "cloud.token"));
 
-  const token = await session.secret(resolved, "cloud.token");
+  const token = await session.secret(resolved, "cloud.token", signal);
 
   registerSecret(token);
 
@@ -151,7 +166,7 @@ async function readToken(session: Session, config: CloudConfig): Promise<string>
 type SignedIn = { url: string; token: string; config: CloudConfig };
 
 /** The stored sign-in, its token read; refuses when the address in use is not the one it is for. */
-async function signedIn(session: Session): Promise<SignedIn> {
+async function signedIn(session: Session, signal?: AbortSignal): Promise<SignedIn> {
   const { value } = await session.config();
   const config = value.cloud;
   const url = cloudUrl(session.ctx.env);
@@ -166,7 +181,203 @@ async function signedIn(session: Session): Promise<SignedIn> {
       `${signInHint} to sign in to ${url}, or unset BEACHSIDE_CLOUD_URL`,
     );
 
-  return { url, token: await readToken(session, config), config };
+  return { url, token: await readToken(session, config, signal), config };
+}
+
+export type CloudBrokerState =
+  | { kind: "ready"; url: string; orgId: string; config: CloudConfig }
+  | { kind: "signed_out" }
+  | { kind: "no_org"; url: string }
+  | { kind: "origin_mismatch"; signedInUrl: string; requestedUrl: string };
+
+/** Lightweight local check for whether Cloud sign-in and an active org are configured. */
+export async function configuredCloudBroker(session: Session): Promise<CloudBrokerState> {
+  const { value } = await session.config();
+  const config = value.cloud;
+
+  if (!config) return { kind: "signed_out" };
+  const requestedUrl = cloudUrl(session.ctx.env);
+  const signedInUrl = cloudOrigin(config.url, "cloud.url");
+
+  if (signedInUrl !== requestedUrl) return { kind: "origin_mismatch", signedInUrl, requestedUrl };
+
+  if (!config.org) return { kind: "no_org", url: signedInUrl };
+
+  return { kind: "ready", url: signedInUrl, orgId: config.org, config };
+}
+
+const CloudBrokerToken = z.object({
+  url: z.string().min(1),
+  token: z.string().min(1),
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+
+export type CloudBrokerToken = z.infer<typeof CloudBrokerToken>;
+
+const CloudErrorBody = z.object({
+  error: z.object({ code: z.string().optional(), message: z.string().optional() }),
+});
+
+export type MintCloudBrokerTokenOptions = {
+  signal?: AbortSignal;
+  /** Ignore `session.ctx.signal` so cleanup can still mint a revocation token after Ctrl-C. */
+  detached?: boolean;
+};
+
+/** Mint a short-lived issuer JWT for the active org's hosted broker. */
+export async function mintCloudBrokerToken(
+  session: Session,
+  options: MintCloudBrokerTokenOptions = {},
+): Promise<CloudBrokerToken> {
+  const { url, token, config } = await signedIn(
+    session,
+    options.detached ? options.signal : undefined,
+  );
+
+  if (!config.org)
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "No active Beachside Cloud org",
+      "pick one with `beachside org use <slug>`",
+    );
+
+  const response = await call(
+    session,
+    url,
+    `/api/orgs/${encodeURIComponent(config.org)}/broker/token`,
+    {
+      method: "POST",
+      token,
+      signal: options.signal,
+      detached: options.detached,
+      timeoutMs: 15_000,
+    },
+  );
+
+  if (response.status === 401)
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "Your Beachside Cloud session has expired or was signed out",
+      signInHint,
+    );
+
+  if (response.status === 403) {
+    const body = await parseBody(response, CloudErrorBody);
+    const code = body.success ? body.data.error.code : undefined;
+    const message = body.success ? body.data.error.message : undefined;
+
+    if (code === "org_disabled" || code === "tenant_suspended")
+      throw new CliError(
+        "FORBIDDEN",
+        message ??
+          (code === "org_disabled"
+            ? "This Beachside Cloud org is disabled"
+            : "This org's hosted credential broker is suspended"),
+      );
+
+    throw new CliError(
+      "FORBIDDEN",
+      message ?? "Your role in this Beachside Cloud org does not allow issuing broker grants",
+      "ask an org owner for the developer role, or switch orgs with `beachside org use <slug>`",
+    );
+  }
+
+  if (response.status === 404)
+    throw new CliError(
+      "NOT_FOUND",
+      "Your active Beachside Cloud org was not found or you are no longer a member",
+      "pick an org with `beachside org ls` and `beachside org use <slug>`",
+    );
+
+  if (response.status === 429)
+    throw new CliError(
+      "RATE_LIMIT",
+      "Beachside Cloud is rate limiting requests for this org",
+      "wait a moment and try again",
+      undefined,
+      "rejected",
+      undefined,
+      true,
+    );
+
+  if (!response.ok) {
+    const body = await parseBody(response, CloudErrorBody);
+    const message = body.success ? body.data.error.message : undefined;
+
+    throw new CliError(
+      response.status >= 500 ? "UNAVAILABLE" : "INTERNAL",
+      message ?? `Beachside Cloud answered ${response.status} when minting a broker token`,
+      response.status >= 500 ? "try again in a moment" : undefined,
+      undefined,
+      "rejected",
+      undefined,
+      response.status >= 500,
+    );
+  }
+
+  const parsed = await parseBody(response, CloudBrokerToken);
+
+  if (!parsed.success)
+    throw new CliError("INTERNAL", "Beachside Cloud returned an invalid broker token response");
+
+  registerSecret(parsed.data.token);
+
+  return {
+    url: cloudOrigin(parsed.data.url, "broker url"),
+    token: parsed.data.token,
+    expiresAt: parsed.data.expiresAt,
+  };
+}
+
+const CloudBrokerStatus = z.object({
+  status: z.string(),
+  url: z.string().nullable(),
+});
+
+export type CloudBrokerInfo = {
+  orgId: string;
+  orgSlug?: string;
+  brokerUrl?: string;
+};
+
+/** Best-effort lookup of the current org's slug and hosted broker URL; returns null when signed out. */
+export async function cloudBrokerInfo(session: Session): Promise<CloudBrokerInfo | null> {
+  const state = await configuredCloudBroker(session).catch(() => null);
+
+  if (!state || state.kind !== "ready") return null;
+
+  try {
+    const token = await readToken(session, state.config);
+
+    const [meResult, brokerResult] = await Promise.allSettled([
+      call(session, state.url, "/api/me", { token, timeoutMs: 3_000 }),
+      call(session, state.url, `/api/orgs/${encodeURIComponent(state.orgId)}/broker`, {
+        token,
+        timeoutMs: 3_000,
+      }),
+    ]);
+
+    let orgSlug: string | undefined;
+
+    if (meResult.status === "fulfilled" && meResult.value.ok) {
+      const parsed = await parseBody(meResult.value, Me);
+
+      if (parsed.success)
+        orgSlug = parsed.data.orgs.find((candidate) => candidate.id === state.orgId)?.slug;
+    }
+
+    let brokerUrl: string | undefined;
+
+    if (brokerResult.status === "fulfilled" && brokerResult.value.ok) {
+      const parsed = await parseBody(brokerResult.value, CloudBrokerStatus);
+
+      if (parsed.success && parsed.data.url) brokerUrl = parsed.data.url;
+    }
+
+    return { orgId: state.orgId, orgSlug, brokerUrl };
+  } catch {
+    return { orgId: state.orgId };
+  }
 }
 
 function makeStateClient(session: Session, url: string, org: string, config: CloudConfig) {
@@ -188,10 +399,10 @@ function makeStateClient(session: Session, url: string, org: string, config: Clo
 }
 
 /** Legacy reporting opt-out (`cloud.reporting: false` or `BEACHSIDE_CLOUD_REPORTING=0`). */
-export function reportingOff(env: Session["ctx"]["env"], config: CloudConfig): boolean {
+function reportingOff(env: Session["ctx"]["env"], config?: CloudConfig): boolean {
   const setting = env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase();
 
-  return config.reporting === false || ["0", "false", "off", "no", "n"].includes(setting ?? "");
+  return config?.reporting === false || ["0", "false", "off", "no", "n"].includes(setting ?? "");
 }
 
 /**
@@ -598,8 +809,7 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
   const forcedLocal =
     Boolean(session.ctx.flags.stateDir || session.ctx.env.BEACHSIDE_STATE_DIR) ||
     loaded.value.state?.kind === "fs" ||
-    (loaded.value.state?.kind !== "cloud" &&
-      Boolean(previous && reportingOff(session.ctx.env, previous)));
+    (loaded.value.state?.kind !== "cloud" && reportingOff(session.ctx.env, previous));
 
   if (org && !forcedLocal) {
     const localDir = stateDir(undefined, loaded, session.ctx.env, session.ctx.cwd);
@@ -613,6 +823,25 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
         snapshots: local.snapshots,
       };
   }
+
+  const localBrokers = Object.keys(loaded.value.brokers ?? {});
+  const hasLocalCloud = Boolean(loaded.value.brokers?.cloud);
+
+  const keptDefault =
+    loaded.value.defaultBroker && (loaded.value.defaultBroker !== "cloud" || hasLocalCloud)
+      ? loaded.value.defaultBroker
+      : !loaded.value.defaultBroker && localBrokers.length === 1
+        ? localBrokers[0]
+        : undefined;
+
+  const brokerNote =
+    org && keptDefault
+      ? keptDefault === "cloud"
+        ? `Keeping your existing self-hosted broker (cloud). Remove it with \`beachside broker rm cloud\` to use ${org.slug}'s hosted broker.`
+        : `Keeping your default broker (${keptDefault}). Run \`beachside broker use cloud\` to use ${org.slug}'s hosted broker.`
+      : org && !loaded.value.defaultBroker && localBrokers.length > 1
+        ? `Keeping your configured brokers (${localBrokers.join(", ")}). Run \`beachside broker use cloud\` to use ${org.slug}'s hosted broker.`
+        : undefined;
 
   out.success(
     {
@@ -635,6 +864,7 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
             `note: found ${describeLocalRecords(localNotice)} in local state (${localNotice.dir}); Beachside Cloud is now the active state store. Access local records with --state-dir ${localNotice.dir} or "state": { "kind": "fs" } in ${loaded.path}`,
           ]
         : []),
+      ...(brokerNote ? [brokerNote] : []),
     ].join("\n"),
   );
 
@@ -647,6 +877,21 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
   const config = loaded.value.cloud;
 
   if (!config) {
+    if (loaded.exists && loaded.value.defaultBroker === "cloud" && !loaded.value.brokers?.cloud) {
+      await updateConfig(loaded.path, (raw) => {
+        const localBrokers = z.record(z.string(), z.json()).safeParse(raw.brokers);
+
+        const hasLocalCloud = Boolean(
+          localBrokers.success && localBrokers.data.cloud !== undefined,
+        );
+
+        if (raw.defaultBroker !== "cloud" || hasLocalCloud) return null;
+        const { defaultBroker: _defaultBroker, ...cleaned } = raw;
+
+        return cleaned;
+      });
+    }
+
     session.ctx.out.success({ signedOut: false }, "not signed in to Beachside Cloud");
 
     return 0;
@@ -655,8 +900,18 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
   const { revoked, keychainItemLeft } = await forget(session, config);
 
   await updateConfig(loaded.path, (raw) => {
-    if (raw.cloud === undefined) return null;
+    const localBrokers = z.record(z.string(), z.json()).safeParse(raw.brokers);
+    const hasLocalCloud = Boolean(localBrokers.success && localBrokers.data.cloud !== undefined);
+    const clearCloudDefault = raw.defaultBroker === "cloud" && !hasLocalCloud;
+
+    if (raw.cloud === undefined && !clearCloudDefault) return null;
     const { cloud: _removed, ...rest } = raw;
+
+    if (clearCloudDefault) {
+      const { defaultBroker: _defaultBroker, ...cleaned } = rest;
+
+      return cleaned;
+    }
 
     return rest;
   });

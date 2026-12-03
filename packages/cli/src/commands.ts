@@ -23,6 +23,7 @@ import {
   type SetupStep,
   type SetupStepOptions,
 } from "beachside";
+import { RecordRef } from "beachside/reporting";
 import { z } from "zod";
 import { valueAvailable, type Env, type LoadedConfig } from "./config";
 import {
@@ -97,7 +98,6 @@ import {
 import { registerRexHost, unregisterRexHost } from "./rex-local";
 import type { Session } from "./session";
 import { restoreSnapshot, snapshotSource } from "./snapshots";
-import { RecordRef } from "beachside/reporting";
 import { CloudStateStore } from "./cloud-store";
 import {
   checkName,
@@ -831,7 +831,9 @@ export async function findTarget(session: Session, target: string): Promise<Targ
     };
   }
 
-  if (RecordRef.safeParse(target).success) {
+  const storeRef = store instanceof CloudStateStore ? RecordRef : RecordName;
+
+  if (storeRef.safeParse(target).success) {
     const entry = await store.get("sandbox", target);
 
     if (entry) return entry;
@@ -1062,11 +1064,16 @@ function requireSetup(record: SandboxRecord, setup: CliSetup | null): void {
 }
 
 /** Save the sandbox record as it stands; setup and add-ons call this after every step. */
-async function saveRecord(session: Session, record: SandboxRecord): Promise<void> {
+async function saveRecord(
+  session: Session,
+  record: SandboxRecord,
+  ref = record.name,
+): Promise<void> {
   const store = await session.store();
-  const current = await store.get("sandbox", record.name);
+  const current = await store.get("sandbox", ref);
 
-  if (current) await store.update("sandbox", record.name, record, current.version);
+  if (current && sameSandbox(current.record, record))
+    await store.update("sandbox", ref, record, current.version);
 }
 
 type SetupRun = {
@@ -1098,6 +1105,7 @@ async function runSetupSteps(
   box: SandboxHandle<true>,
   record: SandboxRecord,
   run: SetupRun,
+  ref = record.name,
 ): Promise<SetupFailedError | null> {
   const { out, signal } = session.ctx;
   const progress = setupProgress(out, run.quiet);
@@ -1115,7 +1123,7 @@ async function runSetupSteps(
 
   record.setup = entry;
 
-  if (steps.length || startup.length) await saveRecord(session, record);
+  if (steps.length || startup.length) await saveRecord(session, record, ref);
 
   try {
     const options: Parameters<typeof box.runSetup>[0] = {
@@ -1146,7 +1154,7 @@ async function runSetupSteps(
           else entry.steps.push(done);
         }
 
-        await saveRecord(session, record);
+        await saveRecord(session, record, ref);
       },
     };
 
@@ -1172,7 +1180,7 @@ async function runSetupSteps(
         status: "failed",
         exitCode: cause instanceof SetupFailedError ? cause.exitCode : null,
       };
-    await saveRecord(session, record).catch(() => undefined);
+    await saveRecord(session, record, ref).catch(() => undefined);
 
     if (cause instanceof SetupFailedError) return cause;
 
@@ -1182,13 +1190,13 @@ async function runSetupSteps(
   // Nothing asked for and nothing recorded to run: leave no setup entry behind.
   if (!entry.steps.length && !run.setup) {
     delete record.setup;
-    await saveRecord(session, record);
+    await saveRecord(session, record, ref);
 
     return null;
   }
 
   entry.state = "ready";
-  await saveRecord(session, record);
+  await saveRecord(session, record, ref);
 
   return null;
 }
@@ -1407,7 +1415,7 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
 
   if (target === "ls") return setupLs(session);
 
-  const { record } = await findTarget(session, target);
+  const { record, ref } = await findTarget(session, target);
   const recorded = record.setup?.request;
 
   const asked = setupRequest({
@@ -1458,7 +1466,7 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
 
   if (timeout !== undefined) run.timeoutSeconds = parseDuration(timeout, "setup-timeout");
 
-  const failure = await runSetupSteps(session, box, record, run);
+  const failure = await runSetupSteps(session, box, record, run, ref);
 
   if (failure) throw setupFailed(`${record.name}: ${failure.message}`, record.name, true);
 
@@ -1624,18 +1632,22 @@ async function stateOf(
   client: BeachsideClient<true> | null,
 ) {
   if (!record.reference || !client)
-    return record.status === "created" ? "unreachable" : record.status;
+    return { state: record.status === "created" ? "unreachable" : record.status, observed: false };
 
   try {
     const box = await session.reopen(record, client);
 
-    return (await box.inspect({ signal: session.ctx.signal })).state;
+    const { state } = await box.inspect({ signal: session.ctx.signal });
+
+    return { state, observed: true };
   } catch (cause) {
-    if (cause instanceof BeachsideError && cause.code === "NOT_FOUND") return "gone";
+    if (cause instanceof BeachsideError && cause.code === "NOT_FOUND")
+      return { state: "gone", observed: false };
 
-    if (cause instanceof BeachsideError && cause.code === "UNSUPPORTED") return "unknown";
+    if (cause instanceof BeachsideError && cause.code === "UNSUPPORTED")
+      return { state: "unknown", observed: false };
 
-    return "unreachable";
+    return { state: "unreachable", observed: false };
   }
 }
 
@@ -1857,8 +1869,8 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
 
   const results = await Promise.all(
     entries.map(async (entry) => {
-      const state = offline
-        ? null
+      const { state, observed } = offline
+        ? { state: null, observed: false }
         : await stateOf(
             session,
             entry.record,
@@ -1867,6 +1879,7 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
 
       return {
         ref: entry.ref ?? entry.record.name,
+        observed,
         row: { ...sandboxSummary(entry.record), state },
       };
     }),
@@ -1875,9 +1888,7 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
   const rows = results.map(({ row }) => row);
 
   if (store instanceof CloudStateStore && !offline) {
-    const observedRefs = results.flatMap(({ ref, row }) =>
-      row.state !== null && row.state !== "unreachable" ? [ref] : [],
-    );
+    const observedRefs = results.flatMap(({ ref, observed }) => (observed ? [ref] : []));
 
     if (observedRefs.length) await store.markSeen(observedRefs);
   }
@@ -1924,6 +1935,7 @@ async function refreshRecordedHostKeys(
   session: Session,
   record: SandboxRecord,
   box: SandboxHandle<true>,
+  ref = record.name,
 ): Promise<void> {
   const result = await refreshHostKeys(sandboxShell(box), record.addons ?? [], session.ctx.signal);
 
@@ -1932,15 +1944,11 @@ async function refreshRecordedHostKeys(
   if (!result.changed) return;
 
   record.addons = result.addons;
-
-  const store = await session.store();
-  const current = await store.get("sandbox", record.name);
-
-  if (current) await store.update("sandbox", record.name, record, current.version);
+  await saveRecord(session, record, ref);
 }
 
 export async function inspectCommand(session: Session, flags: Flags): Promise<number> {
-  const { record } = await recoverCreate(
+  const { record, ref } = await recoverCreate(
     session,
     await session.store(),
     await findTarget(session, onePositional(flags, "sandbox")),
@@ -1951,7 +1959,7 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
 
   // Host keys can change after create, so a running sandbox's are read again, never assumed.
   if (info.state === "running" && hasHerdr(record.addons ?? []))
-    await refreshRecordedHostKeys(session, record, box);
+    await refreshRecordedHostKeys(session, record, box, ref);
 
   const lines = [
     `name      ${record.name}`,
@@ -2060,6 +2068,10 @@ export function storesSandbox(
 
 /** Whether two records describe the same sandbox, so a replacement under the name is left alone. */
 function sameSandbox(a: SandboxRecord, b: SandboxRecord): boolean {
+  if (a.id && b.id && a.id !== b.id) return false;
+
+  if (a.cloudId && b.cloudId && a.cloudId !== b.cloudId) return false;
+
   if (a.createdAt !== b.createdAt || a.provider !== b.provider || a.profile !== b.profile)
     return false;
 
@@ -2115,10 +2127,17 @@ async function recoverCreate(session: Session, store: StateStore, target: Target
 
   const { recovery: _recovery, ...rest } = record;
   const recovered: SandboxRecord = { ...rest, status: "created", reference: value.reference };
-  const { version } = await store.update("sandbox", record.name, recovered, target.version);
+
+  const { version } = await store.update(
+    "sandbox",
+    target.ref ?? record.name,
+    recovered,
+    target.version,
+  );
+
   session.ctx.out.note(`${record.name}: recovered the uncertain create as ${value.id}`);
 
-  return { record: recovered, version };
+  return { ...target, record: recovered, version };
 }
 
 async function removeOne(

@@ -4,7 +4,7 @@ import { z } from "zod";
 export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
 
 /**
- * What the CLI and SDK send to Beachside Cloud about a sandbox they created: a slice of the
+ * What the SDK sends to Beachside Cloud about a sandbox it created: a slice of the
  * CLI's sandbox record. It carries the provider's reference and labels, never keys, tokens,
  * commands or output.
  */
@@ -629,7 +629,7 @@ export class StateClient {
     );
   }
 
-  /** Refreshes when the caller's own rows with these refs were last seen. */
+  /** Refreshes when the org's sandbox rows with these refs were last seen. */
   async seen(refs: readonly string[], options?: CallOptions): Promise<void> {
     const unique = [...new Set(refs)];
 
