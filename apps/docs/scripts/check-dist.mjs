@@ -20,6 +20,32 @@ for (const relative of [
 
 const page = await readFile(dist + "docs/index.html", "utf8");
 
+for (const slug of ["direct-quickstart", "observability"]) {
+  const markdownPath = `docs/${slug}.md`;
+  const markdown = await readFile(dist + markdownPath, "utf8");
+  const mdxPath = new URL(`../src/content/docs/docs/${slug}.mdx`, import.meta.url);
+  const mdx = await readFile(mdxPath, "utf8");
+  const imports = [...mdx.matchAll(/^import \w+ from "([^"]+)\?raw";$/gm)];
+
+  const codeBlocks = new Set(
+    Array.from(markdown.matchAll(/^(`{3,})ts[^\n]*\n([\s\S]*?)^\1$/gm), ([, , code]) =>
+      code.trimEnd(),
+    ),
+  );
+
+  if (imports.length === 0) throw new Error(`${mdxPath.pathname}: expected raw examples`);
+
+  for (const [, relative] of imports) {
+    const example = await readFile(new URL(relative, mdxPath), "utf8");
+
+    if (!codeBlocks.has(example.trimEnd()))
+      throw new Error(`${markdownPath}: missing fenced example from ${relative}`);
+  }
+
+  if (/^import .*\?raw["']|^\s*<Code\s/gm.test(markdown))
+    throw new Error(`${markdownPath}: contains MDX example references`);
+}
+
 // Starlight adds @astrojs/sitemap because `site` is set; the landing page must be listed too.
 const sitemapIndex = await readFile(dist + "sitemap-index.xml", "utf8").catch(() => {
   throw new Error("Missing static output: sitemap-index.xml");
