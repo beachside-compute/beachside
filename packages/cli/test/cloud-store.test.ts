@@ -271,7 +271,7 @@ test("Cloud keeps setup outcomes without sharing inline commands or local script
   record.setup = {
     digest: "setup-digest",
     state: "ready",
-    sources: ["base", "/home/dev/private.sh", "cmd"],
+    sources: ["base", "private.sh", "cmd"],
     request: {
       setups: ["/home/dev/private.sh"],
       commands: ["export TOKEN=test-secret"],
@@ -292,7 +292,7 @@ test("Cloud keeps setup outcomes without sharing inline commands or local script
     steps: [{ phase: "setup", name: "step 1", status: "ran" }],
   });
   expect(JSON.stringify(stored)).not.toContain("test-secret");
-  expect(JSON.stringify(stored)).not.toContain("/home/dev/private.sh");
+  expect(JSON.stringify(stored)).not.toContain("private.sh");
 });
 
 test("CloudStateStore projects SDK ObservedSandboxRecord entries onto their provider profile", async () => {

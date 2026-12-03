@@ -89,18 +89,24 @@ function cloudPayload<K extends RecordKind>(
 
   const { request, ...setup } = sandbox.setup;
 
+  const namedSetups = request?.setups.filter((setup) => !isAbsolute(setup)) ?? [];
+
   const namedOnly =
     request &&
     !request.commands.length &&
     !request.startupCommands.length &&
     !request.startups.length &&
-    !request.setups.some(isAbsolute);
+    namedSetups.length === request.setups.length;
+
+  const sources = request
+    ? [...request.defaults, ...namedSetups, ...(request.commands.length ? ["cmd"] : [])]
+    : setup.sources;
 
   return {
     ...sandbox,
     setup: {
       ...setup,
-      sources: setup.sources.filter((source) => !/[/\\]/.test(source)),
+      sources,
       ...(namedOnly && { request }),
       steps: setup.steps.map((step, index) => ({ ...step, name: `step ${index + 1}` })),
     },
