@@ -105,6 +105,8 @@ Run `beachside broker issuer allow github-review kilo openrouter` if the issuer 
 | Variable | `PR_REVIEW_MODEL` | Optional: a model ID; defaults to `deepseek/deepseek-v4.1-flash-1017`. |
 | Variable | `PR_REVIEW_DEBUG` | Optional: `true` to print Pi's full output in the job log. |
 
+On a public repository, GitHub also blocks `pull_request_target` until an Actions policy allows it; without one the review fails before its first step. Under the organization's **Actions** > **Policies**, create an active policy that targets this repository and the workflow pattern `.github/workflows/pr-review.yml`, with **Restrict events** allowing `pull_request_target`. See the [recipe](https://beachside.run/docs/recipes/pr-review/#5-allow-pull_request_target-on-a-public-repository).
+
 Then run **PR review maintenance** once by hand to build the first image. Reviews still work before it exists; they install the tools at the start, which takes longer.
 
 ## Images
