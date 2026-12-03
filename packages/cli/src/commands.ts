@@ -2689,6 +2689,8 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
 }
 
 export async function runCommand(session: Session, flags: Flags): Promise<number> {
+  session.syncAtEnd({ single: false });
+
   if (flags.positionals.length)
     throw usage("run takes no positional arguments; put the command after --");
   const command = argvCommand(flags);

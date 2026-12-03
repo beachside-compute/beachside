@@ -1413,7 +1413,7 @@ export class AdapterSandbox {
     );
   }
   async fork(request: ForkRequest = {}, options: WaitOptions = {}): Promise<SandboxHandle<true>> {
-    return syncedCreate(this.client.cloudSync, request.labels, async () =>
+    return syncedCreate(this.client.cloudSync, request.labels, options.signal, async () =>
       waitFor(
         this.client.telemetry,
         await internalMethod(this.submitFork)(request, options),
@@ -2931,7 +2931,7 @@ export class AdapterDirectClient {
           throw new BeachsideError("UNSUPPORTED", "Setup needs exec, which this adapter lacks");
         const resolved = await prepareSetup(setupOptions);
 
-        const box = await syncedCreate(this.cloudSync, request?.labels, async () =>
+        const box = await syncedCreate(this.cloudSync, request?.labels, options.signal, async () =>
           waitFor(
             this.telemetry,
             await internalMethod(this.submitCreate)(request, options),

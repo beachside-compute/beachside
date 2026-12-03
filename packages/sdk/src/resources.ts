@@ -318,7 +318,7 @@ export class AdapterSnapshot {
     const { setupOptions, rest } = splitSetup(input);
     const resolved = await prepareSetup(setupOptions);
 
-    const box = await syncedCreate(this.client.cloudSync, rest?.labels, async () =>
+    const box = await syncedCreate(this.client.cloudSync, rest?.labels, options.signal, async () =>
       waitFor(
         this.client.telemetry,
         await internalMethod(this.submitRestore)(rest, options),

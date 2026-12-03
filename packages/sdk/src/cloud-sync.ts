@@ -108,7 +108,10 @@ export class CloudSync {
    * Registers a `creating` record before anything happens at the provider. A cloud that cannot
    * be reached or refuses fails the create with effect `none`.
    */
-  async register(labels: Record<string, string> = {}): Promise<CloudRegistration> {
+  async register(
+    labels: Record<string, string> = {},
+    signal?: AbortSignal,
+  ): Promise<CloudRegistration> {
     const ref = `sbx_${random(26)}`;
     const named = labels["beachside.name"];
 
@@ -124,7 +127,7 @@ export class CloudSync {
     };
 
     const [registered] = await Promise.allSettled([
-      this.client.register(ref, record),
+      this.client.register(ref, record, signal ? { signal } : undefined),
       this.resend(),
     ]);
 
@@ -211,6 +214,9 @@ function asCloudError(cause: unknown): StateClientError {
 function registrationError(cause: unknown): BeachsideError {
   const error = asCloudError(cause);
 
+  if (error.code === "INTERRUPTED")
+    return new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
+
   if (error.code === "UNAUTHENTICATED")
     return new BeachsideError(
       "UNAUTHENTICATED",
@@ -267,23 +273,44 @@ export function cloudSync(
   return new CloudSync(client, provider, option?.onPending);
 }
 
-/** The cloud record of each sandbox this connection created or forked. */
-const tracked = new WeakMap<AdapterSandbox, { sync: CloudSync; ref: string; name: string }>();
+/**
+ * The cloud record of each sandbox created or forked here, by the provider's identity for it, so
+ * a handle reopened with `sandboxes.get` finds the record too.
+ */
+type Tracked = { sync: CloudSync; ref: string; name: string };
+
+const tracked = new Map<string, Tracked>();
+
+/** Sandboxes without a provider reference, which cannot be reopened anyway. */
+const trackedHandles = new WeakMap<AdapterSandbox, Tracked>();
+
+function identity(reference: SandboxReference | null): string | null {
+  return reference
+    ? JSON.stringify([reference.provider, reference.scope, reference.nativeId])
+    : null;
+}
 
 export function trackSandbox(
   box: AdapterSandbox,
   sync: CloudSync,
   registration: CloudRegistration,
 ): void {
-  tracked.set(box, { sync, ref: registration.ref, name: registration.record.name });
+  const key = identity(box.reference);
+  const entry = { sync, ref: registration.ref, name: registration.record.name };
+
+  if (key) tracked.set(key, entry);
+  else trackedHandles.set(box, entry);
 }
 
-/** After a confirmed destroy: delete the sandbox's record, if this connection made one. */
+/** After a confirmed destroy: delete the sandbox's record, if one was made here. */
 export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
-  const entry = tracked.get(box);
+  const key = identity(box.reference);
+  const entry = key ? tracked.get(key) : trackedHandles.get(box);
 
   if (!entry) return;
-  tracked.delete(box);
+
+  if (key) tracked.delete(key);
+  else trackedHandles.delete(box);
   await entry.sync.removed(entry.ref, entry.name);
 }
 
@@ -291,10 +318,15 @@ export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
 export async function syncedCreate(
   sync: CloudSync | null | undefined,
   labels: Record<string, string> | undefined,
+  signal: AbortSignal | undefined,
   create: () => Promise<AdapterSandbox>,
 ): Promise<AdapterSandbox> {
   if (!sync) return create();
-  const registration = await sync.register(labels);
+
+  // An abandoned create leaves no record behind.
+  if (signal?.aborted)
+    throw new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
+  const registration = await sync.register(labels, signal);
   let box: AdapterSandbox;
 
   try {

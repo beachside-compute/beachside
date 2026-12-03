@@ -216,6 +216,10 @@ export class CloudSync {
     readonly org: string,
     readonly queue: PendingQueue,
     private readonly out: Output,
+    /** Whether this command calls the cloud; any other command only queues its updates. */
+    private readonly foreground: () => boolean = () => true,
+    /** Whether this machine still holds the sandbox with this name and ref. */
+    private readonly holds: (name: string, ref: string) => Promise<boolean> = async () => true,
   ) {}
 
   /** Claims the record's ref with a `creating` record; answers the cloud's id for it. */
@@ -279,6 +283,19 @@ export class CloudSync {
   ): Promise<void> {
     this.touched.add(update.ref);
 
+    // A local command, such as `inspect` settling an uncertain create, never waits on the cloud.
+    if (!this.foreground()) {
+      await this.queue.put({
+        ...update,
+        url: this.url,
+        org: this.org,
+        cause: "not sent yet",
+        since: new Date().toISOString(),
+      });
+
+      return;
+    }
+
     try {
       const sentAt = new Date().toISOString();
       await this.send(update);
@@ -297,8 +314,7 @@ export class CloudSync {
 
       this.failing = true;
 
-      if (cause.code === "INTERRUPTED") throw new CliError("INTERRUPTED", "Interrupted");
-
+      // The local work already happened, so an interrupted update is kept before giving up.
       const kept = await this.queue.put({
         ...update,
         url: this.url,
@@ -306,6 +322,8 @@ export class CloudSync {
         cause: cloudCause(cause),
         since: new Date().toISOString(),
       });
+
+      if (cause.code === "INTERRUPTED") throw new CliError("INTERRUPTED", "Interrupted");
 
       const message = pendingWarning(kept, cause);
 
@@ -348,6 +366,16 @@ export class CloudSync {
     for (const update of due) {
       try {
         await this.send(update, call);
+
+        // An `rm` running alongside may have deleted the row just before this put landed; a put
+        // for a sandbox this machine no longer holds is followed by its delete.
+        if (
+          update.op === "put" &&
+          update.record?.status !== "failed" &&
+          !(await this.holds(update.name, update.ref))
+        )
+          await this.send({ ref: update.ref, op: "delete" }, call);
+
         await this.queue.clear(this.org, update.ref, update.since);
         result.sent.push(update);
       } catch (thrown) {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { defineAdapter } from "@beachside/adapter";
+import { defineAdapter, sandboxReference } from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
 import type { CloudRetryEvent } from "./reporting";
 
@@ -21,14 +21,33 @@ const adapter = defineAdapter({
   credentials: z.strictObject({}),
   async connect() {
     let next = 0;
+    const scope = { authority: { kind: "account", id: "one" }, partition: {} };
 
     return {
-      scope: { authority: { kind: "account", id: "one" }, partition: {} },
+      scope,
       supports: { images: ["prepared"], network: ["blocked"] },
-      async create() {
+      async create(_input, ctx) {
         log.push("provider create");
+        const id = `box-${++next}`;
 
-        return { id: `box-${++next}`, state: "running" as const };
+        const reference = sandboxReference("fake", scope, id, {
+          operation: ctx.operationId,
+          submission: ctx.submissionId,
+        });
+
+        return { id, reference, state: "running" as const };
+      },
+      async reopen(reference) {
+        return {
+          reference,
+          state: "running" as const,
+          nativeState: "running",
+          observedAt: new Date(0).toISOString(),
+          expires: { status: "unknown" as const, reason: "fixture" },
+          idleStop: { status: "unknown" as const, reason: "fixture" },
+          retention: { status: "unknown" as const, reason: "fixture" },
+          execution: { status: "unknown" as const, reason: "fixture" },
+        };
       },
       async destroy() {
         log.push("provider destroy");
@@ -230,4 +249,27 @@ test("sandboxes.with deletes the record after its cleanup", async () => {
   await client.close();
 
   expect(log.slice(-2)).toEqual(["provider destroy", expect.stringMatching(/^cloud DELETE/)]);
+});
+
+test("a handle reopened by reference deletes the record on destroy", async () => {
+  process.env.BEACHSIDE_TOKEN = apiToken;
+  const client = await connect({});
+  const box = await client.sandboxes.create(base);
+  const reopened = await client.sandboxes.get(box.reference!);
+  await reopened.destroy();
+  await client.close();
+
+  expect(log.at(-1)).toMatch(/^cloud DELETE \/sbx_/);
+});
+
+test("an abandoned create registers nothing", async () => {
+  process.env.BEACHSIDE_TOKEN = apiToken;
+  const client = await connect({});
+  const stopped = new AbortController();
+  stopped.abort();
+  const error = await refusal(client.sandboxes.create(base, { signal: stopped.signal }));
+  await client.close();
+
+  expect(error.code).toBe("WAIT_ABORTED");
+  expect(log.filter((entry) => entry.includes("PUT") || entry.startsWith("provider"))).toEqual([]);
 });

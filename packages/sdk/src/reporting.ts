@@ -215,6 +215,8 @@ export type CallOptions = {
   retry?: Partial<RetryPolicy>;
   /** Retries without calling `onRetry`. */
   quiet?: boolean;
+  /** Stops waiting, along with the client's own signal. */
+  signal?: AbortSignal;
 };
 
 const ErrorBody = z.object({
@@ -455,7 +457,10 @@ export class StateClient {
       },
       {
         onRetry: options.quiet ? undefined : this.options.onRetry,
-        signal: this.options.signal,
+        signal:
+          this.options.signal && options.signal
+            ? AbortSignal.any([this.options.signal, options.signal])
+            : (options.signal ?? this.options.signal),
       },
     );
   }

@@ -64,7 +64,10 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function connected(org = "org_one") {
+function connected(
+  org = "org_one",
+  options: { foreground?: boolean; holds?: (name: string, ref: string) => Promise<boolean> } = {},
+) {
   const out = new Output(false, { stdout: () => {}, stderr: (text) => stderr.push(String(text)) });
 
   const client = new StateClient({
@@ -77,7 +80,16 @@ function connected(org = "org_one") {
   });
 
   const queue = new PendingQueue(join(dir, "cloud-pending"));
-  const sync = new CloudSync(client, "https://cloud.example.com", org, queue, out);
+
+  const sync = new CloudSync(
+    client,
+    "https://cloud.example.com",
+    org,
+    queue,
+    out,
+    () => options.foreground ?? true,
+    options.holds,
+  );
 
   return { sync, queue, store: new MirroredStateStore(new FsStateStore(dir), sync) };
 }
@@ -238,4 +250,59 @@ test("pending files are written whole and the queue folder is private", async ()
 
   expect((await stat(join(dir, "cloud-pending", "org_one"))).mode & 0o777).toBe(0o700);
   expect(await readdir(join(dir, "cloud-pending", "org_one"))).toEqual([`${record.id}.json`]);
+});
+
+test("a local command queues its updates instead of calling the cloud", async () => {
+  const foreground = connected();
+  const { version } = await foreground.store.create("sandbox", "web", record);
+  const local = connected("org_one", { foreground: false });
+  calls = [];
+  await local.store.update("sandbox", "web", { ...record, status: "created" }, version);
+
+  expect(calls).toEqual([]);
+  expect(stderr).toEqual([]);
+  expect(await local.queue.list("org_one")).toMatchObject([
+    { op: "put", record: { status: "created" } },
+  ]);
+});
+
+test("an interrupted update is kept before the command stops", async () => {
+  const { store, queue } = connected();
+  const { version } = await store.create("sandbox", "web", record);
+  answers = [499];
+  const interrupted = new AbortController();
+  interrupted.abort();
+
+  const client = new StateClient({
+    url: "https://cloud.example.com",
+    org: "org_one",
+    token: () => "tok",
+    fetch: fakeFetch,
+    signal: interrupted.signal,
+  });
+
+  const out = new Output(false, { stdout: () => {}, stderr: () => {} });
+  const sync = new CloudSync(client, "https://cloud.example.com", "org_one", queue, out);
+  const stopped = new MirroredStateStore(new FsStateStore(dir), sync);
+
+  expect(
+    (await failure(stopped.update("sandbox", "web", { ...record, status: "created" }, version)))
+      .code,
+  ).toBe("INTERRUPTED");
+  expect(await queue.list("org_one")).toMatchObject([{ op: "put", record: { status: "created" } }]);
+  expect(await store.get("sandbox", "web")).not.toBeNull();
+});
+
+test("a resent put for a sandbox removed meanwhile is followed by its delete", async () => {
+  const { store, queue } = connected();
+  const { version } = await store.create("sandbox", "web", record);
+  answers = [503, 503, 503];
+  await store.update("sandbox", "web", { ...record, status: "created" }, version);
+  // Another command removed the sandbox while this resend was on its way.
+  const racing = connected("org_one", { holds: async () => false });
+  calls = [];
+  await racing.sync.resend({ all: true });
+
+  expect(calls.map((call) => call.method)).toEqual(["PUT", "DELETE"]);
+  expect(await queue.list("org_one")).toEqual([]);
 });

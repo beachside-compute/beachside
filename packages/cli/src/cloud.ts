@@ -27,7 +27,7 @@ import {
   storeInKeychain,
 } from "./secrets";
 import type { Session } from "./session";
-import { checkName } from "./store";
+import { checkName, FsStateStore, SandboxRecord, sandboxId } from "./store";
 
 export { DEFAULT_CLOUD_URL };
 
@@ -215,9 +215,23 @@ export async function cloudSync(session: Session): Promise<CloudSync | null> {
       ),
   });
 
-  const queue = new PendingQueue(join(stateDir(flags.stateDir, loaded, env, cwd), "cloud-pending"));
+  const dir = stateDir(flags.stateDir, loaded, env, cwd);
+  const queue = new PendingQueue(join(dir, "cloud-pending"));
+  const local = new FsStateStore(dir);
 
-  return new CloudSync(client, url, org, queue, out);
+  return new CloudSync(
+    client,
+    url,
+    org,
+    queue,
+    out,
+    () => session.callsCloud,
+    async (name, ref) => {
+      const held = await local.get("sandbox", name).catch(() => null);
+
+      return held !== null && sandboxId(SandboxRecord.parse(held.record)) === ref;
+    },
+  );
 }
 
 /** A resend in the background of another command: at most one line when updates stay pending. */

@@ -37,6 +37,8 @@ export class Session {
   private readonly secrets: SecretReader;
   private sync?: Promise<CloudSync | null>;
   private atEnd?: { single: boolean; seen: string[] };
+  /** Set by commands that already call the cloud; the rest only queue their updates. */
+  callsCloud = false;
 
   constructor(readonly ctx: Context) {
     this.secrets = new SecretReader(ctx.env, ctx.signal);
@@ -69,6 +71,7 @@ export class Session {
    * Only commands that already call the cloud ask for this; `single` keeps it to one quick try.
    */
   syncAtEnd(options: { single: boolean; seen?: string[] }): void {
+    this.callsCloud = true;
     this.atEnd = {
       single: (this.atEnd?.single ?? true) && options.single,
       seen: [...(this.atEnd?.seen ?? []), ...(options.seen ?? [])],
