@@ -109,7 +109,20 @@ In both workflows, keep `bun install --frozen-lockfile`, which now installs thos
 | Variable | `PR_REVIEW_MODEL`           | Optional: a model ID; defaults to `deepseek/deepseek-v4.1-flash-1017`. |
 | Variable | `PR_REVIEW_DEBUG`           | Optional: `true` to print Pi's full output in the job log.             |
 
-### 5. Build the first image
+### 5. Allow `pull_request_target` on a public repository
+
+GitHub blocks `pull_request_target` on public repositories unless an Actions policy allows it, and a blocked review fails before its first step with a startup failure. Private repositories skip this step.
+
+In the organization's (or repository's) settings, open **Actions** > **Policies** and create a policy:
+
+- **Enforcement status**: Active.
+- **Target repositories**: the repositories you review.
+- **Target workflows**: remove *All workflows*, then **Add target** > **Include by pattern** with `.github/workflows/pr-review.yml`.
+- **Restrict events**: on, with `pull_request_target` in the allowed events.
+
+The policy allows the event for this one workflow only. See [Securely using pull_request_target](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+
+### 6. Build the first image
 
 Run **PR review maintenance** once from the Actions tab. It boots `freestyle/ubuntu-sm`, installs Git, GitHub CLI, Node and a pinned Pi, and captures a Freestyle snapshot that review jobs start from. Reviews work before the image exists; they install the tools first, which takes longer. The workflow rebuilds the image weekly.
 
