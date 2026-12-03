@@ -66,6 +66,11 @@ export const SandboxRecord = z.strictObject({
     .string()
     .regex(/^sbx_[0-9a-z]{26}$/)
     .optional(),
+  /** Beachside Cloud's own id for the sandbox, set when its create registered there. */
+  cloudId: z
+    .string()
+    .regex(/^sbx_[0-9A-Za-z]{20}$/)
+    .optional(),
   name: RecordName,
   /** `creating` claims the name before the provider call; `unknown` keeps an uncertain create for gc. */
   status: z.enum(["creating", "created", "unknown"]),

@@ -33,6 +33,8 @@ const sandboxArguments = new Map([
   ["exec", 1],
   ["sh", 1],
   ["rm", Infinity],
+  ["sync", 1],
+  ["archive", 1],
 ]);
 
 /** Sandbox names come from the local store only: pressing tab never calls a provider. */

@@ -44,6 +44,10 @@ export type {
 
 export const Beachside = { connect: connectDirect };
 
+export type { CloudSyncOptions, CloudPendingEvent } from "./cloud-sync";
+
+export type { CloudRetryEvent } from "./reporting";
+
 export { SandboxCredentialRevocationError } from "./sandbox-credentials";
 
 export type { SandboxCredentials, SandboxGrantStatus } from "./sandbox-credentials";

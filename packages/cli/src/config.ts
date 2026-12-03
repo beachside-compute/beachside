@@ -101,7 +101,7 @@ export const CloudConfig = z.strictObject({
     .boolean()
     .optional()
     .describe(
-      "false stops reporting sandboxes to the current org's fleet; BEACHSIDE_CLOUD_REPORTING=0 does the same",
+      "false turns Beachside Cloud sync off, so no command calls the cloud for sandbox records; BEACHSIDE_CLOUD_REPORTING=0 does the same",
     ),
 });
 

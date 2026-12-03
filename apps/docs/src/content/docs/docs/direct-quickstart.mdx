@@ -338,3 +338,22 @@ Only positive finite safe-integer budgets are accepted; longer budgets are allow
 **Compatibility change:** setup now defaults to a 30-second local wait and each close call defaults to a 5-second local wait. These budgets do not change sandbox lifetime, command deadlines or remote compute. Setup cancellation reports `WAIT_ABORTED`; expiry reports `TIMEOUT`, with effect `none`, cause and a phase-specific message. Aborting the setup signal after the client returns has no effect on the usable client.
 
 Close immediately prevents new work and starts local cleanup once. Cancelling or timing out one close wait leaves that attempt running; a later close can wait for it. Cleanup runs in reverse registration order. A hanging hook can leave later hooks pending; failed releases are sent to `onDiagnostic` and remaining cleanup continues. Successful close means registered cleanup was attempted, not that every failed release succeeded. Late resources from abandoned setup are released locally. Neither setup failure nor close deletes sandboxes, volumes or snapshots; use explicit resource operations for those actions.
+
+## Beachside Cloud sync
+
+With an org API token in `BEACHSIDE_TOKEN` (or `cloud: { token }`), a connection keeps the org's fleet in Beachside Cloud in step with the sandboxes it makes. `sandboxes.create()`, `sandboxes.with()`, `fork()` and snapshot `restore()` register the sandbox with Beachside Cloud before anything happens at the provider, then confirm it as running (or failed, when the provider refused). `destroy()` destroys at the provider first and then deletes the record. If Beachside Cloud cannot be reached or refuses the token, the create fails with effect `none` and nothing is created at the provider. Records hold the sandbox's name, status, provider, labels and provider reference, never keys, env values or commands. A sandbox is named by its `beachside.name` label when that is a valid name, else `sdk-` and a short random suffix.
+
+```ts
+const client = await Beachside.connect(adapter, {
+  cloud: {
+    retries: 2, // after the first attempt; the default
+    timeoutMs: 4_000, // per attempt; the default
+    onRetry: ({ attempt, attempts, cause }) =>
+      console.warn(`retry ${attempt} of ${attempts}: ${cause.code}`),
+    onPending: ({ name, op, cause }) =>
+      console.warn(`${name}: ${op} not delivered (${cause.message})`),
+  },
+});
+```
+
+Every call is retried only when trying again can help (no connection, a timeout, `429`, `5xx`), within 15 seconds overall; any other answer fails at once. A confirm or delete that still cannot be delivered never fails the sandbox operation: it is kept in memory for this connection, reported to `onPending`, and sent again with the connection's next Beachside Cloud call. Nothing else waits for it, and the SDK never prints. Set `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0` to turn sync off; without a token the SDK makes no Beachside Cloud call. `cloud.url` (or `BEACHSIDE_CLOUD_URL`) points it at another address. Only sandboxes this connection created are tracked: destroying one reopened with `sandboxes.get()` leaves its record as it is. The lower-level `submitCreate()`, `submitFork()` and `submitDestroy()` are not synced.
