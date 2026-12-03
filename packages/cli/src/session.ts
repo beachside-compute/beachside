@@ -1,11 +1,10 @@
 import type { BeachsideClient, SandboxHandle } from "beachside";
-import type { SandboxReporter } from "beachside/reporting";
-import { cloudReporter } from "./cloud";
+import { cloudSync, noteStillPending } from "./cloud";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
 import { CliError, registerSecret, type Output } from "./output";
 import { connect, descriptor, resolveProfile, type ResolvedProfile } from "./providers";
 import { SecretReader } from "./secrets";
-import { MirroredStateStore } from "./mirror";
+import { MirroredStateStore, type CloudSync } from "./mirror";
 import { FsStateStore, type SandboxRecord, type StateStore } from "./store";
 
 export type GlobalFlags = {
@@ -36,7 +35,8 @@ export class Session {
   private loaded?: LoadedConfig;
   private opened: BeachsideClient<true>[] = [];
   private readonly secrets: SecretReader;
-  private reporter?: Promise<SandboxReporter | null>;
+  private sync?: Promise<CloudSync | null>;
+  private atEnd?: { single: boolean; seen: string[] };
 
   constructor(readonly ctx: Context) {
     this.secrets = new SecretReader(ctx.env, ctx.signal);
@@ -52,10 +52,48 @@ export class Session {
     const { flags, env, cwd } = this.ctx;
 
     const local = new FsStateStore(stateDir(flags.stateDir, await this.config(), env, cwd));
-    this.reporter ??= cloudReporter(this);
-    const reporter = await this.reporter;
+    const sync = await this.cloud();
 
-    return reporter ? new MirroredStateStore(local, reporter) : local;
+    return sync ? new MirroredStateStore(local, sync) : local;
+  }
+
+  /** Beachside Cloud sync, or null when signed out, without an org, or turned off. */
+  async cloud(): Promise<CloudSync | null> {
+    this.sync ??= cloudSync(this);
+
+    return this.sync;
+  }
+
+  /**
+   * Once the command's own work is done, resend pending updates (and mark `seen` refs as seen).
+   * Only commands that already call the cloud ask for this; `single` keeps it to one quick try.
+   */
+  syncAtEnd(options: { single: boolean; seen?: string[] }): void {
+    this.atEnd = {
+      single: (this.atEnd?.single ?? true) && options.single,
+      seen: [...(this.atEnd?.seen ?? []), ...(options.seen ?? [])],
+    };
+  }
+
+  private async finishSync(): Promise<void> {
+    const wanted = this.atEnd;
+    this.atEnd = undefined;
+
+    if (!wanted || this.ctx.signal.aborted) return;
+    const sync = await this.cloud().catch(() => null);
+
+    // A cloud that just failed this command would fail the resend the same way.
+    if (!sync || sync.failing) return;
+    const quick = { retry: { attempts: 1 }, quiet: true };
+
+    const [resent] = await Promise.all([
+      sync.resend({ single: wanted.single }).catch(() => null),
+      wanted.seen.length
+        ? sync.client.seen(wanted.seen, quick).catch(() => undefined)
+        : Promise.resolve(),
+    ]);
+
+    if (resent) noteStillPending(this, resent);
   }
 
   async limit(): Promise<number | null> {
@@ -120,7 +158,6 @@ export class Session {
 
   async close(): Promise<void> {
     await Promise.allSettled(this.opened.splice(0).map((client) => client.close()));
-    // Reports still in flight get a moment; the fleet misses whatever does not arrive.
-    await (await this.reporter)?.flush(3000);
+    await this.finishSync();
   }
 }

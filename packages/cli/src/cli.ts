@@ -34,7 +34,15 @@ import { adapterCommand } from "./adapters";
 import { profileCommand } from "./profiles";
 import { brokerActions, brokerCommand, managedGroups } from "./broker";
 import { boardCommand } from "./board";
-import { loginCommand, logoutCommand, orgActions, orgCommand, whoamiCommand } from "./cloud";
+import {
+  archiveCommand,
+  loginCommand,
+  logoutCommand,
+  orgActions,
+  orgCommand,
+  syncCommand,
+  whoamiCommand,
+} from "./cloud";
 import { initCommand, initFlagSpecs, interactive } from "./init";
 import { gcCommand } from "./gc";
 import { complete, completionCommand, formatCompletion } from "./completion";
@@ -852,6 +860,28 @@ export const commands: readonly CommandSpec[] = [
     remoteExit: false,
     examples: ["beachside org ls", "beachside org use sandcastle"],
     run: orgCommand,
+  },
+  {
+    name: "sync",
+    summary:
+      "Send Beachside Cloud the updates it has not taken yet, for one sandbox or all of them",
+    usage: "beachside sync [name]",
+    flags: {},
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside sync", "beachside sync web"],
+    run: syncCommand,
+  },
+  {
+    name: "archive",
+    summary:
+      "Archive a sandbox's row in the Beachside Cloud fleet; the sandbox at the provider is untouched",
+    usage: "beachside archive <name|sbx_id>",
+    flags: {},
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside archive web", "beachside archive sbx_0123456789abcdefghij"],
+    run: archiveCommand,
   },
   {
     name: "providers",

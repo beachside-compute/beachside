@@ -257,6 +257,11 @@ export class Output {
       this.stderr(`failed ${item.name}: ${item.code} ${item.reason ?? ""}\n`);
   }
 
+  /** A diagnostic that is also data: one JSON line on stderr with --json, else the text. */
+  event(event: string, data: Record<string, string | number | null>, human: string): void {
+    this.stderr(this.json ? `${JSON.stringify({ event, ...data })}\n` : `${human}\n`);
+  }
+
   /** Diagnostics never go to stdout, so stdout stays parseable. */
   note(text: string): void {
     this.stderr(`${text}\n`);

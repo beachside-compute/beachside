@@ -2,12 +2,21 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod } from "node:fs/promises";
 import { hostname } from "node:os";
-import { SandboxReporter, StateClient } from "beachside/reporting";
+import { join } from "node:path";
+import {
+  DEFAULT_CLOUD_URL,
+  StateClient,
+  StateClientError,
+  cloudCause,
+  describeRetry,
+  type FleetSandbox,
+} from "beachside/reporting";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
-import { CloudConfig, resolveEnvReferences } from "./config";
+import { CloudConfig, resolveEnvReferences, stateDir } from "./config";
 import type { Flags } from "./commands";
 import { noKeychain, storeFlag } from "./init";
+import { CloudSync, PendingQueue, cloudError, pendingWarning, type ResendResult } from "./mirror";
 import { CliError, redact, registerSecret, usage } from "./output";
 import { renderRows, updateConfig } from "./profiles";
 import {
@@ -18,8 +27,9 @@ import {
   storeInKeychain,
 } from "./secrets";
 import type { Session } from "./session";
+import { checkName } from "./store";
 
-export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
+export { DEFAULT_CLOUD_URL };
 
 export const orgActions = ["ls", "use"] as const;
 
@@ -168,13 +178,16 @@ function reportingOff(env: Session["ctx"]["env"], config: CloudConfig): boolean 
 }
 
 /**
- * Reports this CLI's sandboxes to the current org's fleet, when signed in with an org chosen and
- * reporting not turned off. Reports go only to the address that issued the session.
+ * Beachside Cloud sync for this invocation: on when signed in with an org chosen and sync not
+ * turned off. Calls go only to the address that issued the session.
  */
-export async function cloudReporter(session: Session): Promise<SandboxReporter | null> {
-  const config = (await session.config()).value.cloud;
+export async function cloudSync(session: Session): Promise<CloudSync | null> {
+  const loaded = await session.config();
+  const config = loaded.value.cloud;
 
-  if (!config?.org || reportingOff(session.ctx.env, config)) return null;
+  const org = config?.org;
+
+  if (!config || !org || reportingOff(session.ctx.env, config)) return null;
   let url: string;
 
   try {
@@ -182,30 +195,43 @@ export async function cloudReporter(session: Session): Promise<SandboxReporter |
 
     if (cloudOrigin(config.url, "cloud.url") !== url) return null;
   } catch {
-    // `beachside login` and `whoami` explain a bad address; other commands go on without reporting.
+    // `beachside login` and `whoami` explain a bad address; other commands go on without sync.
     return null;
   }
 
+  const { out, flags, env, cwd, signal } = session.ctx;
+
   const client = new StateClient({
     url,
-    org: config.org,
+    org: () => org,
     token: () => readToken(session, config),
     userAgent,
+    signal,
+    onRetry: (event) =>
+      out.event(
+        "cloud_retry",
+        { attempt: event.attempt, attempts: event.attempts, cause: event.cause.code },
+        describeRetry(event),
+      ),
   });
 
-  let warned = false;
+  const queue = new PendingQueue(join(stateDir(flags.stateDir, loaded, env, cwd), "cloud-pending"));
 
-  // One note per command: an expired session or a refused report is worth fixing. An unreachable
-  // cloud is not, so an offline laptop stays quiet.
-  return new SandboxReporter(client, (error) => {
-    if (warned || error.code === "UNAVAILABLE" || error.code === "CONFLICT") return;
-    warned = true;
-    session.ctx.out.note(
-      error.code === "UNAUTHENTICATED"
-        ? "warning: sandboxes are not reaching your Beachside Cloud fleet: the session has expired; run `beachside login`"
-        : `warning: Beachside Cloud did not take this sandbox's fleet report (${error.message}); \`beachside whoami\` shows the org it goes to`,
-    );
-  });
+  return new CloudSync(client, url, org, queue, out);
+}
+
+/** A resend in the background of another command: at most one line when updates stay pending. */
+export function noteStillPending(session: Session, result: ResendResult): void {
+  const first = result.failed[0];
+
+  if (!first) return;
+  const count = result.failed.length;
+
+  session.ctx.out.event(
+    "cloud_pending",
+    { pending: count, cause: cloudCause(first.error) },
+    `note: ${count} Beachside Cloud update${count === 1 ? " is" : "s are"} still pending (${cloudCause(first.error)}); run \`beachside sync\` to retry`,
+  );
 }
 
 async function fetchMe(session: Session, url: string, token: string): Promise<Me> {
@@ -575,6 +601,8 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
 export async function whoamiCommand(session: Session, flags: Flags): Promise<number> {
   if (flags.positionals.length) throw usage("whoami takes no arguments");
   const { url, token, config } = await signedIn(session);
+  // Pending updates go out with whoami's own call, in one quick attempt each.
+  session.syncAtEnd({ single: true });
   const me = await fetchMe(session, url, token);
   const org = currentOrg(me, config.org);
 
@@ -663,4 +691,174 @@ export async function orgCommand(session: Session, flags: Flags): Promise<number
     action ? `Unknown org action ${action}` : "org needs an action",
     "use `beachside org ls` or `beachside org use <slug>`",
   );
+}
+
+/** The sync this command needs: signed in, an org chosen and sync on, else one clear line. */
+async function requireSync(session: Session): Promise<CloudSync> {
+  const { config } = await signedIn(session);
+
+  if (!config.org)
+    throw new CliError(
+      "USAGE",
+      "No current Beachside Cloud org",
+      "pick one with `beachside org use <slug>`",
+    );
+
+  if (reportingOff(session.ctx.env, config))
+    throw new CliError(
+      "USAGE",
+      "Beachside Cloud sync is off (`cloud.reporting: false` or BEACHSIDE_CLOUD_REPORTING)",
+      "turn it back on to send pending updates",
+    );
+
+  const sync = await session.cloud();
+
+  if (!sync) throw new CliError("UNAUTHENTICATED", "Not signed in to Beachside Cloud", signInHint);
+
+  return sync;
+}
+
+/** Resends pending updates for one sandbox, or all of them, for the current org. */
+export async function syncCommand(session: Session, flags: Flags): Promise<number> {
+  if (flags.positionals.length > 1) throw usage("sync takes at most one sandbox name");
+  const name = flags.positionals[0] === undefined ? undefined : checkName(flags.positionals[0]);
+
+  const sync = await requireSync(session);
+
+  const pending = (await sync.pending()).filter(
+    (update) => name === undefined || update.name === name,
+  );
+
+  if (!pending.length) {
+    session.ctx.out.success({ synced: [], pending: [] }, "Nothing to sync");
+
+    return 0;
+  }
+
+  const result = await sync.resend({ all: true, ...(name !== undefined && { name }) });
+
+  const describe = (update: (typeof pending)[number]) => ({
+    name: update.name,
+    ref: update.ref,
+    op: update.op,
+    ...(update.record && { status: update.record.status }),
+  });
+
+  if (result.failed.length) {
+    for (const { update, error } of result.failed)
+      session.ctx.out.note(
+        `warning: ${pendingWarning({ ...update, cause: cloudCause(error) }, error)}`,
+      );
+
+    const first = result.failed[0]!.error;
+
+    throw new CliError(
+      first.retryable
+        ? "UNAVAILABLE"
+        : first.code === "UNAUTHENTICATED"
+          ? "UNAUTHENTICATED"
+          : "CLOUD_REFUSED",
+      `${result.sent.length} of ${result.sent.length + result.failed.length} Beachside Cloud updates sent; the rest are still pending (${cloudCause(first)})`,
+      first.code === "UNAUTHENTICATED" ? signInHint : "run `beachside sync` again later",
+      undefined,
+      "partial",
+      undefined,
+      first.retryable,
+    );
+  }
+
+  session.ctx.out.success(
+    { synced: result.sent.map(describe), pending: [] },
+    result.sent.map((update) => `synced ${update.name}`).join("\n"),
+  );
+
+  return 0;
+}
+
+const CloudSandboxId = /^sbx_[0-9A-Za-z]{20}$/;
+
+function fleetRows(rows: FleetSandbox[]): string {
+  return renderRows([
+    ["ID", "OWNER", "STATUS", "LAST SEEN"],
+    ...rows.map((row) => [row.id, row.user.name, row.status, row.lastSeenAt ?? "-"]),
+  ]);
+}
+
+/** Archives a sandbox's record in the org's fleet; the sandbox at the provider is untouched. */
+export async function archiveCommand(session: Session, flags: Flags): Promise<number> {
+  if (flags.positionals.length !== 1) throw usage("archive takes one sandbox name or sbx_ id");
+  const target = flags.positionals[0]!;
+  const { config } = await signedIn(session);
+
+  const org = config.org;
+
+  if (!org)
+    throw new CliError(
+      "USAGE",
+      "No current Beachside Cloud org",
+      "pick one with `beachside org use <slug>`",
+    );
+
+  const sync = await session.cloud();
+  const client = sync?.client ?? (await archiveClient(session, org));
+  let id = target;
+  let name = target;
+
+  try {
+    if (!CloudSandboxId.test(target)) {
+      name = checkName(target);
+      const rows = (await client.fleet({ name })).sandboxes;
+
+      if (!rows.length)
+        throw new CliError(
+          "NOT_FOUND",
+          `No sandbox named ${name} in the Beachside Cloud fleet`,
+          "archived rows are hidden; pass an sbx_ id from the dashboard",
+        );
+
+      if (rows.length > 1)
+        throw new CliError(
+          "CONFLICT",
+          `${rows.length} sandboxes named ${name} in the Beachside Cloud fleet:\n${fleetRows(rows)}`,
+          `run \`beachside archive <id>\` with one of these ids`,
+        );
+
+      id = rows[0]!.id;
+    }
+
+    const archived = await client.archive(id);
+
+    session.ctx.out.success(
+      { id: archived.id, name: name === id ? null : name, archivedAt: archived.archivedAt },
+      [
+        `archived ${name === id ? id : `${name} (${id})`}`,
+        `This removes ${name} from the Beachside Cloud fleet and does not touch the sandbox at the provider.`,
+      ].join("\n"),
+    );
+  } catch (cause) {
+    if (cause instanceof StateClientError && cause.code === "NOT_FOUND" && name === id)
+      throw new CliError("NOT_FOUND", `No sandbox ${id} in the Beachside Cloud fleet`);
+    throw cause instanceof StateClientError ? cloudError(cause, name) : cause;
+  }
+
+  return 0;
+}
+
+/** archive works with sync off too: it is a request about the fleet, not a record write. */
+async function archiveClient(session: Session, org: string): Promise<StateClient> {
+  const { url, token } = await signedIn(session);
+
+  return new StateClient({
+    url,
+    org: () => org,
+    token: () => token,
+    userAgent,
+    signal: session.ctx.signal,
+    onRetry: (event) =>
+      session.ctx.out.event(
+        "cloud_retry",
+        { attempt: event.attempt, attempts: event.attempts, cause: event.cause.code },
+        describeRetry(event),
+      ),
+  });
 }

@@ -33,6 +33,9 @@ Import from `beachside`.
 | `BeachsideError`                   | re-export |
 | `Capabilities`                     | type      |
 | `CloseOptions`                     | type      |
+| `CloudPendingEvent`                | type      |
+| `CloudRetryEvent`                  | type      |
+| `CloudSyncOptions`                 | type      |
 | `ConnectOptions`                   | type      |
 | `CreateInput`                      | type      |
 | `CreatePlan`                       | type      |

@@ -674,6 +674,36 @@ beachside org ls
 beachside org use sandcastle
 ```
 
+## sync
+
+Send Beachside Cloud the updates it has not taken yet, for one sandbox or all of them.
+
+```sh
+beachside sync [name]
+```
+
+Examples:
+
+```sh
+beachside sync
+beachside sync web
+```
+
+## archive
+
+Archive a sandbox's row in the Beachside Cloud fleet; the sandbox at the provider is untouched.
+
+```sh
+beachside archive <name|sbx_id>
+```
+
+Examples:
+
+```sh
+beachside archive web
+beachside archive sbx_0123456789abcdefghij
+```
+
 ## providers
 
 List official providers, whether their adapter is installed and their credentials set.

@@ -9,6 +9,7 @@ import {
 } from "./resource";
 import type { DestroyValue, SandboxReference, OperationKind } from "@beachside/adapter";
 import type { AdapterDirectClient } from "./adapter-direct";
+import { untrackSandbox } from "./cloud-sync";
 
 /** Work cancellation does not cancel the separate cleanup budget. */
 export interface SandboxScopeOptions {
@@ -125,4 +126,6 @@ export async function cleanupOwnedSandbox<T>(
   } finally {
     clearTimeout(timer);
   }
+
+  await untrackSandbox(sandbox);
 }

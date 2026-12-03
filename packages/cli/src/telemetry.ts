@@ -76,6 +76,8 @@ const commandNames = [
   "logout",
   "whoami",
   "org",
+  "sync",
+  "archive",
 ] as const;
 
 /** Rebuild every payload from allowed scalar fields; never spread command data into an event. */

@@ -70,6 +70,13 @@ import {
 } from "./filesystem-extensions";
 import { freezeReference } from "./freeze-reference";
 import {
+  cloudSync,
+  syncedCreate,
+  untrackSandbox,
+  type CloudSync,
+  type CloudSyncOptions,
+} from "./cloud-sync";
+import {
   startProcess,
   reopenProcess,
   terminalHandle,
@@ -1406,10 +1413,12 @@ export class AdapterSandbox {
     );
   }
   async fork(request: ForkRequest = {}, options: WaitOptions = {}): Promise<SandboxHandle<true>> {
-    return waitFor(
-      this.client.telemetry,
-      await internalMethod(this.submitFork)(request, options),
-      options,
+    return syncedCreate(this.client.cloudSync, request.labels, async () =>
+      waitFor(
+        this.client.telemetry,
+        await internalMethod(this.submitFork)(request, options),
+        options,
+      ),
     );
   }
   /**
@@ -2377,7 +2386,16 @@ export class AdapterSandbox {
   async destroy(
     options: { signal?: AbortSignal; storage?: "require-durable" | "allow-unconfirmed" } = {},
   ): Promise<import("@beachside/adapter").DestroyValue> {
-    return waitFor(this.client.telemetry, await this.submitDestroy(options), options);
+    const destroyed = await waitFor(
+      this.client.telemetry,
+      await this.submitDestroy(options),
+      options,
+    );
+
+    // The provider confirmed the destroy first, so a cloud outage never blocks cleanup.
+    await untrackSandbox(this);
+
+    return destroyed;
   }
 }
 
@@ -2631,6 +2649,8 @@ export class AdapterDirectClient {
     observability: ObservabilityOptions = {},
     readonly cleanupStorage: "require-durable" | "allow-unconfirmed" = "require-durable",
     readonly transferPolicy: TransferPolicy = {},
+    /** Beachside Cloud sync for this connection's creates, forks and destroys; null when off. */
+    readonly cloudSync: CloudSync | null = null,
   ) {
     this.telemetry = new Telemetry(observability, "direct", provider);
     const managers = resourceManagers(this);
@@ -2911,10 +2931,12 @@ export class AdapterDirectClient {
           throw new BeachsideError("UNSUPPORTED", "Setup needs exec, which this adapter lacks");
         const resolved = await prepareSetup(setupOptions);
 
-        const box = await waitFor(
-          this.telemetry,
-          await internalMethod(this.submitCreate)(request, options),
-          options,
+        const box = await syncedCreate(this.cloudSync, request?.labels, async () =>
+          waitFor(
+            this.telemetry,
+            await internalMethod(this.submitCreate)(request, options),
+            options,
+          ),
         );
 
         if (credentials)
@@ -3905,6 +3927,12 @@ export type ConnectOptions = ObservabilityOptions &
     onDiagnostic?: (error: unknown) => void;
     cleanup?: { storage?: "require-durable" | "allow-unconfirmed" };
     transfers?: TransferPolicy;
+    /**
+     * Beachside Cloud sync: with an org API token (`cloud.token` or `BEACHSIDE_TOKEN`), creates
+     * and forks register with Beachside Cloud first and confirm after, and destroys delete the
+     * record after the provider confirms. `false`, or `BEACHSIDE_CLOUD_REPORTING=0`, turns it off.
+     */
+    cloud?: false | CloudSyncOptions;
   };
 
 /** Compatibility name for connection controls. */
@@ -3973,6 +4001,11 @@ export async function connectDirect<
     "bound" in options ? options.name : options.adapter.name,
   );
 
+  const sync = cloudSync(
+    ("bound" in options ? observability : options).cloud,
+    "bound" in options ? options.name : options.adapter.name,
+  );
+
   const budget = connectionBudget("bound" in options ? observability : options, "connect");
 
   try {
@@ -3992,6 +4025,7 @@ export async function connectDirect<
           observability,
           storage,
           observability.transfers,
+          sync,
         );
       }
 
@@ -4009,6 +4043,7 @@ export async function connectDirect<
         options,
         storage,
         options.transfers,
+        sync,
       );
     });
   } finally {

@@ -1,3 +1,4 @@
+import { syncedCreate } from "./cloud-sync";
 import { freezeReference } from "./freeze-reference";
 import { instrument, internalMethod, waitFor } from "./observability";
 import { applySetup, prepareSetup } from "./setup-flow";
@@ -317,10 +318,12 @@ export class AdapterSnapshot {
     const { setupOptions, rest } = splitSetup(input);
     const resolved = await prepareSetup(setupOptions);
 
-    const box = await waitFor(
-      this.client.telemetry,
-      await internalMethod(this.submitRestore)(rest, options),
-      options,
+    const box = await syncedCreate(this.client.cloudSync, rest?.labels, async () =>
+      waitFor(
+        this.client.telemetry,
+        await internalMethod(this.submitRestore)(rest, options),
+        options,
+      ),
     );
 
     if (!this.client.session.exec) {
