@@ -514,6 +514,7 @@ const cacheDir = () => join(dir, ".config", "beachside", "cloud-cache");
 
 async function cachedFiles(): Promise<string[]> {
   const orgs = await readdir(cacheDir()).catch((): string[] => []);
+
   const found = await Promise.all(
     orgs.map((org) => readdir(join(cacheDir(), org, "sandboxes")).catch((): string[] => [])),
   );
