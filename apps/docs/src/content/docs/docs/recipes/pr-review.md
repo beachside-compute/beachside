@@ -120,7 +120,7 @@ In the organization's (or repository's) settings, open **Actions** > **Policies*
 - **Target workflows**: remove _All workflows_, then **Add target** > **Include by pattern** with `.github/workflows/pr-review.yml`.
 - **Restrict events**: on, with `pull_request_target` in the allowed events.
 
-The policy allows the event for this one workflow only. See [Securely using pull_request_target](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+Keep that pattern as the only workflow target, and change it if you renamed the workflow file, so the policy allows the event for this one workflow only. See [Securely using pull_request_target](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
 
 ### 6. Build the first image
 
