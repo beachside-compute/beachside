@@ -555,6 +555,8 @@ test("an old cached copy is never used, even when Beachside Cloud is unreachable
 
   expect(offline.code).toBe(7);
   expect(offline.stderr).toContain("Beachside Cloud is unreachable");
+  // The expired copy is gone from disk, not just ignored.
+  expect(await cachedFiles()).toEqual([]);
 });
 
 test("ls drops cached records Beachside Cloud no longer has", async () => {

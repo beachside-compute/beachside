@@ -61,7 +61,7 @@ Signed in with an org chosen, the CLI stores sandbox, image and snapshot records
 
 ### Cached lookups
 
-To find a sandbox quickly, the CLI keeps the last record it read or wrote for each sandbox under `~/.config/beachside/cloud-cache`, one folder per Beachside Cloud address and org. `exec`, `sh`, `inspect`, `cp`, `push` and `cat` use a copy younger than 5 minutes instead of asking Beachside Cloud. An older copy is never used: past 5 minutes they ask Beachside Cloud, and fail like any other lookup while it is unreachable. Beachside Cloud stays the source of truth: every create, update and remove still goes there, and `beachside ls` always asks it and drops copies of sandboxes it no longer has.
+To find a sandbox quickly, the CLI keeps the last record it read or wrote for each sandbox under `~/.config/beachside/cloud-cache`, one folder per Beachside Cloud address and org. `exec`, `sh`, `inspect`, `cp`, `push` and `cat` use a copy younger than 5 minutes instead of asking Beachside Cloud. An older copy is never used: past 5 minutes they ask Beachside Cloud, and fail like any other lookup while it is unreachable. Each cached lookup and each `ls` first deletes every expired copy from disk. Beachside Cloud stays the source of truth: every create, update and remove still goes there, and `beachside ls` always asks it and drops copies of sandboxes it no longer has.
 
 A copy can be stale, for example when a teammate removed the sandbox a few minutes ago. When the provider then answers that the sandbox is gone, the CLI drops the copy and says so; running the command again looks the name up in Beachside Cloud. `beachside logout` deletes the cache.
 

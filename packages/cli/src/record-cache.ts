@@ -1,5 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { RecordRef } from "beachside/reporting";
 import { z } from "zod";
@@ -80,8 +90,32 @@ export class RecordCache {
     );
   }
 
+  /**
+   * Deletes every copy too old to be used, unreadable copies and leftover temporary files, so
+   * nothing older than `FRESH_MS` stays on disk past the next cached lookup or `ls`.
+   */
+  async sweep(): Promise<void> {
+    const files = await readdir(this.dir).catch((): string[] => []);
+
+    await Promise.all(
+      files.map(async (file) => {
+        const path = join(this.dir, file);
+
+        // Another process may be writing a temporary file right now; only an abandoned one goes.
+        const writtenAt = file.endsWith(".json")
+          ? (await this.read(file))?.cachedAt
+          : (await stat(path).catch(() => null))?.mtimeMs;
+
+        if (writtenAt === undefined || Date.now() - writtenAt >= FRESH_MS)
+          await unlink(path).catch(() => undefined);
+      }),
+    );
+  }
+
   /** The one cached sandbox `target` names (ref, name, native id or cloud id), or null. */
   async find(target: string): Promise<CachedSandbox | null> {
+    await this.sweep();
+
     if (RecordRef.safeParse(target).success) {
       const exact = await this.read(`${target}.json`);
 
@@ -108,6 +142,7 @@ export class RecordCache {
 
   /** Drops every cached record `beachside ls` no longer found in Beachside Cloud. */
   async retain(refs: readonly string[]): Promise<void> {
+    await this.sweep();
     const kept = new Set(refs.map((ref) => `${ref}.json`));
 
     await Promise.all(
