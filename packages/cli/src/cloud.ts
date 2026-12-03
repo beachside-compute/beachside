@@ -813,6 +813,21 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
   const config = loaded.value.cloud;
 
   if (!config) {
+    if (loaded.exists && loaded.value.defaultBroker === "cloud" && !loaded.value.brokers?.cloud) {
+      await updateConfig(loaded.path, (raw) => {
+        const localBrokers = z.record(z.string(), z.json()).safeParse(raw.brokers);
+
+        const hasLocalCloud = Boolean(
+          localBrokers.success && localBrokers.data.cloud !== undefined,
+        );
+
+        if (raw.defaultBroker !== "cloud" || hasLocalCloud) return null;
+        const { defaultBroker: _defaultBroker, ...cleaned } = raw;
+
+        return cleaned;
+      });
+    }
+
     session.ctx.out.success({ signedOut: false }, "not signed in to Beachside Cloud");
 
     return 0;

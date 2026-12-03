@@ -292,19 +292,29 @@ export class SecretReader {
     private readonly signal: AbortSignal,
   ) {}
 
-  private read(backend: SecretBackend, reference: string, where: string): Promise<string> {
+  private read(
+    backend: SecretBackend,
+    reference: string,
+    where: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
     let pending = this.cache.get(reference);
 
     if (!pending) {
-      pending = this.fetch(backend, reference, where);
+      pending = this.fetch(backend, reference, where, signal ?? this.signal);
       this.cache.set(reference, pending);
     }
 
     return pending;
   }
 
-  private async fetch(backend: SecretBackend, reference: string, where: string): Promise<string> {
-    const result = await run(backend.command, backend.args(reference), this.env, this.signal);
+  private async fetch(
+    backend: SecretBackend,
+    reference: string,
+    where: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const result = await run(backend.command, backend.args(reference), this.env, signal);
 
     if (result.code === "ENOENT")
       throw new CliError(
@@ -333,17 +343,19 @@ export class SecretReader {
   }
 
   /** Replace every password-manager reference inside a config or credentials value. */
-  async resolve(value: Json, where: string): Promise<Json> {
+  async resolve(value: Json, where: string, signal?: AbortSignal): Promise<Json> {
     const text = z.string().safeParse(value);
 
     if (text.success) {
       const backend = backendFor(text.data);
 
-      return backend ? this.read(backend, text.data, where) : value;
+      return backend ? this.read(backend, text.data, where, signal) : value;
     }
 
     if (Array.isArray(value))
-      return Promise.all(value.map((item, index) => this.resolve(item, `${where}[${index}]`)));
+      return Promise.all(
+        value.map((item, index) => this.resolve(item, `${where}[${index}]`, signal)),
+      );
 
     const record = z.record(z.string(), z.json()).safeParse(value);
 
@@ -351,7 +363,8 @@ export class SecretReader {
       return Object.fromEntries(
         await Promise.all(
           Object.entries(record.data).map(
-            async ([key, item]) => [key, await this.resolve(item, `${where}.${key}`)] as const,
+            async ([key, item]) =>
+              [key, await this.resolve(item, `${where}.${key}`, signal)] as const,
           ),
         ),
       );
