@@ -306,3 +306,16 @@ test("a resent put for a sandbox removed meanwhile is followed by its delete", a
   expect(calls.map((call) => call.method)).toEqual(["PUT", "DELETE"]);
   expect(await queue.list("org_one")).toEqual([]);
 });
+
+test("a later put never replaces a held delete", async () => {
+  const { store, queue } = connected();
+  const { version } = await store.create("sandbox", "web", record);
+  answers = [503, 503, 503, 503, 503, 503];
+  await store.update("sandbox", "web", { ...record, status: "created" }, version);
+  await store.remove("sandbox", "web");
+
+  const local = connected("org_one", { foreground: false });
+  await local.sync.update({ ...record, status: "created" }, record);
+
+  expect(await queue.list("org_one")).toMatchObject([{ op: "delete" }]);
+});

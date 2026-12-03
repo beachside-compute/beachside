@@ -47,6 +47,9 @@ export type StateRecordKind = ObservedSandboxRecord["kind"];
  * The client's own id for a record, such as the CLI's `sbx_…`. Unlike a name it is never reused,
  * so a record from another machine or a removed sandbox's late report cannot land on this one.
  */
+/** The id Beachside Cloud gives a sandbox in the fleet, as shown in the dashboard. */
+export const CloudSandboxId = z.string().regex(/^sbx_[0-9A-Za-z]{20}$/);
+
 export const RecordRef = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
 
 /** Labels within the cloud's limits; longer ones stay with the caller. */
@@ -130,8 +133,8 @@ const retryableCodes: ReadonlySet<StateClientErrorCode> = new Set([
 ]);
 
 export class StateClientError extends Error {
-  /** How many attempts were made before giving up. */
-  attempts = 1;
+  /** How many attempts were made before giving up; 0 when it failed before the first. */
+  attempts = 0;
 
   constructor(
     readonly code: StateClientErrorCode,

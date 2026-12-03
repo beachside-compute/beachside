@@ -4,6 +4,7 @@ import { chmod } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import {
+  CloudSandboxId,
   DEFAULT_CLOUD_URL,
   StateClient,
   StateClientError,
@@ -789,8 +790,6 @@ export async function syncCommand(session: Session, flags: Flags): Promise<numbe
   return 0;
 }
 
-const CloudSandboxId = /^sbx_[0-9A-Za-z]{20}$/;
-
 function fleetRows(rows: FleetSandbox[]): string {
   return renderRows([
     ["ID", "OWNER", "STATUS", "LAST SEEN"],
@@ -819,7 +818,7 @@ export async function archiveCommand(session: Session, flags: Flags): Promise<nu
   let name = target;
 
   try {
-    if (!CloudSandboxId.test(target)) {
+    if (!CloudSandboxId.safeParse(target).success) {
       name = checkName(target);
       const rows = (await client.fleet({ name })).sandboxes;
 

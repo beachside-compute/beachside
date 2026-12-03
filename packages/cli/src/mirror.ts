@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  CloudSandboxId,
   ObservedSandboxRecord,
   boundedLabels,
   cloudCause,
@@ -190,8 +191,6 @@ export function cloudError(error: StateClientError, name: string): CliError {
   return new CliError("CLOUD_REFUSED", `Beachside Cloud refused ${name} (${cloudCause(error)})`);
 }
 
-const CloudId = z.string().regex(/^sbx_[0-9A-Za-z]{20}$/);
-
 export type ResendResult = {
   sent: PendingUpdate[];
   failed: { update: PendingUpdate; error: StateClientError }[];
@@ -231,7 +230,7 @@ export class CloudSync {
       const { id } = await this.client.register(ref, observedSandbox(record));
       this.registered.add(ref);
 
-      return CloudId.safeParse(id).data;
+      return CloudSandboxId.safeParse(id).data;
     } catch (cause) {
       this.failing = true;
       throw cause instanceof StateClientError ? cloudError(cause, record.name) : cause;
