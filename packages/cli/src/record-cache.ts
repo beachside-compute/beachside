@@ -66,6 +66,7 @@ export class RecordCache {
   }
 
   async drop(ref: string): Promise<void> {
+    if (!RecordRef.safeParse(ref).success) return;
     await unlink(this.path(ref)).catch(() => undefined);
   }
 
