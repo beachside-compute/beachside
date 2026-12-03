@@ -126,8 +126,8 @@ export class Session {
   }
 
   /** A value with any password-manager reference read; plain values pass through. */
-  async secret(value: string, where: string): Promise<string> {
-    const resolved = String(await this.secrets.resolve(value, where));
+  async secret(value: string, where: string, signal?: AbortSignal): Promise<string> {
+    const resolved = String(await this.secrets.resolve(value, where, signal));
 
     // Only password-manager values are secret by construction; a plain value passes as given.
     if (resolved !== value) registerSecret(resolved);

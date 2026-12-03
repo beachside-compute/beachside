@@ -118,7 +118,7 @@ beachside run --json --label run=ci-42 --ttl 1h --timeout 45m -- ./ci.sh
 beachside gc --label run=ci-42 --dry-run --json   # if the job was killed
 ```
 
-Give a sandbox scoped, revocable GitHub and model access through the user's credential broker. The real keys stay in the broker; the sandbox gets a grant in its environment (`OPENROUTER_BASE_URL`/`OPENROUTER_API_KEY`, `git` and `gh` set up). `rm` revokes it. Check `beachside broker ls --json` first; if no broker is set up, ask the user rather than adding one.
+Give a sandbox scoped, revocable GitHub and model access through the user's credential broker (their signed-in Beachside Cloud org's `cloud` broker by default when no self-hosted broker is set up, or a broker added with `beachside broker add`). The real keys stay in the broker; the sandbox gets a grant in its environment (`OPENROUTER_BASE_URL`/`OPENROUTER_API_KEY`, `git` and `gh` set up). `rm` revokes it. Check `beachside broker ls --json` first; if no broker is set up, ask the user rather than adding one.
 
 ```sh
 beachside create --json --name agent --network internet --grant github --grant openrouter --grant-ttl 4h

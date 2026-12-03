@@ -35,7 +35,9 @@ Keys accept the same forms as profile credentials: a value, `env:NAME`, `op://`,
 }
 ```
 
-The first broker you add becomes the default. `beachside broker ls` lists them, `beachside broker use <name>` changes the default, and `--broker <name>` or `BEACHSIDE_BROKER` picks one per command. With no broker configured, the CLI uses `BEACHSIDE_BROKER_URL` and `BEACHSIDE_BROKER_ISSUER_KEY`, which suits CI.
+The first broker you add becomes the default. `beachside broker ls` lists them, `beachside broker use <name>` changes the default, and `--broker <name>` or `BEACHSIDE_BROKER` picks one per command. `BEACHSIDE_BROKER_URL` overrides the configured default when `--broker` and `BEACHSIDE_BROKER` are unset, which suits CI.
+
+If you are signed in to Beachside Cloud (`beachside login`) with an active org and have no self-hosted brokers configured, the CLI uses your org's hosted broker under the reserved name `cloud` automatically. Existing self-hosted defaults are preserved; switch with `beachside broker use cloud` or pass `--broker cloud` for a single command. Hosted broker administration (`integration`, `issuer`, `canary`, `alert`, `config`) is managed in the Beachside Cloud dashboard.
 
 ## Create a sandbox with a grant
 
