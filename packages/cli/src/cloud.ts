@@ -203,7 +203,7 @@ export async function cloudSync(session: Session): Promise<CloudSync | null> {
 
   const client = new StateClient({
     url,
-    org: () => org,
+    org,
     token: () => readToken(session, config),
     userAgent,
     signal,
@@ -850,7 +850,7 @@ async function archiveClient(session: Session, org: string): Promise<StateClient
 
   return new StateClient({
     url,
-    org: () => org,
+    org,
     token: () => token,
     userAgent,
     signal: session.ctx.signal,

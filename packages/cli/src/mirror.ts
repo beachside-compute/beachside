@@ -113,7 +113,11 @@ export class PendingQueue {
     return entry;
   }
 
-  async clear(org: string, ref: string): Promise<void> {
+  /** Clears the update unless another command queued a newer one after `sentAt`. */
+  async clear(org: string, ref: string, sentAt: string): Promise<void> {
+    const held = await this.get(org, ref);
+
+    if (held && held.since > sentAt) return;
     await unlink(this.path(org, ref)).catch(() => undefined);
   }
 }
@@ -276,8 +280,9 @@ export class CloudSync {
     this.touched.add(update.ref);
 
     try {
+      const sentAt = new Date().toISOString();
       await this.send(update);
-      await this.queue.clear(this.org, update.ref);
+      await this.queue.clear(this.org, update.ref, sentAt);
 
       return;
     } catch (thrown) {
@@ -343,7 +348,7 @@ export class CloudSync {
     for (const update of due) {
       try {
         await this.send(update, call);
-        await this.queue.clear(this.org, update.ref);
+        await this.queue.clear(this.org, update.ref, update.since);
         result.sent.push(update);
       } catch (thrown) {
         const cause =

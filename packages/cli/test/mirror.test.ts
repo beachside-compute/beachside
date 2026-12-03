@@ -69,7 +69,7 @@ function connected(org = "org_one") {
 
   const client = new StateClient({
     url: "https://cloud.example.com",
-    org: () => org,
+    org,
     token: () => "tok",
     retry: { backoffMs: [1, 1], timeoutMs: 500 },
     fetch: fakeFetch,

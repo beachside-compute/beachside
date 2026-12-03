@@ -256,7 +256,7 @@ export function cloudSync(
 
   const client: StateClient = new StateClient({
     url: cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL)),
-    org: async () => (await client.tokenInfo()).org.id,
+    findOrg: async () => (await client.tokenInfo()).org.id,
     token: () => token,
     retry: { attempts: retries + 1, timeoutMs },
     ...(option?.onRetry && { onRetry: option.onRetry }),

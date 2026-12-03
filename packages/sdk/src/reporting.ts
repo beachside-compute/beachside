@@ -195,8 +195,10 @@ export function describeRetry(event: CloudRetryEvent): string {
 export type StateClientOptions = {
   /** The Beachside Cloud origin that issued the token; the token is sent nowhere else. */
   url: string;
-  /** The org's id, asked once when the first call needs it, such as from `tokenInfo`. */
-  org: () => string | Promise<string>;
+  /** The org's id. */
+  org?: string;
+  /** Without `org`: finds the org's id once, when the first call needs it, such as from `tokenInfo`. */
+  findOrg?: () => string | Promise<string>;
   /** The session or API token, read when the first call needs it. */
   token: () => string | Promise<string>;
   userAgent?: string;
@@ -371,8 +373,9 @@ export class StateClient {
 
   /** The org's id; a failed lookup is asked again by the next call. */
   orgId(): Promise<string> {
+    const { org, findOrg } = this.options;
     this.org ??= Promise.resolve()
-      .then(this.options.org)
+      .then(async () => org ?? (await findOrg?.()) ?? Promise.reject(new Error("No org given")))
       .catch((cause: unknown) => {
         this.org = undefined;
         throw cause;

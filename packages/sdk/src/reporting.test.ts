@@ -67,7 +67,7 @@ const fast = { backoffMs: [1, 1], timeoutMs: 200, budgetMs: 2000 };
 function client(fetcher: typeof fetch, onRetry?: (event: CloudRetryEvent) => void) {
   return new StateClient({
     url: "https://cloud.example.com",
-    org: () => "org_one",
+    org: "org_one",
     token: () => "tok",
     retry: fast,
     fetch: fetcher,
@@ -163,9 +163,7 @@ test("the overall budget stops retries early", async () => {
 
 test("defaults: three attempts, four seconds each, fifteen in all", () => {
   expect(client(fakeFetch([]).fetch).policy).toMatchObject({ attempts: 3, budgetMs: 2000 });
-  expect(
-    new StateClient({ url: "https://x.example", org: () => "o", token: () => "t" }).policy,
-  ).toEqual({
+  expect(new StateClient({ url: "https://x.example", org: "o", token: () => "t" }).policy).toEqual({
     attempts: 3,
     timeoutMs: 4000,
     budgetMs: 15_000,
