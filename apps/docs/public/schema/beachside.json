@@ -83,22 +83,39 @@
       }
     },
     "state": {
-      "description": "Where sandbox, snapshot and image records are kept",
-      "type": "object",
-      "properties": {
-        "kind": {
-          "type": "string",
-          "const": "fs"
+      "description": "Where sandbox, snapshot and image records are kept; signed-in CLIs default to cloud unless kind is fs",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fs"
+            },
+            "dir": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         },
-        "dir": {
-          "type": "string",
-          "minLength": 1
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cloud"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "kind"
-      ],
-      "additionalProperties": false
+      ]
     },
     "limits": {
       "description": "maxSandboxes: how many sandboxes the CLI keeps at once",
@@ -616,7 +633,7 @@
           "maxLength": 64
         },
         "reporting": {
-          "description": "false turns Beachside Cloud sync off, so no command calls the cloud for sandbox records; BEACHSIDE_CLOUD_REPORTING=0 does the same",
+          "description": "Legacy setting; use `\"state\": { \"kind\": \"fs\" }` or `--state-dir` to keep CLI state local",
           "type": "boolean"
         }
       },

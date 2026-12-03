@@ -177,7 +177,13 @@ test("the contract's paths, methods and headers", async () => {
     Response.json({ id: "sbx_abcdefghijklmnopqrst", version: "v2" }),
     new Response(null, { status: 204 }),
     new Response(null, { status: 204 }),
-    Response.json({ orgId: "org_one", sandboxes: [], total: 0, page: 0, pageSize: 50 }),
+    Response.json({
+      orgId: "org_one",
+      sandboxes: [],
+      total: 0,
+      pageSize: 50,
+      nextCursor: null,
+    }),
     Response.json({ id: "sbx_abcdefghijklmnopqrst", archivedAt: "2026-12-02T15:00:00.000Z" }),
   ]);
 
@@ -195,7 +201,7 @@ test("the contract's paths, methods and headers", async () => {
     "PUT https://cloud.example.com/api/orgs/org_one/state/sandbox/ref-1",
     "DELETE https://cloud.example.com/api/orgs/org_one/state/sandbox/ref-1",
     "POST https://cloud.example.com/api/orgs/org_one/state/sandbox/seen",
-    "GET https://cloud.example.com/api/orgs/org_one/fleet?page=0&name=web",
+    "GET https://cloud.example.com/api/orgs/org_one/fleet?name=web",
     "POST https://cloud.example.com/api/orgs/org_one/sandboxes/sbx_abcdefghijklmnopqrst/archive",
   ]);
   expect(fake.calls[0]?.headers.get("if-none-match")).toBe("*");
@@ -203,4 +209,69 @@ test("the contract's paths, methods and headers", async () => {
   expect(fake.calls[0]?.headers.get("authorization")).toBe("Bearer tok");
   expect(fake.calls[1]?.body).toEqual({ record: { ...record, status: "failed" } });
   expect(fake.calls[3]?.body).toEqual({ refs: ["ref-1", "ref-2"] });
+});
+
+test("supports full StateStore operations across sandbox, image and snapshot kinds", async () => {
+  const image = {
+    format: 1 as const,
+    kind: "image" as const,
+    name: "node22",
+    status: "built",
+    provider: "e2b",
+    profile: "p",
+  };
+
+  const snapshot = {
+    format: 1 as const,
+    kind: "snapshot" as const,
+    name: "snap-1",
+    status: "captured",
+    provider: "boxd",
+  };
+
+  const fake = fakeFetch([
+    Response.json({ id: "img_abcdefghijklmnopqrst", version: "v1" }, { status: 201 }),
+    Response.json({ id: "img_abcdefghijklmnopqrst", record: image, version: "v1" }),
+    Response.json({ id: "img_abcdefghijklmnopqrst", version: "v2" }),
+    Response.json({ refs: ["node22"], cursor: "node22" }),
+    Response.json({ id: "snp_abcdefghijklmnopqrst", version: "s1" }, { status: 201 }),
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 204 }),
+  ]);
+
+  const cloud = client(fake.fetch);
+
+  expect(await cloud.putRecord("image", "node22", image, { create: true })).toEqual({
+    id: "img_abcdefghijklmnopqrst",
+    version: "v1",
+  });
+  expect(await cloud.getRecord("image", "node22")).toEqual({
+    id: "img_abcdefghijklmnopqrst",
+    record: image,
+    version: "v1",
+  });
+  expect(await cloud.putRecord("image", "node22", image, { version: "v1" })).toEqual({
+    id: "img_abcdefghijklmnopqrst",
+    version: "v2",
+  });
+  expect(await cloud.list("image", undefined, 10)).toEqual({ refs: ["node22"], cursor: "node22" });
+  expect(await cloud.putRecord("snapshot", "snap-1", snapshot, { create: true })).toEqual({
+    id: "snp_abcdefghijklmnopqrst",
+    version: "s1",
+  });
+  expect(await cloud.getRecord("snapshot", "missing")).toBeNull();
+  await cloud.remove("snapshot", "snap-1", "s1");
+
+  expect(fake.calls[0]?.headers.get("if-none-match")).toBe("*");
+  expect(fake.calls[2]?.headers.get("if-match")).toBe("v1");
+  expect(fake.calls[6]?.headers.get("if-match")).toBe("s1");
+  expect(fake.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+    "PUT https://cloud.example.com/api/orgs/org_one/state/image/node22",
+    "GET https://cloud.example.com/api/orgs/org_one/state/image/node22",
+    "PUT https://cloud.example.com/api/orgs/org_one/state/image/node22",
+    "GET https://cloud.example.com/api/orgs/org_one/state/image?limit=10",
+    "PUT https://cloud.example.com/api/orgs/org_one/state/snapshot/snap-1",
+    "GET https://cloud.example.com/api/orgs/org_one/state/snapshot/missing",
+    "DELETE https://cloud.example.com/api/orgs/org_one/state/snapshot/snap-1",
+  ]);
 });

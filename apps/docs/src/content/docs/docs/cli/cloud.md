@@ -1,9 +1,9 @@
 ---
 title: Sign in to Beachside Cloud
-description: Sign the beachside CLI in to Beachside Cloud with a code, see who you are signed in as, and pick the org you work in.
+description: Sign the beachside CLI in to Beachside Cloud with a code, share org-wide state across machines, and pick the org you work in.
 ---
 
-Signing in is optional. Every other command, and the SDK, works the same whether you are signed in or not. Signed in, the CLI also keeps your current org's fleet in step with the sandboxes it creates and removes (Beachside Cloud sync), as described below.
+Signing in is optional. Signed out, the CLI keeps its state in local files under `~/.config/beachside/state`. Signed in with an org chosen, **Beachside Cloud becomes the CLI's sole org-wide state store** for sandboxes, images and snapshots—like a Terraform workspace or Pulumi stack—unless you opt into local files with `--state-dir` or `"state": { "kind": "fs" }`.
 
 ## Sign in
 
@@ -22,6 +22,8 @@ The code expires in 10 minutes. Waiting for approval…
 Open the address on any device, such as your phone, sign in there if you need to, check that the code matches, and approve. The CLI finishes on its own. On a desktop it also opens the page in your browser; over SSH, in CI or with `--no-browser` it only prints it.
 
 The code works once and expires after 10 minutes. If you deny it, or it expires, nothing is saved; run `beachside login` again.
+
+If your machine already has sandboxes, images or snapshots in local state, `beachside login` prints a note letting you know that Beachside Cloud is now the active state store and showing how to access those local records with `--state-dir` or `"state": { "kind": "fs" }`.
 
 With `--json`, `login` prints one line as soon as the code is ready and a second when it finishes, so an agent can show the code to a person while it waits:
 
@@ -48,52 +50,18 @@ The current org starts as your personal org. `org use` stores the org's id, not 
 
 When you are not signed in, or the session has expired or was ended, `whoami` and `org` exit with code 5 and tell you to run `beachside login`.
 
-## Your sandboxes in the fleet
+## Org-wide state in Beachside Cloud
 
-Signed in with an org chosen, the CLI keeps a record of each sandbox it creates in your current org's fleet, so it shows in the dashboard. Provider calls still go straight from your machine to the provider with your keys; Beachside Cloud never sees those keys.
+Signed in with an org chosen, the CLI stores sandbox, image and snapshot records directly in Beachside Cloud rather than duplicating them into local files. Provider calls still go straight from your machine to the provider with your keys; Beachside Cloud never sees provider keys or credentials.
 
-Each record holds the sandbox's name, status, provider, creation time, labels and image, and the provider's reference to it (such as its id). It never holds keys, tokens, setup commands, command text or output. Names are yours within the org: a teammate's `dev` sandbox is a separate row from yours.
-
-### Create, then confirm
-
-`beachside create` (and `run`, which creates a sandbox too) registers the sandbox with Beachside Cloud **before** anything happens at the provider, so the fleet never misses a sandbox you made. If Beachside Cloud cannot be reached, or refuses, the create stops there with one line, nothing is created at the provider, and the name is free again:
-
-```text
-Beachside Cloud is unreachable, retrying (2 of 3)
-Beachside Cloud is unreachable, retrying (3 of 3)
-beachside: Beachside Cloud is unreachable (unreachable after 3 tries); try again later, or turn Beachside Cloud sync off with `cloud.reporting: false`
-```
-
-An expired or revoked session fails at once, with no retries, and tells you to run `beachside login`.
-
-Once the provider answers, the CLI confirms: the record shows the sandbox as running, with the provider's reference, or as failed when the provider refused it.
-
-### Remove
-
-`beachside rm` destroys the sandbox at the provider first, always, and then deletes its record. A Beachside Cloud outage never stops a sandbox from being removed.
-
-### When an update does not arrive
-
-If a confirm or delete cannot be delivered, the sandbox stays as it is on your machine and the update is kept as **pending**. The CLI says exactly what is out of step:
-
-```text
-warning: web is running, but Beachside Cloud still shows it as "creating" (timed out after 3 tries). Run `beachside sync web` to retry now. Otherwise it syncs with your next create, rm, ls or whoami.
-```
-
-Pending updates are sent again only by commands that already talk to Beachside Cloud: `create`, `rm`, `ls`, `whoami` and `sync`. `ls` and `whoami` try once, so they never wait long; anything still pending gets at most one note. `exec`, `sh`, `cp` and every other command make no Beachside Cloud call and wait for nothing. `beachside ls` marks a sandbox whose update is pending with `*` after its state (`"pending": true` with `--json`), and tells Beachside Cloud which sandboxes it listed, so the fleet shows when each was last seen.
-
-```sh
-beachside sync        # send every pending update for the current org
-beachside sync web    # only web's
-```
-
-`sync` only resends; it says `Nothing to sync` when nothing is pending.
-
-Pending updates live in your state directory, one file per sandbox under `cloud-pending/<org id>/`, readable only by you. Each holds the cloud address, org, sandbox, the update and why it failed; never a token. A newer update for the same sandbox replaces an older one, and a delete replaces a confirm. Updates belong to the org and address they were written for: after you sign out, switch org or your session is revoked, they are kept, and go out with the next command once you are signed in to that org again.
+- **Org-wide namespace.** Every member of the org sees the org's sandboxes, images and snapshots in `beachside ls`, `beachside snapshot ls`, `beachside image ls` and `beachside inspect`. Developers and owners can create, update, `exec`, `ssh` and `rm` org sandboxes across laptops and CI; viewers can read and list but cannot mutate.
+- **Cross-machine profiles.** If another machine created a sandbox with a local profile name you don't have in `beachside.json`, the CLI automatically falls back to a single local profile for the same provider or to environment-only provider credentials. If you have multiple local profiles for that provider, pass `--profile <name>`.
+- **Create, then confirm.** `beachside create` (and `run`) claims the name in Beachside Cloud **before** calling the provider, then confirms once the provider answers. If the provider refuses, the record settles to `failed` (visible in the Fleet) and immediately frees the name for reuse.
+- **Outage behavior.** If Beachside Cloud is unreachable, reads and creates fail cleanly after retries and tell you how to use local state (`--state-dir` or `"state": { "kind": "fs" }`). `beachside rm` destroys the sandbox at the provider first and then deletes the Cloud record; if the Cloud delete fails after the provider destroy succeeds, it reports that the sandbox was destroyed and tells you to retry `beachside rm --force <name>` or `beachside archive <name>` once Cloud is reachable.
 
 ### Retries
 
-Every Beachside Cloud call is retried only when trying again can help: no connection, a timeout, `429` or a `5xx` answer (honoring `Retry-After`). Any other answer, such as `401` or `403`, fails at once. A call gets 3 attempts in all, 4 seconds each, about 300 ms and then 800 ms apart, within 15 seconds overall. Each retry prints one line on stderr, such as `Beachside Cloud timed out, retrying (2 of 3)`; with `--json`, retries and pending warnings are JSON lines on stderr instead (`{"event":"cloud_retry",…}`, `{"event":"cloud_pending",…}`), and stdout keeps its single result.
+Every Beachside Cloud call is retried only when trying again can help: no connection, a timeout, `429` or a `5xx` answer (honoring `Retry-After`). Any other answer, such as `401` or `403`, fails at once. A call gets 3 attempts in all, 4 seconds each, about 300 ms and then 800 ms apart, within 15 seconds overall. Each retry prints one line on stderr, such as `Beachside Cloud timed out, retrying (2 of 3)`; with `--json`, retries are JSON lines on stderr instead (`{"event":"cloud_retry",…}`), and stdout keeps its single result.
 
 ### Archive a fleet row
 
@@ -102,11 +70,16 @@ beachside archive web
 beachside archive sbx_0123456789abcdefghij
 ```
 
-`archive` removes a row from the org's fleet and does not touch the sandbox at the provider. Give a sandbox name or the `sbx_` id the dashboard shows; when several rows share the name, the CLI lists them with their owner and when each was last seen, and asks for the id. It needs a sign-in with an org chosen.
+`archive` removes a row from the org's active fleet, immediately frees its name for reuse, and does not touch the sandbox at the provider. Give a sandbox name or the `sbx_` id the dashboard shows; when several rows share the name, the CLI lists them with their owner and when each was last seen, and asks for the id. It needs a sign-in with an org chosen.
 
-### Turn it off
+### Local state escape hatch
 
-Set `"reporting": false` under `cloud` in `beachside.json`, or set `BEACHSIDE_CLOUD_REPORTING=0`. With sync off, or signed out, every command works exactly as it does without Beachside Cloud and makes no Beachside Cloud call.
+To keep CLI state in local files while signed in:
+
+- Pass `--state-dir <path>` on any command for a one-off local state directory, or
+- Set `"state": { "kind": "fs" }` (with an optional `"dir"`) in `beachside.json`.
+
+To require Beachside Cloud state (and fail rather than falling back to local files if signed out), set `"state": { "kind": "cloud" }`.
 
 ## Sign out
 

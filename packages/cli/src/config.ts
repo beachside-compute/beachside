@@ -101,7 +101,7 @@ export const CloudConfig = z.strictObject({
     .boolean()
     .optional()
     .describe(
-      "false turns Beachside Cloud sync off, so no command calls the cloud for sandbox records; BEACHSIDE_CLOUD_REPORTING=0 does the same",
+      'Legacy setting; use `"state": { "kind": "fs" }` or `--state-dir` to keep CLI state local',
     ),
 });
 
@@ -119,9 +119,14 @@ export const CliConfig = z.strictObject({
     .optional()
     .describe("Named adapter setups: a provider or module, its config and credentials"),
   state: z
-    .strictObject({ kind: z.literal("fs"), dir: z.string().min(1).optional() })
+    .union([
+      z.strictObject({ kind: z.literal("fs"), dir: z.string().min(1).optional() }),
+      z.strictObject({ kind: z.literal("cloud") }),
+    ])
     .optional()
-    .describe("Where sandbox, snapshot and image records are kept"),
+    .describe(
+      "Where sandbox, snapshot and image records are kept; signed-in CLIs default to cloud unless kind is fs",
+    ),
   limits: z
     .strictObject({ maxSandboxes: z.number().int().positive().nullable().optional() })
     .optional()
@@ -257,7 +262,7 @@ export function stateDir(
   const given = flag ?? env.BEACHSIDE_STATE_DIR;
 
   if (given) return resolve(cwd, expandHome(given, env));
-  const configured = config.value.state?.dir;
+  const configured = config.value.state?.kind === "fs" ? config.value.state.dir : undefined;
 
   if (configured) return resolve(config.dir, expandHome(configured, env));
 

@@ -41,7 +41,20 @@ export const ObservedSandboxRecord = z.strictObject({
 
 export type ObservedSandboxRecord = z.infer<typeof ObservedSandboxRecord>;
 
-export type StateRecordKind = ObservedSandboxRecord["kind"];
+export const STATE_RECORD_KINDS = ["sandbox", "image", "snapshot"] as const;
+
+export type StateRecordKind = (typeof STATE_RECORD_KINDS)[number];
+
+/** Minimal envelope shared by every sandbox, image and snapshot record stored in Beachside Cloud. */
+export const StateRecordPayload = z.looseObject({
+  format: z.literal(1),
+  kind: z.enum(STATE_RECORD_KINDS),
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+  status: z.string().min(1),
+  provider: z.string().min(1),
+});
+
+export type StateRecordPayload = z.infer<typeof StateRecordPayload>;
 
 /** The id Beachside Cloud gives a sandbox in the fleet, as shown in the dashboard. */
 export const CloudSandboxId = z.string().regex(/^sbx_[0-9A-Za-z]{20}$/);
@@ -258,8 +271,9 @@ export type FleetSandbox = z.infer<typeof FleetSandbox>;
 const Fleet = z.object({
   sandboxes: z.array(FleetSandbox),
   total: z.number(),
-  page: z.number(),
   pageSize: z.number(),
+  nextCursor: z.string().nullable().optional(),
+  page: z.number().optional(),
 });
 
 function retryAfter(response: Response): number | undefined {
@@ -511,6 +525,53 @@ export class StateClient {
     );
   }
 
+  /** Reads any state record (sandbox, image, or snapshot) without stripping CLI fields. */
+  getRecord(
+    kind: StateRecordKind,
+    ref: string,
+    options?: CallOptions,
+  ): Promise<{ id: string; record: StateRecordPayload; version: string } | null> {
+    return this.call(
+      () => this.recordPath(kind, ref),
+      { allow404: true },
+      async (response) => {
+        if (response.status === 404) {
+          await response.body?.cancel();
+
+          return null;
+        }
+
+        return z
+          .object({ id: z.string().min(1), record: StateRecordPayload, version: z.string() })
+          .parse(await response.json());
+      },
+      options,
+    );
+  }
+
+  /** Writes any state record (sandbox, image, or snapshot); `create` claims, `version` CAS-updates. */
+  putRecord(
+    kind: StateRecordKind,
+    ref: string,
+    record: StateRecordPayload,
+    condition: { create?: true; version?: string } = {},
+    options?: CallOptions,
+  ): Promise<{ id: string; version: string }> {
+    return this.call(
+      () => this.recordPath(kind, ref),
+      {
+        method: "PUT",
+        body: { record: StateRecordPayload.parse(record) },
+        headers: {
+          ...(condition.create && { "if-none-match": "*" }),
+          ...(condition.version && { "if-match": condition.version }),
+        },
+      },
+      async (response) => Written.parse(await response.json()),
+      options,
+    );
+  }
+
   /**
    * Claims the ref with a `creating` record before anything exists at the provider. A replay
    * whose row is still `creating` answers the same id, so a retry after a lost answer is safe.
@@ -585,17 +646,25 @@ export class StateClient {
 
   /** One page of the org's fleet; archived rows only with `archived`. */
   fleet(
-    query: { page?: number; name?: string; archived?: boolean } = {},
+    query: { cursor?: string; limit?: number; name?: string; archived?: boolean } = {},
     options?: CallOptions,
   ): Promise<z.infer<typeof Fleet>> {
-    const search = new URLSearchParams({ page: String(query.page ?? 0) });
+    const search = new URLSearchParams();
+
+    if (query.cursor !== undefined) search.set("cursor", query.cursor);
+
+    if (query.limit !== undefined) search.set("limit", String(query.limit));
 
     if (query.name !== undefined) search.set("name", query.name);
 
     if (query.archived) search.set("archived", "1");
 
     return this.call(
-      async () => `${await this.orgPath("/fleet")}?${search}`,
+      async () => {
+        const base = await this.orgPath("/fleet");
+
+        return search.size ? `${base}?${search}` : base;
+      },
       {},
       async (response) => Fleet.parse(await response.json()),
       options,

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
@@ -18,20 +18,46 @@ let dir: string;
 let provider: Awaited<ReturnType<typeof startFakeProviderServer>>;
 let cloud: ReturnType<typeof Bun.serve>;
 
-type Seen = { method: string; path: string; status?: string; body: unknown };
+type Seen = { method: string; path: string; kind?: string; status?: string; body: unknown };
+
+const SentRecord = z.looseObject({
+  kind: z.string(),
+  status: z.string(),
+  name: z.string(),
+  provider: z.string().optional(),
+});
+
+type SentRecord = z.infer<typeof SentRecord>;
+
+type Row = { id: string; record: SentRecord; version: string };
 
 let seen: Seen[] = [];
 
-const Sent = z.object({ record: z.object({ status: z.string(), name: z.string() }) });
+const Sent = z.object({ record: SentRecord });
 
-/** Rows the fake cloud keeps, by org and ref. */
-let rows: Map<string, { status: string; name: string }>;
+/** Active rows the fake cloud keeps, by org/kind/ref. */
+let activeRows: Map<string, Row>;
+
+/** Failed or archived rows kept for fleet history. */
+let historyRows: { org: string; kind: string; ref: string; row: Row; archivedAt: string | null }[];
+let seq = 0;
+
+function idPrefix(kind: string): string {
+  switch (kind) {
+    case "sandbox":
+      return "sbx_";
+    case "image":
+      return "img_";
+    default:
+      return "snp_";
+  }
+}
 
 /** Answers for the fake cloud: return a status to fail a call that matches, else undefined. */
 let fail: (call: Seen) => number | undefined;
 
 beforeAll(async () => {
-  root = await realpath(await mkdtemp(join(tmpdir(), "beachside-cloud-sync-")));
+  root = await realpath(await mkdtemp(join(tmpdir(), "beachside-cloud-state-")));
   provider = await startFakeProviderServer({
     hostname: "127.0.0.1",
     port: 0,
@@ -51,6 +77,7 @@ beforeAll(async () => {
       const call: Seen = {
         method: request.method,
         path: pathname,
+        kind: record?.kind,
         status: record?.status,
         body,
       };
@@ -93,45 +120,126 @@ beforeAll(async () => {
       if (rest === "fleet") {
         const name = searchParams.get("name");
 
-        return Response.json({
-          orgId: org,
-          sandboxes: [...rows]
-            .flatMap(([key, row]) => (row.name === name ? [key] : []))
-            .map((key, index) => ({
-              id: `sbx_${String(index).padStart(20, "0")}`,
-              ref: key.split("/")[1],
-              name,
-              provider: "fake",
-              status: "running",
+        const matched = [...activeRows.entries()].flatMap(([key, row]) => {
+          if (!key.startsWith(`${org}/sandbox/`) || (name && row.record.name !== name)) return [];
+
+          return [
+            {
+              id: row.id,
+              ref: key.split("/")[2]!,
+              name: row.record.name,
+              provider: row.record.provider ?? "fake",
+              status: row.record.status === "created" ? "running" : row.record.status,
               user: { id: "user_1", name: "Dev" },
               createdAt: "2026-12-02T15:00:00.000Z",
               updatedAt: "2026-12-02T15:00:00.000Z",
               lastSeenAt: "2026-12-02T15:00:00.000Z",
               archivedAt: null,
-            })),
-          total: 0,
-          page: 0,
-          pageSize: 50,
+            },
+          ];
+        });
+
+        return Response.json({
+          orgId: org,
+          sandboxes: matched,
+          total: matched.length,
+          pageSize: 200,
+          nextCursor: null,
         });
       }
 
       const archive = /^sandboxes\/(sbx_[0-9a-z]{20})\/archive$/.exec(rest!);
 
-      if (archive) return Response.json({ id: archive[1], archivedAt: "2026-12-02T15:00:00.000Z" });
-      const ref = /^state\/sandbox\/([a-z0-9_-]+)$/.exec(rest!)?.[1];
+      if (archive) {
+        const targetId = archive[1]!;
 
-      if (!ref) return Response.json({ error: { code: "not_found" } }, { status: 404 });
-      const key = `${org}/${ref}`;
+        for (const [key, row] of activeRows) {
+          if (row.id === targetId && key.startsWith(`${org}/`)) {
+            activeRows.delete(key);
+            const [, kind, ref] = key.split("/");
+            historyRows.push({
+              org: org!,
+              kind: kind!,
+              ref: ref!,
+              row,
+              archivedAt: "2026-12-02T15:00:00.000Z",
+            });
+
+            return Response.json({ id: targetId, archivedAt: "2026-12-02T15:00:00.000Z" });
+          }
+        }
+
+        return Response.json({ id: targetId, archivedAt: "2026-12-02T15:00:00.000Z" });
+      }
+
+      const listMatch = /^state\/(sandbox|image|snapshot)$/.exec(rest!);
+
+      if (listMatch && request.method === "GET") {
+        const kind = listMatch[1]!;
+        const prefix = `${org}/${kind}/`;
+        const cursor = searchParams.get("cursor");
+
+        const refs = [...activeRows.keys()]
+          .flatMap((key) => {
+            if (!key.startsWith(prefix)) return [];
+            const ref = key.slice(prefix.length);
+
+            return !cursor || ref > cursor ? [ref] : [];
+          })
+          .sort();
+
+        return Response.json({ refs });
+      }
+
+      const itemMatch = /^state\/(sandbox|image|snapshot)\/([a-z0-9_-]+)$/.exec(rest!);
+
+      if (!itemMatch) return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      const [, kind, ref] = itemMatch;
+      const key = `${org}/${kind}/${ref}`;
+      const existing = activeRows.get(key);
+
+      if (request.method === "GET") {
+        if (!existing) return Response.json({ error: { code: "not_found" } }, { status: 404 });
+
+        return Response.json(existing);
+      }
 
       if (request.method === "DELETE") {
-        rows.delete(key);
+        const ifMatch = request.headers.get("if-match");
+
+        if (existing && ifMatch && existing.version !== ifMatch)
+          return Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 });
+        activeRows.delete(key);
 
         return new Response(null, { status: 204 });
       }
 
-      if (record) rows.set(key, { status: record.status, name: record.name });
+      if (request.method === "PUT" && record) {
+        const ifNoneMatch = request.headers.get("if-none-match") === "*";
+        const ifMatch = request.headers.get("if-match");
 
-      return Response.json({ id: "sbx_0123456789abcdefghij", version: "v1" }, { status: 201 });
+        if (ifNoneMatch && existing)
+          return Response.json({ error: { code: "conflict", message: "taken" } }, { status: 409 });
+
+        if (ifMatch && (!existing || existing.version !== ifMatch))
+          return Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 });
+
+        seq++;
+        const id = existing?.id ?? `${idPrefix(kind!)}${String(seq).padStart(20, "0")}`;
+        const version = `v${seq}`;
+        const next: Row = { id, record, version };
+
+        if (record.status === "failed") {
+          activeRows.delete(key);
+          historyRows.push({ org: org!, kind: kind!, ref: ref!, row: next, archivedAt: null });
+        } else {
+          activeRows.set(key, next);
+        }
+
+        return Response.json({ id, version }, { status: existing ? 200 : 201 });
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
     },
   });
 });
@@ -150,17 +258,27 @@ beforeEach(async () => {
   });
   dir = await mkdtemp(join(root, "case-"));
   seen = [];
-  rows = new Map();
+  activeRows = new Map();
+  historyRows = [];
+  seq = 0;
   fail = () => undefined;
-  await signIn("org_one");
+  await writeConfig({ org: "org_one" });
 });
 
-async function signIn(org: string | null, url = cloud.url.origin) {
+async function writeConfig(options: {
+  org?: string | null;
+  url?: string;
+  state?: { kind: "fs"; dir?: string } | { kind: "cloud" };
+}) {
+  const url = options.url ?? cloud.url.origin;
+  const org = options.org === undefined ? "org_one" : options.org;
+
   await writeFile(
     join(dir, "beachside.json"),
     JSON.stringify({
       default: "fake",
       profiles: { fake: { module: fixture, export: "fake" } },
+      ...(options.state && { state: options.state }),
       ...(org && { cloud: { url, token: sessionToken, org } }),
     }),
   );
@@ -205,225 +323,121 @@ async function providerSandboxes(): Promise<{ state: string }[]> {
   return (await response.json()).resources;
 }
 
-async function pendingFiles(org = "org_one"): Promise<string[]> {
-  return readdir(join(dir, "state", "cloud-pending", org)).catch(() => []);
-}
-
 const create = ["create", "--name", "web", "--prepared", "fake-starter"];
 
-const lostConfirm = (call: Seen) =>
-  call.method === "PUT" && call.status === "created" ? 503 : undefined;
+test("signed-in CLI uses Beachside Cloud as its sole state store without writing local state files", async () => {
+  expect((await cli(create)).code).toBe(0);
 
-test("a cloud that is down stops the create before the provider and releases the name", async () => {
-  await signIn("org_one", "http://127.0.0.1:9");
-  const result = await cli(create, { BEACHSIDE_CLOUD_URL: "http://127.0.0.1:9" });
-
-  expect(result.code).toBe(7);
-  expect(result.stderr).toContain("Beachside Cloud is unreachable, retrying (2 of 3)\n");
-  expect(result.stderr).toContain("Beachside Cloud is unreachable, retrying (3 of 3)\n");
-  expect(result.stderr).toContain(
-    "beachside: Beachside Cloud is unreachable (unreachable after 3 tries); try again later, or turn Beachside Cloud sync off with `cloud.reporting: false`\n",
-  );
-  expect(await providerSandboxes()).toEqual([]);
-  expect(await readdir(join(dir, "state", "sandboxes")).catch(() => [])).toEqual([]);
-});
-
-test("retry lines are JSON on stderr with --json", async () => {
-  let failures = 1;
-  fail = (call) => (call.method === "PUT" && failures-- > 0 ? 503 : undefined);
-  const result = await cli([...create, "--json"]);
-
-  expect(result.code).toBe(0);
-  expect(JSON.parse(result.stderr.trim().split("\n")[0]!)).toEqual({
-    event: "cloud_retry",
-    attempt: 2,
-    attempts: 3,
-    cause: "UNAVAILABLE",
+  // Cloud holds the full record (including profile); local FsStateStore has nothing.
+  const stored = activeRows.get("org_one/sandbox/web");
+  expect(stored?.record).toMatchObject({
+    name: "web",
+    status: "created",
+    profile: "fake",
   });
-  await cli(["rm", "web"]);
-});
+  expect(await readdir(join(dir, "state")).catch(() => [])).toEqual([]);
 
-test("register, create and confirm, then remove destroys first and deletes the record", async () => {
-  const created = await cli(create);
-
-  expect(created.code).toBe(0);
-  expect(seen.map((call) => `${call.method} ${call.status ?? ""}`)).toEqual([
-    "PUT creating",
-    "PUT created",
-  ]);
-  const record = JSON.parse(await readFile(join(dir, "state", "sandboxes", "web.json"), "utf8"));
-
-  expect(record.cloudId).toBe("sbx_0123456789abcdefghij");
-  expect(seen[0]?.path).toBe(`/api/orgs/org_one/state/sandbox/${record.id}`);
-
-  seen = [];
-  expect((await cli(["rm", "web"])).code).toBe(0);
-  expect(await providerSandboxes()).toMatchObject([{ state: "destroyed" }]);
-  expect(seen.map((call) => call.method)).toEqual(["DELETE"]);
-  expect(rows.size).toBe(0);
-});
-
-test("a lost confirm keeps the sandbox, warns, and goes out with the next ls", async () => {
-  fail = lostConfirm;
-  const created = await cli(create);
-
-  expect(created.code).toBe(0);
-  expect(created.stdout).toBe("web\n");
-  expect(created.stderr).toContain(
-    'warning: web is running, but Beachside Cloud still shows it as "creating" (answered 503 after 3 tries). Run `beachside sync web` to retry now. Otherwise it syncs with your next create, rm, ls or whoami.\n',
-  );
-  const [file] = await pendingFiles();
-
-  expect((await stat(join(dir, "state", "cloud-pending", "org_one", file!))).mode & 0o777).toBe(
-    0o600,
-  );
-  expect(
-    JSON.parse(await readFile(join(dir, "state", "cloud-pending", "org_one", file!), "utf8")),
-  ).toMatchObject({ url: cloud.url.origin, org: "org_one", name: "web", op: "put" });
-
+  // ls, inspect, and rm all operate directly against Cloud state.
   const listed = await cli(["ls", "--json"]);
+  expect(listed.code).toBe(0);
+  expect(JSON.parse(listed.stdout).data.sandboxes).toEqual([
+    expect.objectContaining({ name: "web", profile: "fake" }),
+  ]);
 
-  expect(JSON.parse(listed.stdout).data.sandboxes).toMatchObject([{ name: "web", pending: true }]);
-  expect(rows.get(`org_one/${file!.slice(0, -5)}`)?.status).toBe("creating");
+  const inspected = await cli(["inspect", "web", "--json"]);
+  expect(inspected.code).toBe(0);
+  expect(JSON.parse(inspected.stdout).data).toMatchObject({ name: "web", profile: "fake" });
 
-  fail = () => undefined;
-  seen = [];
-  const text = await cli(["ls"]);
-
-  expect(text.stdout).toContain("running*");
-  expect(seen.map((call) => `${call.method} ${call.path.split("/").at(-1)}`).sort()).toEqual(
-    [`PUT ${file!.slice(0, -5)}`, "POST seen"].sort(),
-  );
-  expect(seen.find((call) => call.path.endsWith("/seen"))?.body).toEqual({
-    refs: [file!.slice(0, -5)],
-  });
-  expect(await pendingFiles()).toEqual([]);
-  expect(rows.get(`org_one/${file!.slice(0, -5)}`)?.status).toBe("created");
-  expect((await cli(["sync"])).stdout).toBe("Nothing to sync\n");
-  await cli(["rm", "web"]);
+  expect((await cli(["rm", "web"])).code).toBe(0);
+  expect(activeRows.size).toBe(0);
+  expect((await providerSandboxes()).every((s) => s.state === "destroyed")).toBe(true);
 });
 
-test("a lost delete keeps the destroy and leaves the delete pending for sync", async () => {
-  await cli(create);
+test("when Cloud is unreachable, create and ls fail cleanly with local escape hatch hint", async () => {
+  await writeConfig({ org: "org_one", url: "http://127.0.0.1:9" });
+
+  const created = await cli(create, { BEACHSIDE_CLOUD_URL: "http://127.0.0.1:9" });
+  expect(created.code).toBe(7);
+  expect(created.stderr).toContain("Beachside Cloud is unreachable, retrying (2 of 3)");
+  expect(created.stderr).toContain("Beachside Cloud is unreachable (unreachable after 3 tries)");
+  expect(created.stderr).toContain("--state-dir");
+  expect(created.stderr).toContain('"state": { "kind": "fs" }');
+  expect(await providerSandboxes()).toEqual([]);
+
+  const listed = await cli(["ls"], { BEACHSIDE_CLOUD_URL: "http://127.0.0.1:9" });
+  expect(listed.code).toBe(7);
+  expect(listed.stderr).toContain("Beachside Cloud is unreachable");
+});
+
+test("a provider refusal settles the Cloud row to failed and frees the name immediately", async () => {
+  const refused = await cli(["create", "--name", "web", "--prepared", "missing-image"]);
+  expect(refused.code).not.toBe(0);
+  expect(activeRows.size).toBe(0);
+  expect(historyRows).toEqual([
+    expect.objectContaining({
+      org: "org_one",
+      kind: "sandbox",
+      ref: "web",
+      row: expect.objectContaining({
+        record: expect.objectContaining({ name: "web", status: "failed" }),
+      }),
+    }),
+  ]);
+
+  // Reusing the name succeeds immediately.
+  expect((await cli(create)).code).toBe(0);
+});
+
+test("rm destroys at the provider first and gives a clear recovery message if Cloud DELETE fails", async () => {
+  expect((await cli(create)).code).toBe(0);
+
   fail = (call) => (call.method === "DELETE" ? 503 : undefined);
   const removed = await cli(["rm", "web"]);
 
-  expect(removed.code).toBe(0);
-  expect(await providerSandboxes()).toMatchObject([{ state: "destroyed" }]);
-  expect(removed.stderr).toContain(
-    "warning: web was removed, but Beachside Cloud still shows it as running (answered 503 after 3 tries). Run `beachside sync web` to retry now.",
-  );
-  expect(await pendingFiles()).toHaveLength(1);
-
-  fail = () => undefined;
-  const synced = await cli(["sync", "web"]);
-
-  expect(synced).toMatchObject({ code: 0, stdout: "synced web\n" });
-  expect(await pendingFiles()).toEqual([]);
-  expect(rows.size).toBe(0);
+  expect(removed.code).not.toBe(0);
+  // Provider sandbox is already destroyed!
+  expect((await providerSandboxes()).every((s) => s.state === "destroyed")).toBe(true);
+  // Clear recovery message names the sandbox and recovery commands.
+  expect(removed.stderr).toContain("Destroyed web at");
+  expect(removed.stderr).toContain("beachside rm --force web");
+  expect(removed.stderr).toContain("beachside archive web");
 });
 
-test("a revoked session fails a create at once, and keeps updates pending", async () => {
-  fail = lostConfirm;
-  await cli(create);
-  fail = (call) => (call.method === "PUT" || call.method === "POST" ? 401 : undefined);
-  seen = [];
-  const second = await cli(["create", "--name", "api", "--prepared", "fake-starter"]);
-
-  expect(second.code).toBe(5);
-  expect(second.stderr).toContain(
-    "beachside: Beachside Cloud refused the session; run `beachside login`\n",
-  );
-  expect(second.stderr).not.toContain("retrying");
-  expect(seen.map((call) => call.status)).toEqual(["creating"]);
-  expect(await providerSandboxes()).toHaveLength(1);
-
-  const listed = await cli(["ls"]);
-
-  expect(listed.code).toBe(0);
-  expect(listed.stderr).toContain("note: 1 Beachside Cloud update is still pending");
-  expect(await pendingFiles()).toHaveLength(1);
-  fail = () => undefined;
-  await cli(["rm", "web"]);
-});
-
-test("a queue survives sign-out and goes only to the org it was written for", async () => {
-  fail = lostConfirm;
-  await cli(create);
-  fail = () => undefined;
-
-  expect((await cli(["logout"])).code).toBe(0);
-  expect(await pendingFiles()).toHaveLength(1);
-
-  seen = [];
-  expect((await cli(["ls"])).code).toBe(0);
+test("--state-dir flag and state.kind: fs force local FsStateStore with zero Cloud calls", async () => {
+  // 1. --state-dir overrides Cloud even when signed in.
+  const customDir = join(dir, "local-override");
+  expect((await cli(["--state-dir", customDir, ...create])).code).toBe(0);
   expect(seen).toEqual([]);
+  expect(await readdir(join(customDir, "sandboxes"))).toEqual(["web.json"]);
 
-  await signIn("org_two");
-  await cli(["ls"]);
-
-  expect(seen.filter((call) => call.method === "PUT")).toEqual([]);
-  expect(await pendingFiles()).toHaveLength(1);
-
-  await signIn("org_one");
-  const who = await cli(["whoami"]);
-
-  expect(who.code).toBe(0);
-  expect(seen.filter((call) => call.method === "PUT")).toMatchObject([
-    { path: expect.stringContaining("/api/orgs/org_one/"), status: "created" },
-  ]);
-  expect(await pendingFiles()).toEqual([]);
-  await cli(["rm", "web"]);
-});
-
-test("exec, sh and inspect make no cloud call, even with updates pending", async () => {
-  fail = lostConfirm;
-  await cli(create);
-  fail = () => undefined;
-  seen = [];
-
-  await cli(["exec", "web", "--", "true"]);
-  await cli(["sh", "web", "-c", "true"]);
-  await cli(["inspect", "web"]);
-
+  // 2. state.kind: "fs" in beachside.json forces local FsStateStore.
+  await writeConfig({ org: "org_one", state: { kind: "fs", dir: "fs-state" } });
+  expect(
+    (
+      await cli(["create", "--name", "local-box", "--prepared", "fake-starter"], {
+        BEACHSIDE_STATE_DIR: "",
+      })
+    ).code,
+  ).toBe(0);
   expect(seen).toEqual([]);
-  expect(await pendingFiles()).toHaveLength(1);
-  await cli(["rm", "web"]);
+  expect(await readdir(join(dir, "fs-state", "sandboxes"))).toEqual(["local-box.json"]);
 });
 
-test("with sync off nothing reaches the cloud", async () => {
-  const off = { BEACHSIDE_CLOUD_REPORTING: "0" };
+test("state.kind: cloud requires sign-in instead of silently falling back to local state", async () => {
+  await writeConfig({ org: null, state: { kind: "cloud" } });
+  const res = await cli(["ls"]);
 
-  expect((await cli(create, off)).code).toBe(0);
-  expect((await cli(["ls"], off)).code).toBe(0);
-  expect((await cli(["rm", "web"], off)).code).toBe(0);
-  expect(seen).toEqual([]);
-  expect((await cli(["sync"], off)).stderr).toContain("Beachside Cloud sync is off");
+  expect(res.code).toBe(5);
+  expect(res.stderr).toContain("Not signed in to Beachside Cloud");
 });
 
-test("archive resolves a name through the fleet and never touches the provider", async () => {
-  await cli(create);
+test("archive frees the name in Cloud without touching the provider sandbox", async () => {
+  expect((await cli(create)).code).toBe(0);
+
   const archived = await cli(["archive", "web"]);
-
   expect(archived.code).toBe(0);
-  expect(archived.stdout).toBe(
-    "archived web (sbx_00000000000000000000)\nThis removes web from the Beachside Cloud fleet and does not touch the sandbox at the provider.\n",
-  );
-  expect(await providerSandboxes()).toMatchObject([{ state: "running" }]);
-
-  rows.set("org_one/someone-else", { status: "created", name: "web" });
-  const ambiguous = await cli(["archive", "web"]);
-
-  expect(ambiguous.code).toBe(1);
-  expect(ambiguous.stderr).toContain("2 sandboxes named web in the Beachside Cloud fleet");
-  expect(ambiguous.stderr).toContain("sbx_00000000000000000001  Dev");
-
-  expect((await cli(["archive", "sbx_00000000000000000001"])).code).toBe(0);
-
-  await signIn(null);
-  const signedOut = await cli(["archive", "web"]);
-
-  expect(signedOut.code).toBe(5);
-  expect(signedOut.stderr).toContain("Not signed in to Beachside Cloud");
-  await cli(["rm", "web"]);
+  expect(archived.stdout).toContain("archived web");
+  expect(archived.stdout).toContain("does not touch the sandbox at the provider");
+  expect(activeRows.size).toBe(0);
+  expect(await providerSandboxes()).toHaveLength(1);
 });

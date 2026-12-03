@@ -97,13 +97,13 @@ import {
 import { registerRexHost, unregisterRexHost } from "./rex-local";
 import type { Session } from "./session";
 import { restoreSnapshot, snapshotSource } from "./snapshots";
+import { CloudStateStore } from "./cloud-store";
 import {
   checkName,
   generatedName,
   listAll,
   newSandboxId,
   RecordName,
-  sandboxId,
   type SandboxRecord,
   type SnapshotRecord,
   type StateStore,
@@ -467,16 +467,20 @@ async function restoreProfile(session: Session, source: SnapshotRecord): Promise
   const { profile, provider } = session.ctx.flags;
 
   if (profile !== undefined || provider !== undefined) {
+    const loaded = await session.config();
     const chosen = await session.profile();
+    const localHasSource = Boolean(loaded.value.profiles?.[source.profile]);
 
-    if (chosen.name !== source.profile)
+    if (chosen.provider !== source.provider || (localHasSource && chosen.name !== source.profile))
       throw usage(
         `Snapshot ${source.name} belongs to profile ${source.profile}, not ${chosen.name}`,
         "drop --profile/--provider; a restore uses the snapshot's profile",
       );
+
+    return chosen;
   }
 
-  return session.profileNamed(source.profile);
+  return session.profileNamed(source.profile, source.provider);
 }
 
 /** First wait between `--retry` attempts, doubled each time up to the cap. */
@@ -530,7 +534,9 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     const current = await store.get("sandbox", checkName(request.name));
 
     if (current?.record.status === "created" && current.record.reference) {
-      const client = await session.connect(await session.profileNamed(current.record.profile));
+      const client = await session.connect(
+        await session.profileNamed(current.record.profile, current.record.provider),
+      );
 
       try {
         const box = await session.reopen(current.record, client);
@@ -991,7 +997,6 @@ async function createCached(
 
 export async function createCommand(session: Session, flags: Flags): Promise<number> {
   const request = createRequest(flags, await envFlags(session, flags));
-  session.syncAtEnd({ single: false });
   const setup = await prepareSetup(session, request, flags.string("network"));
   const key = request.addons.length ? tailnetKey(session.ctx.env) : undefined;
   const caching = await prepareCaching(session, request, setup);
@@ -1822,41 +1827,54 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
 
   if (flags.bool("remote")) return remoteLs(session);
 
-  const entries = await listAll(await session.store(), "sandbox", (warning) =>
-    session.ctx.out.note(warning),
-  );
+  const store = await session.store();
+  const entries = await listAll(store, "sandbox", (warning) => session.ctx.out.note(warning));
 
   const offline = flags.bool("offline");
   const clients = new Map<string, BeachsideClient<true> | null>();
-  const sync = await session.cloud();
-  const pending = new Set((await sync?.pending())?.map((update) => update.ref));
 
-  // Listed sandboxes are marked seen, and pending updates resent, in one quick try at the end.
-  if (sync && !offline)
-    session.syncAtEnd({ single: true, seen: entries.map(({ record }) => sandboxId(record)) });
+  if (!offline) {
+    const profileKeys = new Map<string, { profile: string; provider: string }>();
 
-  if (!offline)
-    for (const profile of new Set(entries.map((entry) => entry.record.profile))) {
+    for (const { record } of entries)
+      profileKeys.set(`${record.profile}\0${record.provider}`, {
+        profile: record.profile,
+        provider: record.provider,
+      });
+
+    for (const [key, entry] of profileKeys) {
       try {
-        clients.set(profile, await session.connect(await session.profileNamed(profile)));
+        clients.set(
+          key,
+          await session.connect(await session.profileNamed(entry.profile, entry.provider)),
+        );
       } catch {
-        clients.set(profile, null);
+        clients.set(key, null);
       }
     }
+  }
 
   const rows = await Promise.all(
     entries.map(async ({ record }) => ({
       ...sandboxSummary(record),
-      state: offline ? null : await stateOf(session, record, clients.get(record.profile) ?? null),
-      ...(sync && { pending: pending.has(sandboxId(record)) }),
+      state: offline
+        ? null
+        : await stateOf(
+            session,
+            record,
+            clients.get(`${record.profile}\0${record.provider}`) ?? null,
+          ),
     })),
   );
+
+  if (store instanceof CloudStateStore && !offline && entries.length)
+    await store.markSeen(entries.map(({ record }) => record.name));
 
   const table = [
     ["NAME", "STATE", "PROVIDER", "PROFILE", "ID", "CREATED"],
     ...rows.map((row) => [
       row.name,
-      `${row.state ?? row.status}${row.pending ? "*" : ""}`,
+      row.state ?? row.status,
       row.provider,
       row.profile,
       row.id ?? "-",
@@ -1865,11 +1883,6 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
   ];
 
   const widths = table[0]!.map((_, column) => Math.max(...table.map((row) => row[column]!.length)));
-
-  if (rows.some((row) => row.pending))
-    session.ctx.out.note(
-      "* Beachside Cloud has not taken the latest update yet; `beachside sync` sends it now",
-    );
 
   session.ctx.out.success(
     { sandboxes: rows },
@@ -2075,7 +2088,7 @@ async function recoverCreate(session: Session, store: StateStore, target: Target
 
   if (record.recovery.kind !== "create") return target;
 
-  const client = await session.connect(await session.profileNamed(record.profile));
+  const client = await session.connect(await session.profileNamed(record.profile, record.provider));
   let value: unknown;
 
   try {
@@ -2154,7 +2167,25 @@ async function removeOne(
     box = await session.reopen(record);
   } catch (cause) {
     if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
-    await forget(store, target);
+
+    try {
+      await forget(store, target);
+    } catch (forgetCause) {
+      if (store instanceof CloudStateStore) {
+        const report = describeError(forgetCause);
+        throw new CliError(
+          report.code,
+          `${record.name} is already gone at ${record.provider}, but its record could not be removed from Beachside Cloud: ${report.message}`,
+          `once Beachside Cloud is reachable, run \`beachside rm --force ${record.name}\` or \`beachside archive ${record.name}\``,
+          undefined,
+          "partial",
+          undefined,
+          report.retryable,
+        );
+      }
+
+      throw forgetCause;
+    }
 
     return removed({ name: record.name, result: "gone", retainedResources: [] });
   }
@@ -2162,7 +2193,25 @@ async function removeOne(
   if (record.addons?.length)
     await teardownAddons(sandboxShell(box), record.addons, session.ctx.signal);
   const destroyed = await box.destroy({ signal: session.ctx.signal });
-  await forget(store, target);
+
+  try {
+    await forget(store, target);
+  } catch (forgetCause) {
+    if (store instanceof CloudStateStore) {
+      const report = describeError(forgetCause);
+      throw new CliError(
+        report.code,
+        `Destroyed ${record.name} at ${record.provider}, but could not remove its record from Beachside Cloud: ${report.message}`,
+        `once Beachside Cloud is reachable, run \`beachside rm --force ${record.name}\` or \`beachside archive ${record.name}\``,
+        undefined,
+        "partial",
+        undefined,
+        report.retryable,
+      );
+    }
+
+    throw forgetCause;
+  }
 
   return removed({
     name: record.name,
@@ -2173,7 +2222,6 @@ async function removeOne(
 
 export async function rmCommand(session: Session, flags: Flags): Promise<number> {
   const store = await session.store();
-  session.syncAtEnd({ single: false });
   const all = flags.bool("all");
   const force = flags.bool("force");
   const { out } = session.ctx;
@@ -2689,8 +2737,6 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
 }
 
 export async function runCommand(session: Session, flags: Flags): Promise<number> {
-  session.syncAtEnd({ single: false });
-
   if (flags.positionals.length)
     throw usage("run takes no positional arguments; put the command after --");
   const command = argvCommand(flags);

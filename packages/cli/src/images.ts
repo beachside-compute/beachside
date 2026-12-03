@@ -278,7 +278,7 @@ async function recoverBuild(session: Session, store: StateStore, entry: Entry): 
 
   if (record.status !== "unknown" || record.recovery?.kind !== "image_build") return entry;
 
-  const client = await session.connect(await session.profileNamed(record.profile));
+  const client = await session.connect(await session.profileNamed(record.profile, record.provider));
   let value: unknown;
 
   try {
@@ -454,7 +454,7 @@ async function rmImage(session: Session, args: readonly string[], force: boolean
   const store = await session.store();
   const entry = await recoverBuild(session, store, await findImage(store, args[0]!));
   const { record } = entry;
-  const client = await session.connect(await session.profileNamed(record.profile));
+  const client = await session.connect(await session.profileNamed(record.profile, record.provider));
 
   if (record.status === "deleting") {
     if (record.recovery?.kind !== "image_delete") {

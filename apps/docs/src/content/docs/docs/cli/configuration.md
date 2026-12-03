@@ -148,9 +148,9 @@ Third-party adapters install the same way, by package name: `beachside adapter a
 
 ## State
 
-The CLI remembers each sandbox as a small JSON file in `~/.config/beachside/state/sandboxes/<name>.json`. The file holds the provider's reference to the sandbox, never credentials.
+When signed out, the CLI remembers each sandbox, image and snapshot as a small JSON file in `~/.config/beachside/state/`. Files hold the provider's reference to each resource, never credentials.
 
-Use a different folder with `--state-dir` or `BEACHSIDE_STATE_DIR` (relative to the current directory), or `"state": { "kind": "fs", "dir": "..." }` in `beachside.json` (relative to that file). A separate folder per project or per CI job keeps their sandboxes apart.
+When signed in to [Beachside Cloud](/docs/cli/cloud/) with an org chosen, Beachside Cloud is the sole org-wide state store by default (`"state": { "kind": "cloud" }`). Pass `--state-dir` on the command line or set `"state": { "kind": "fs", "dir": "..." }` in `beachside.json` to keep state in local files instead. A separate local folder per project or per CI job keeps their sandboxes apart.
 
 The name is recorded before the provider is called. If a create fails in a way that may still have made a sandbox, the record stays with status `unknown`, so `beachside ls` shows it. The record also keeps the SDK's recovery reference for that create, so `beachside rm <name>` and `beachside inspect <name>` first ask the provider how the original request ended, without sending it again. If the sandbox exists, `rm` destroys it. If the provider still cannot say, check it yourself; `beachside rm --force <name>` then drops the record.
 

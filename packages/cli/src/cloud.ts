@@ -2,22 +2,20 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod } from "node:fs/promises";
 import { hostname } from "node:os";
-import { join } from "node:path";
 import {
   CloudSandboxId,
   DEFAULT_CLOUD_URL,
   StateClient,
   StateClientError,
-  cloudCause,
   describeRetry,
   type FleetSandbox,
 } from "beachside/reporting";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
 import { CloudConfig, resolveEnvReferences, stateDir } from "./config";
+import { cloudError } from "./cloud-store";
 import type { Flags } from "./commands";
 import { noKeychain, storeFlag } from "./init";
-import { CloudSync, PendingQueue, cloudError, pendingWarning, type ResendResult } from "./mirror";
 import { CliError, redact, registerSecret, usage } from "./output";
 import { renderRows, updateConfig } from "./profiles";
 import {
@@ -28,7 +26,7 @@ import {
   storeInKeychain,
 } from "./secrets";
 import type { Session } from "./session";
-import { checkName, FsStateStore, SandboxRecord, sandboxId } from "./store";
+import { checkName, FsStateStore } from "./store";
 
 export { DEFAULT_CLOUD_URL };
 
@@ -171,38 +169,10 @@ async function signedIn(session: Session): Promise<SignedIn> {
   return { url, token: await readToken(session, config), config };
 }
 
-/** Whether `BEACHSIDE_CLOUD_REPORTING` or `cloud.reporting` turns fleet reporting off. */
-function reportingOff(env: Session["ctx"]["env"], config: CloudConfig): boolean {
-  const setting = env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase();
+function makeStateClient(session: Session, url: string, org: string, config: CloudConfig) {
+  const { out, signal } = session.ctx;
 
-  return config.reporting === false || ["0", "false", "off", "no", "n"].includes(setting ?? "");
-}
-
-/**
- * Beachside Cloud sync for this invocation: on when signed in with an org chosen and sync not
- * turned off. Calls go only to the address that issued the session.
- */
-export async function cloudSync(session: Session): Promise<CloudSync | null> {
-  const loaded = await session.config();
-  const config = loaded.value.cloud;
-
-  const org = config?.org;
-
-  if (!config || !org || reportingOff(session.ctx.env, config)) return null;
-  let url: string;
-
-  try {
-    url = cloudUrl(session.ctx.env);
-
-    if (cloudOrigin(config.url, "cloud.url") !== url) return null;
-  } catch {
-    // `beachside login` and `whoami` explain a bad address; other commands go on without sync.
-    return null;
-  }
-
-  const { out, flags, env, cwd, signal } = session.ctx;
-
-  const client = new StateClient({
+  return new StateClient({
     url,
     org,
     token: () => readToken(session, config),
@@ -215,38 +185,94 @@ export async function cloudSync(session: Session): Promise<CloudSync | null> {
         describeRetry(event),
       ),
   });
-
-  const dir = stateDir(flags.stateDir, loaded, env, cwd);
-  const queue = new PendingQueue(join(dir, "cloud-pending"));
-  const local = new FsStateStore(dir);
-
-  return new CloudSync(
-    client,
-    url,
-    org,
-    queue,
-    out,
-    () => session.callsCloud,
-    async (name, ref) => {
-      const held = await local.get("sandbox", name).catch(() => null);
-
-      return held !== null && sandboxId(SandboxRecord.parse(held.record)) === ref;
-    },
-  );
 }
 
-/** A resend in the background of another command: at most one line when updates stay pending. */
-export function noteStillPending(session: Session, result: ResendResult): void {
-  const first = result.failed[0];
+/**
+ * Beachside Cloud StateClient for this invocation when signed in with an active org matching
+ * `BEACHSIDE_CLOUD_URL`, else null (caller falls back to local `FsStateStore`).
+ */
+export async function cloudStateClient(session: Session): Promise<StateClient | null> {
+  const loaded = await session.config();
+  const config = loaded.value.cloud;
+  const org = config?.org;
 
-  if (!first) return;
-  const count = result.failed.length;
+  if (!config || !org) return null;
+  let url: string;
 
-  session.ctx.out.event(
-    "cloud_pending",
-    { pending: count, cause: cloudCause(first.error) },
-    `note: ${count} Beachside Cloud update${count === 1 ? " is" : "s are"} still pending (${cloudCause(first.error)}); run \`beachside sync\` to retry`,
+  try {
+    url = cloudUrl(session.ctx.env);
+
+    if (cloudOrigin(config.url, "cloud.url") !== url) return null;
+  } catch {
+    // `beachside login` and `whoami` explain a bad address; other commands fall back to local state.
+    return null;
+  }
+
+  return makeStateClient(session, url, org, config);
+}
+
+/**
+ * Requires a Beachside Cloud StateClient (used when `"state": { "kind": "cloud" }` is explicitly
+ * configured in beachside.json).
+ */
+export async function requireCloudStateClient(session: Session): Promise<StateClient> {
+  const { url, config } = await signedIn(session);
+
+  if (!config.org)
+    throw new CliError(
+      "USAGE",
+      "No current Beachside Cloud org",
+      "pick one with `beachside org use <slug>`",
+    );
+
+  return makeStateClient(session, url, config.org, config);
+}
+
+async function localRecordsCount(dir: string) {
+  const local = new FsStateStore(dir);
+
+  const counts = await Promise.all(
+    (["sandbox", "image", "snapshot"] as const).map(async (kind) => {
+      try {
+        let count = 0;
+        let cursor: string | undefined;
+
+        do {
+          const page = await local.list(kind, cursor);
+          count += page.names.length;
+          cursor = page.cursor;
+        } while (cursor);
+
+        return count;
+      } catch {
+        return 0;
+      }
+    }),
   );
+
+  const sandboxes = counts[0] ?? 0;
+  const images = counts[1] ?? 0;
+  const snapshots = counts[2] ?? 0;
+
+  return { sandboxes, images, snapshots, total: sandboxes + images + snapshots };
+}
+
+function describeLocalRecords(counts: {
+  sandboxes: number;
+  images: number;
+  snapshots: number;
+}): string {
+  const parts: string[] = [];
+
+  if (counts.sandboxes)
+    parts.push(`${counts.sandboxes} sandbox${counts.sandboxes === 1 ? "" : "es"}`);
+
+  if (counts.images) parts.push(`${counts.images} image${counts.images === 1 ? "" : "s"}`);
+
+  if (counts.snapshots)
+    parts.push(`${counts.snapshots} snapshot${counts.snapshots === 1 ? "" : "s"}`);
+
+  return parts.join(", ");
 }
 
 async function fetchMe(session: Session, url: string, token: string): Promise<Me> {
@@ -555,6 +581,26 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
   // Signing in again replaces the earlier sign-in; its session ends where it was issued.
   if (previous) await forget(session, previous);
 
+  let localNotice: {
+    dir: string;
+    sandboxes: number;
+    images: number;
+    snapshots: number;
+  } | null = null;
+
+  if (org && loaded.value.state?.kind !== "fs" && !session.ctx.flags.stateDir) {
+    const localDir = stateDir(undefined, loaded, session.ctx.env, session.ctx.cwd);
+    const local = await localRecordsCount(localDir);
+
+    if (local.total > 0)
+      localNotice = {
+        dir: localDir,
+        sandboxes: local.sandboxes,
+        images: local.images,
+        snapshots: local.snapshots,
+      };
+  }
+
   out.success(
     {
       state: "signed_in",
@@ -563,6 +609,7 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
       org: orgData(org),
       store,
       config: loaded.path,
+      ...(localNotice && { localRecords: localNotice }),
     },
     [
       `signed in to ${url} as ${me.user.email}`,
@@ -570,6 +617,11 @@ export async function loginCommand(session: Session, flags: Flags): Promise<numb
       store === "keychain"
         ? "the session is in the OS keychain"
         : `the session is in ${loaded.path} (readable only by you)`,
+      ...(localNotice
+        ? [
+            `note: found ${describeLocalRecords(localNotice)} in local state (${localNotice.dir}); Beachside Cloud is now the active state store. Access local records with --state-dir ${localNotice.dir} or "state": { "kind": "fs" } in ${loaded.path}`,
+          ]
+        : []),
     ].join("\n"),
   );
 
@@ -616,8 +668,6 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
 export async function whoamiCommand(session: Session, flags: Flags): Promise<number> {
   if (flags.positionals.length) throw usage("whoami takes no arguments");
   const { url, token, config } = await signedIn(session);
-  // Pending updates go out with whoami's own call, in one quick attempt each.
-  session.syncAtEnd({ single: true });
   const me = await fetchMe(session, url, token);
   const org = currentOrg(me, config.org);
 
@@ -708,88 +758,6 @@ export async function orgCommand(session: Session, flags: Flags): Promise<number
   );
 }
 
-/** The sync this command needs: signed in, an org chosen and sync on, else one clear line. */
-async function requireSync(session: Session): Promise<CloudSync> {
-  const { config } = await signedIn(session);
-
-  if (!config.org)
-    throw new CliError(
-      "USAGE",
-      "No current Beachside Cloud org",
-      "pick one with `beachside org use <slug>`",
-    );
-
-  if (reportingOff(session.ctx.env, config))
-    throw new CliError(
-      "USAGE",
-      "Beachside Cloud sync is off (`cloud.reporting: false` or BEACHSIDE_CLOUD_REPORTING)",
-      "turn it back on to send pending updates",
-    );
-
-  const sync = await session.cloud();
-
-  if (!sync) throw new CliError("UNAUTHENTICATED", "Not signed in to Beachside Cloud", signInHint);
-
-  return sync;
-}
-
-/** Resends pending updates for one sandbox, or all of them, for the current org. */
-export async function syncCommand(session: Session, flags: Flags): Promise<number> {
-  if (flags.positionals.length > 1) throw usage("sync takes at most one sandbox name");
-  const name = flags.positionals[0] === undefined ? undefined : checkName(flags.positionals[0]);
-
-  const sync = await requireSync(session);
-
-  const pending = (await sync.pending()).filter(
-    (update) => name === undefined || update.name === name,
-  );
-
-  if (!pending.length) {
-    session.ctx.out.success({ synced: [], pending: [] }, "Nothing to sync");
-
-    return 0;
-  }
-
-  const result = await sync.resend({ all: true, ...(name !== undefined && { name }) });
-
-  const describe = (update: (typeof pending)[number]) => ({
-    name: update.name,
-    ref: update.ref,
-    op: update.op,
-    ...(update.record && { status: update.record.status }),
-  });
-
-  if (result.failed.length) {
-    for (const { update, error } of result.failed)
-      session.ctx.out.note(
-        `warning: ${pendingWarning({ ...update, cause: cloudCause(error) }, error)}`,
-      );
-
-    const first = result.failed[0]!.error;
-
-    throw new CliError(
-      first.retryable
-        ? "UNAVAILABLE"
-        : first.code === "UNAUTHENTICATED"
-          ? "UNAUTHENTICATED"
-          : "CLOUD_REFUSED",
-      `${result.sent.length} of ${result.sent.length + result.failed.length} Beachside Cloud updates sent; the rest are still pending (${cloudCause(first)})`,
-      first.code === "UNAUTHENTICATED" ? signInHint : "run `beachside sync` again later",
-      undefined,
-      "partial",
-      undefined,
-      first.retryable,
-    );
-  }
-
-  session.ctx.out.success(
-    { synced: result.sent.map(describe), pending: [] },
-    result.sent.map((update) => `synced ${update.name}`).join("\n"),
-  );
-
-  return 0;
-}
-
 function fleetRows(rows: FleetSandbox[]): string {
   return renderRows([
     ["ID", "OWNER", "STATUS", "LAST SEEN"],
@@ -801,19 +769,7 @@ function fleetRows(rows: FleetSandbox[]): string {
 export async function archiveCommand(session: Session, flags: Flags): Promise<number> {
   if (flags.positionals.length !== 1) throw usage("archive takes one sandbox name or sbx_ id");
   const target = flags.positionals[0]!;
-  const { config } = await signedIn(session);
-
-  const org = config.org;
-
-  if (!org)
-    throw new CliError(
-      "USAGE",
-      "No current Beachside Cloud org",
-      "pick one with `beachside org use <slug>`",
-    );
-
-  const sync = await session.cloud();
-  const client = sync?.client ?? (await archiveClient(session, org));
+  const client = await requireCloudStateClient(session);
   let id = target;
   let name = target;
 
@@ -855,23 +811,4 @@ export async function archiveCommand(session: Session, flags: Flags): Promise<nu
   }
 
   return 0;
-}
-
-/** archive works with sync off too: it is a request about the fleet, not a record write. */
-async function archiveClient(session: Session, org: string): Promise<StateClient> {
-  const { url, token } = await signedIn(session);
-
-  return new StateClient({
-    url,
-    org,
-    token: () => token,
-    userAgent,
-    signal: session.ctx.signal,
-    onRetry: (event) =>
-      session.ctx.out.event(
-        "cloud_retry",
-        { attempt: event.attempt, attempts: event.attempts, cause: event.cause.code },
-        describeRetry(event),
-      ),
-  });
 }
