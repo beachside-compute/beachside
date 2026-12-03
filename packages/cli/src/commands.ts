@@ -807,8 +807,8 @@ export type Target = Versioned & { fromFile?: true; cached?: true };
  * A store name, a native id held in the store, or `@file.json` with a saved reference.
  *
  * `cached` is for commands that never change the record (exec, sh, inspect, cp, push, cat): a
- * recent local copy of a Beachside Cloud record finds the sandbox without asking cloud, and any
- * copy is used when cloud is unreachable. Run the provider work through `onSandbox`.
+ * local copy of a Beachside Cloud record younger than `FRESH_MS` finds the sandbox without asking
+ * cloud. Run the provider work through `onSandbox`.
  */
 export async function findTarget(
   session: Session,
@@ -822,9 +822,13 @@ export async function findTarget(
       ? await store.cache?.find(target)
       : null;
 
-  const usable = copy?.record.status === "created" && copy.record.reference ? copy : null;
-
-  if (usable && Date.now() - usable.cachedAt < FRESH_MS) return cachedTarget(usable);
+  // An older copy is never used, not even while Beachside Cloud is unreachable.
+  if (
+    copy?.record.status === "created" &&
+    copy.record.reference &&
+    Date.now() - copy.cachedAt < FRESH_MS
+  )
+    return cachedTarget(copy);
 
   try {
     return await lookUp(session, store, target);
@@ -833,12 +837,7 @@ export async function findTarget(
     if (cause instanceof CliError && cause.code === "NOT_FOUND" && store instanceof CloudStateStore)
       await store.cache?.forget(target);
 
-    if (!usable || !(cause instanceof CliError) || cause.code !== "UNAVAILABLE") throw cause;
-    session.ctx.out.note(
-      `note: Beachside Cloud is unreachable; using the copy of ${usable.record.name} this machine saved ${new Date(usable.cachedAt).toISOString()}`,
-    );
-
-    return cachedTarget(usable);
+    throw cause;
   }
 }
 

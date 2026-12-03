@@ -536,12 +536,12 @@ test("inspect finds a recently cached sandbox without asking Beachside Cloud", a
   expect(seen).toEqual([]);
 });
 
-test("an old cached copy is used only when Beachside Cloud is unreachable, and says so", async () => {
+test("an old cached copy is never used, even when Beachside Cloud is unreachable", async () => {
   expect((await cli(create)).code).toBe(0);
   const [org] = await readdir(cacheDir());
   const file = join(cacheDir(), org!, "sandboxes", "web.json");
   const entry = JSON.parse(await Bun.file(file).text());
-  await writeFile(file, JSON.stringify({ ...entry, cachedAt: Date.now() - 3_600_000 }));
+  await writeFile(file, JSON.stringify({ ...entry, cachedAt: Date.now() - 6 * 60_000 }));
 
   seen = [];
   expect((await cli(["inspect", "web"])).code).toBe(0);
@@ -549,12 +549,12 @@ test("an old cached copy is used only when Beachside Cloud is unreachable, and s
     seen.some((call) => call.method === "GET" && call.path.endsWith("/state/sandbox/web")),
   ).toBe(true);
 
-  await writeFile(file, JSON.stringify({ ...entry, cachedAt: Date.now() - 3_600_000 }));
+  await writeFile(file, JSON.stringify({ ...entry, cachedAt: Date.now() - 6 * 60_000 }));
   fail = () => 503;
   const offline = await cli(["inspect", "web"]);
 
-  expect(offline.code).toBe(0);
-  expect(offline.stderr).toContain("Beachside Cloud is unreachable; using the copy of web");
+  expect(offline.code).toBe(7);
+  expect(offline.stderr).toContain("Beachside Cloud is unreachable");
 });
 
 test("ls drops cached records Beachside Cloud no longer has", async () => {

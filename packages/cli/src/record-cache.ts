@@ -7,7 +7,7 @@ import { configHome, type Env } from "./config";
 import { SandboxRecord, type Versioned } from "./store";
 
 /** A cached copy younger than this finds a sandbox without asking Beachside Cloud. */
-export const FRESH_MS = 15 * 60_000;
+export const FRESH_MS = 5 * 60_000;
 
 const CachedEntry = z.object({
   cachedAt: z.number(),
