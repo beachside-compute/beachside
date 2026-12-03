@@ -1,5 +1,26 @@
 # @beachside/cli
 
+## 0.23.0
+
+### Minor Changes
+
+- [#310](https://github.com/beachside-compute/beachside/pull/310) [`22a9513`](https://github.com/beachside-compute/beachside/commit/22a9513e02555751bd675e125804f56e36e816c4) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Signed in to Beachside Cloud, the CLI keeps the last record it saw for each sandbox under `~/.config/beachside/cloud-cache` (per cloud address and org). `exec`, `sh`, `inspect`, `cp`, `push` and `cat` find the sandbox from a copy younger than 5 minutes without asking Beachside Cloud; an older copy is never used, and each cached lookup and `ls` deletes expired copies from disk. Every write still goes to Beachside Cloud, `ls` always asks it and drops copies of sandboxes it no longer has, `archive` drops the archived sandbox's copy and `logout` deletes the cache. When the provider says a cached sandbox is gone, the CLI drops the copy and says so.
+
+- [#305](https://github.com/beachside-compute/beachside/pull/305) [`40c3811`](https://github.com/beachside-compute/beachside/commit/40c3811b39cde0f432e496d61c29ac374ff1a8f5) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Beachside Cloud sync registers each sandbox before the provider sees it. Signed in with an org, `beachside create` and `run` register first and fail with one line, before anything is created, when Beachside Cloud cannot be reached or refuses; they confirm the sandbox as running (or failed) afterwards. `rm` destroys at the provider first and then deletes the record. Every call goes through one retry policy (3 attempts, 4 s each, 15 s overall; only connection failures, timeouts, 429 and 5xx are retried), printing one line per retry. An update that cannot be delivered is kept as pending on disk, per org, with a warning that names what is out of step; `create`, `rm`, `ls` and `whoami` resend it, and the new `beachside sync [name]` resends it now. `ls` marks pending sandboxes, and `beachside archive <name|sbx_id>` archives a fleet row without touching the provider.
+
+  In the SDK, `Beachside.connect` turns on the same register-first create, fork and restore, confirm, and delete-after-destroy when an org API token is set (`BEACHSIDE_TOKEN` or `cloud.token`), with `cloud: { retries, timeoutMs, onRetry, onPending }`; `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0` turns it off. `beachside/reporting` gains the retry policy, the `failed` status and the fleet, seen, archive and token calls, and drops the fire-and-forget `SandboxReporter`, which nothing outside the CLI used. `StateClient` takes `retry` in place of `timeoutMs`, and `findOrg` as an alternative to `org`.
+
+### Patch Changes
+
+- [#302](https://github.com/beachside-compute/beachside/pull/302) [`42c8466`](https://github.com/beachside-compute/beachside/commit/42c84669a1e6659c0ee123866021b6785fa0033f) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside login`, `logout`, `whoami` and `org ls|use` sign the CLI in to Beachside Cloud with a code you approve in a browser on any device. Signing in is optional; every other command works as before without it.
+
+- [#304](https://github.com/beachside-compute/beachside/pull/304) [`00f75c1`](https://github.com/beachside-compute/beachside/commit/00f75c1d24e20492d252cd4036c3eb6bcfce51e1) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Signed in to Beachside Cloud, the CLI reports the sandboxes it creates and removes to the current org's fleet: name, status, provider, labels, image and the provider's reference, never keys or commands. Turn them off with `cloud.reporting: false` or `BEACHSIDE_CLOUD_REPORTING=0`. The reporting client and its HTTP contract are in `beachside/reporting`.
+
+- [#308](https://github.com/beachside-compute/beachside/pull/308) [`ad1ed70`](https://github.com/beachside-compute/beachside/commit/ad1ed70f741f947e2bfe03fb1182e9d58be50e4a) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - When signed in to Beachside Cloud (`beachside login`) with an active org and no self-hosted brokers configured, `--grant` and `beachside broker` automatically default to the org's hosted credential broker under the reserved name `cloud` using short-lived issuer JWTs. Existing self-hosted broker defaults are preserved, `beachside broker use cloud` switches between self-hosted and hosted brokers, and hosted broker administration commands point to the Beachside Cloud dashboard.
+- Updated dependencies [[`00f75c1`](https://github.com/beachside-compute/beachside/commit/00f75c1d24e20492d252cd4036c3eb6bcfce51e1), [`40c3811`](https://github.com/beachside-compute/beachside/commit/40c3811b39cde0f432e496d61c29ac374ff1a8f5)]:
+  - beachside@0.23.0
+  - @beachside/adapter@0.23.0
+
 ## 0.22.1
 
 ### Patch Changes
