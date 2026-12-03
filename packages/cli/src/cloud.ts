@@ -18,6 +18,7 @@ import type { Flags } from "./commands";
 import { noKeychain, storeFlag } from "./init";
 import { CliError, redact, registerSecret, usage } from "./output";
 import { renderRows, updateConfig } from "./profiles";
+import { clearRecordCache } from "./record-cache";
 import {
   keychainAvailable,
   keychainReference,
@@ -898,6 +899,7 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
   }
 
   const { revoked, keychainItemLeft } = await forget(session, config);
+  await clearRecordCache(session.ctx.env);
 
   await updateConfig(loaded.path, (raw) => {
     const localBrokers = z.record(z.string(), z.json()).safeParse(raw.brokers);
@@ -1071,6 +1073,7 @@ export async function archiveCommand(session: Session, flags: Flags): Promise<nu
     }
 
     const archived = await client.archive(id);
+    await (await session.recordCache())?.forget(target);
 
     session.ctx.out.success(
       { id: archived.id, name: name === id ? null : name, archivedAt: archived.archivedAt },

@@ -509,3 +509,82 @@ test("SDK-created sandboxes stored under sbx_ refs can be inspected and removed 
   expect((await cli(["rm", "sdk-worker"])).code).toBe(0);
   expect(activeRows.has(`org_one/sandbox/${sdkRef}`)).toBe(false);
 });
+
+const cacheDir = () => join(dir, ".config", "beachside", "cloud-cache");
+
+async function cachedFiles(): Promise<string[]> {
+  const orgs = await readdir(cacheDir()).catch((): string[] => []);
+  const found = await Promise.all(
+    orgs.map((org) => readdir(join(cacheDir(), org, "sandboxes")).catch((): string[] => [])),
+  );
+
+  return found.flat().filter((file) => file.endsWith(".json"));
+}
+
+test("inspect finds a recently cached sandbox without asking Beachside Cloud", async () => {
+  expect((await cli(create)).code).toBe(0);
+  expect(await cachedFiles()).toEqual(["web.json"]);
+
+  seen = [];
+  fail = () => 503;
+  const inspected = await cli(["inspect", "web", "--json"]);
+
+  expect(inspected.code).toBe(0);
+  expect(JSON.parse(inspected.stdout).data).toMatchObject({ name: "web" });
+  expect(seen).toEqual([]);
+});
+
+test("an old cached copy is used only when Beachside Cloud is unreachable, and says so", async () => {
+  expect((await cli(create)).code).toBe(0);
+  const [org] = await readdir(cacheDir());
+  const file = join(cacheDir(), org!, "sandboxes", "web.json");
+  const entry = JSON.parse(await Bun.file(file).text());
+  await writeFile(file, JSON.stringify({ ...entry, cachedAt: Date.now() - 3_600_000 }));
+
+  seen = [];
+  expect((await cli(["inspect", "web"])).code).toBe(0);
+  expect(
+    seen.some((call) => call.method === "GET" && call.path.endsWith("/state/sandbox/web")),
+  ).toBe(true);
+
+  await writeFile(file, JSON.stringify({ ...entry, cachedAt: Date.now() - 3_600_000 }));
+  fail = () => 503;
+  const offline = await cli(["inspect", "web"]);
+
+  expect(offline.code).toBe(0);
+  expect(offline.stderr).toContain("Beachside Cloud is unreachable; using the copy of web");
+});
+
+test("ls drops cached records Beachside Cloud no longer has", async () => {
+  expect((await cli(create)).code).toBe(0);
+  activeRows.delete("org_one/sandbox/web");
+
+  expect((await cli(["ls", "--offline"])).code).toBe(0);
+  expect(await cachedFiles()).toEqual([]);
+});
+
+test("a cached record for a sandbox the provider no longer has is dropped with a clear error", async () => {
+  expect((await cli(create)).code).toBe(0);
+  const [org] = await readdir(cacheDir());
+  const file = join(cacheDir(), org!, "sandboxes", "web.json");
+  const entry = await Bun.file(file).text();
+
+  // A teammate removed it: the provider sandbox and cloud record are gone, this copy is not.
+  expect((await cli(["rm", "web"])).code).toBe(0);
+  await writeFile(file, entry);
+
+  const inspected = await cli(["inspect", "web"]);
+
+  expect(inspected.code).toBe(3);
+  expect(inspected.stderr).toContain("no longer has sandbox web");
+  expect(await cachedFiles()).toEqual([]);
+
+  // The next lookup asks Beachside Cloud, which no longer knows the name.
+  expect((await cli(["inspect", "web"])).stderr).toContain("No sandbox named web");
+});
+
+test("logout removes cached records", async () => {
+  expect((await cli(create)).code).toBe(0);
+  expect((await cli(["logout"])).code).toBe(0);
+  expect(await readdir(cacheDir()).catch(() => null)).toBeNull();
+});

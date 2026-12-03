@@ -99,6 +99,7 @@ import { registerRexHost, unregisterRexHost } from "./rex-local";
 import type { Session } from "./session";
 import { restoreSnapshot, snapshotSource } from "./snapshots";
 import { CloudStateStore } from "./cloud-store";
+import { FRESH_MS, type CachedSandbox } from "./record-cache";
 import {
   checkName,
   generatedName,
@@ -800,12 +801,93 @@ function sandboxSummary(record: SandboxRecord) {
 }
 
 /** A store entry, or a reference read from `@file.json` that has no store record. */
-export type Target = Versioned & { fromFile?: true };
+export type Target = Versioned & { fromFile?: true; cached?: true };
 
-/** A store name, a native id held in the store, or `@file.json` with a saved reference. */
-export async function findTarget(session: Session, target: string): Promise<Target> {
+/**
+ * A store name, a native id held in the store, or `@file.json` with a saved reference.
+ *
+ * `cached` is for commands that never change the record (exec, sh, inspect, cp, push, cat): a
+ * recent local copy of a Beachside Cloud record finds the sandbox without asking cloud, and any
+ * copy is used when cloud is unreachable. Run the provider work through `onSandbox`.
+ */
+export async function findTarget(
+  session: Session,
+  target: string,
+  options: { cached?: boolean } = {},
+): Promise<Target> {
   const store = await session.store();
 
+  const copy =
+    options.cached && !target.startsWith("@") && store instanceof CloudStateStore
+      ? await store.cache?.find(target)
+      : null;
+
+  const usable = copy?.record.status === "created" && copy.record.reference ? copy : null;
+
+  if (usable && Date.now() - usable.cachedAt < FRESH_MS) return cachedTarget(usable);
+
+  try {
+    return await lookUp(session, store, target);
+  } catch (cause) {
+    if (!usable || !(cause instanceof CliError) || cause.code !== "UNAVAILABLE") throw cause;
+    session.ctx.out.note(
+      `note: Beachside Cloud is unreachable; using the copy of ${usable.record.name} this machine saved ${new Date(usable.cachedAt).toISOString()}`,
+    );
+
+    return cachedTarget(usable);
+  }
+}
+
+function cachedTarget({ cachedAt: _cachedAt, ...entry }: CachedSandbox): Target {
+  return { ...entry, cached: true };
+}
+
+/**
+ * Reopen the target's sandbox and run `action` on it. When a cached record names a sandbox the
+ * provider no longer has, such as one a teammate removed, the copy is dropped and the error says so.
+ */
+export async function onSandbox<T>(
+  session: Session,
+  target: Target,
+  action: (box: SandboxHandle<true>) => Promise<T>,
+): Promise<T> {
+  let box: SandboxHandle<true> | undefined;
+
+  try {
+    box = await session.reopen(target.record);
+
+    return await action(box);
+  } catch (cause) {
+    if (!target.cached || !providerNotFound(cause) || (box && !(await gone(session, box))))
+      throw cause;
+
+    const store = await session.store();
+
+    if (store instanceof CloudStateStore) await store.cache?.drop(target.ref ?? target.record.name);
+
+    throw new CliError(
+      "NOT_FOUND",
+      `${target.record.provider} no longer has sandbox ${target.record.name}; dropped the copy of its record this machine kept`,
+      "run the command again to look it up in Beachside Cloud, or list sandboxes with `beachside ls`",
+      { sandbox: target.record.name },
+    );
+  }
+}
+
+function providerNotFound(cause: unknown): boolean {
+  return cause instanceof BeachsideError && cause.code === "NOT_FOUND";
+}
+
+/** Whether the sandbox itself is gone, rather than, say, a file in it. */
+async function gone(session: Session, box: SandboxHandle<true>): Promise<boolean> {
+  try {
+    return (await box.inspect({ signal: session.ctx.signal })).state === "destroyed";
+  } catch (cause) {
+    return providerNotFound(cause);
+  }
+}
+
+async function lookUp(session: Session, store: StateStore, target: string): Promise<Target> {
   if (target.startsWith("@")) {
     const path = resolve(session.ctx.cwd, target.slice(1));
     const parsed = ResourceReference.safeParse(JSON.parse(await readFile(path, "utf8")));
@@ -1843,6 +1925,10 @@ export async function lsCommand(session: Session, flags: Flags): Promise<number>
   const store = await session.store();
   const entries = await listAll(store, "sandbox", (warning) => session.ctx.out.note(warning));
 
+  // `ls` always asks Beachside Cloud; the copies kept for exec and friends follow its answer.
+  if (store instanceof CloudStateStore)
+    await store.cache?.retain(entries.map((entry) => entry.ref ?? entry.record.name));
+
   const offline = flags.bool("offline");
   const clients = new Map<string, BeachsideClient<true> | null>();
 
@@ -1948,18 +2034,23 @@ async function refreshRecordedHostKeys(
 }
 
 export async function inspectCommand(session: Session, flags: Flags): Promise<number> {
-  const { record, ref } = await recoverCreate(
+  const target = await recoverCreate(
     session,
     await session.store(),
-    await findTarget(session, onePositional(flags, "sandbox")),
+    await findTarget(session, onePositional(flags, "sandbox"), { cached: true }),
   );
 
-  const box = await session.reopen(record);
-  const info = await box.inspect({ signal: session.ctx.signal });
+  const { record, ref } = target;
 
-  // Host keys can change after create, so a running sandbox's are read again, never assumed.
-  if (info.state === "running" && hasHerdr(record.addons ?? []))
-    await refreshRecordedHostKeys(session, record, box, ref);
+  const { box, info } = await onSandbox(session, target, async (box) => {
+    const info = await box.inspect({ signal: session.ctx.signal });
+
+    // Host keys can change after create, so a running sandbox's are read again, never assumed.
+    if (info.state === "running" && hasHerdr(record.addons ?? []))
+      await refreshRecordedHostKeys(session, record, box, ref);
+
+    return { box, info };
+  });
 
   const lines = [
     `name      ${record.name}`,
@@ -2704,11 +2795,13 @@ function finishExec(out: Output, result: Executed, sandbox?: RunSandbox): number
 }
 
 export async function execCommand(session: Session, flags: Flags): Promise<number> {
-  const { record } = await findTarget(session, onePositional(flags, "sandbox"));
+  const target = await findTarget(session, onePositional(flags, "sandbox"), { cached: true });
   const input = await execInput(session, flags, argvCommand(flags));
-  const box = await session.reopen(record);
 
-  return finishExec(session.ctx.out, await execute(session, box, input, flags));
+  return finishExec(
+    session.ctx.out,
+    await onSandbox(session, target, (box) => execute(session, box, input, flags)),
+  );
 }
 
 type ShScript = { target: string; script: string };
@@ -2761,11 +2854,13 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
   const parsed = shScript(flags);
   const target = parsed.target;
   const script = parsed.script === "-" ? await stdinScript(session, flags) : parsed.script;
-  const { record } = await findTarget(session, target);
+  const found = await findTarget(session, target, { cached: true });
   const input = await execInput(session, flags, { kind: "shell", script });
-  const box = await session.reopen(record);
 
-  return finishExec(session.ctx.out, await execute(session, box, input, flags));
+  return finishExec(
+    session.ctx.out,
+    await onSandbox(session, found, (box) => execute(session, box, input, flags)),
+  );
 }
 
 export async function runCommand(session: Session, flags: Flags): Promise<number> {
@@ -2949,18 +3044,20 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
       if (noClobber)
         throw usage("--no-clobber is not available when copying a directory into a sandbox");
       const tree = await localTree(local, excludes, false, (text) => out.note(text));
-      const { record } = await findTarget(session, to.target);
-      const box = await session.reopen(record);
+      const target = await findTarget(session, to.target, { cached: true });
+      const { record } = target;
       const dest = shellQuote(remotePath(to.path));
 
-      const result = await upload(
-        box,
-        record.name,
-        tree,
-        dest,
-        basename(local),
-        signal,
-        meter(out.status, `beachside cp: copying to ${record.name}`, archiveEstimate(tree)),
+      const result = await onSandbox(session, target, (box) =>
+        upload(
+          box,
+          record.name,
+          tree,
+          dest,
+          basename(local),
+          signal,
+          meter(out.status, `beachside cp: copying to ${record.name}`, archiveEstimate(tree)),
+        ),
       );
 
       out.success({ sandbox: record.name, ...result }, "");
@@ -2969,18 +3066,20 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
     }
 
     const { size } = await stat(local);
-    const { record } = await findTarget(session, to.target);
-    const box = await session.reopen(record);
+    const target = await findTarget(session, to.target, { cached: true });
+    const { record } = target;
 
-    const bytes = await uploadFile(
-      box,
-      record.name,
-      local,
-      size,
-      to.path,
-      !noClobber,
-      signal,
-      meter(out.status, `beachside cp: copying to ${record.name}`, size),
+    const bytes = await onSandbox(session, target, (box) =>
+      uploadFile(
+        box,
+        record.name,
+        local,
+        size,
+        to.path,
+        !noClobber,
+        signal,
+        meter(out.status, `beachside cp: copying to ${record.name}`, size),
+      ),
     );
 
     out.success({ sandbox: record.name, path: to.path, bytes }, "");
@@ -2994,9 +3093,12 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
 
     if ((await stat(local).catch(() => null))?.isDirectory())
       local = join(local, posix.basename(path));
-    const { record } = await findTarget(session, from!.target);
-    const box = await session.reopen(record);
-    const result = await download(box, record.name, path, local, excludes, noClobber, signal);
+    const target = await findTarget(session, from!.target, { cached: true });
+    const { record } = target;
+
+    const result = await onSandbox(session, target, (box) =>
+      download(box, record.name, path, local, excludes, noClobber, signal),
+    );
 
     if (result.skipped.length)
       out.note(
@@ -3017,8 +3119,8 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
     return 0;
   }
 
-  const { record } = await findTarget(session, from!.target);
-  const box = await session.reopen(record);
+  const target = await findTarget(session, from!.target, { cached: true });
+  const { record } = target;
   let local = resolve(session.ctx.cwd, destination);
 
   try {
@@ -3030,8 +3132,11 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
   // Check before transferring anything; the exclusive create below still guards a race.
   if (noClobber && (await stat(local).catch(() => null)))
     throw new CliError("CONFLICT", `${local} already exists`, "drop --no-clobber to overwrite it");
-  const chunks = fileChunks(box, record.name, from!.path, signal);
-  const bytes = await saveLocalFile(chunks, local, noClobber);
+
+  const bytes = await onSandbox(session, target, (box) =>
+    saveLocalFile(fileChunks(box, record.name, from!.path, signal), local, noClobber),
+  );
+
   out.success({ sandbox: record.name, path: local, bytes }, "");
 
   return 0;
@@ -3057,20 +3162,22 @@ export async function pushCommand(session: Session, flags: Flags): Promise<numbe
   const [target, path = "."] = [flags.positionals[0]!, flags.positionals[1]];
   const location = remote(target);
   const tree = await pushTree(session, flags, path);
-  const { record } = await findTarget(session, location?.target ?? target);
-  const box = await session.reopen(record);
+  const found = await findTarget(session, location?.target ?? target, { cached: true });
+  const { record } = found;
 
-  const result = await upload(
-    box,
-    record.name,
-    tree,
-    location ? shellQuote(remotePath(location.path)) : defaultPushDir,
-    null,
-    session.ctx.signal,
-    meter(
-      session.ctx.out.status,
-      `beachside push: pushing to ${record.name}`,
-      archiveEstimate(tree),
+  const result = await onSandbox(session, found, (box) =>
+    upload(
+      box,
+      record.name,
+      tree,
+      location ? shellQuote(remotePath(location.path)) : defaultPushDir,
+      null,
+      session.ctx.signal,
+      meter(
+        session.ctx.out.status,
+        `beachside push: pushing to ${record.name}`,
+        archiveEstimate(tree),
+      ),
     ),
   );
 
@@ -3083,24 +3190,29 @@ export async function catCommand(session: Session, flags: Flags): Promise<number
   const location = remote(onePositional(flags, "<sandbox>:/path"));
 
   if (!location) throw usage("Usage: beachside cat <sandbox>:/path");
-  const { record } = await findTarget(session, location.target);
-  const box = await session.reopen(record);
+  const target = await findTarget(session, location.target, { cached: true });
   const { out, signal } = session.ctx;
-  const chunks = fileChunks(box, record.name, location.path, signal);
 
-  if (!out.json) {
-    for await (const chunk of chunks) {
-      out.streams.stdout(chunk);
-      await out.streams.ready?.("stdout");
+  const bytes = await onSandbox(session, target, async (box) => {
+    const chunks = fileChunks(box, target.record.name, location.path, signal);
+
+    if (!out.json) {
+      for await (const chunk of chunks) {
+        out.streams.stdout(chunk);
+        await out.streams.ready?.("stdout");
+      }
+
+      return null;
     }
 
-    return 0;
-  }
+    const parts: Uint8Array[] = [];
 
-  const parts: Uint8Array[] = [];
+    for await (const chunk of chunks) parts.push(chunk);
 
-  for await (const chunk of chunks) parts.push(chunk);
-  const bytes = new Uint8Array(Buffer.concat(parts));
+    return new Uint8Array(Buffer.concat(parts));
+  });
+
+  if (!bytes) return 0;
 
   let text: string | null = null;
 

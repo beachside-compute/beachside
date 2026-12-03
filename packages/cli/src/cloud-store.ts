@@ -9,6 +9,7 @@ import {
   type StateRecordPayload,
 } from "beachside/reporting";
 import { CliError } from "./output";
+import type { RecordCache } from "./record-cache";
 import {
   RecordName,
   SandboxRecord,
@@ -161,7 +162,11 @@ export class CloudStateStore implements StateStore {
   /** Creating sandbox claims made by this process, keyed by ref and version. */
   private readonly creating = new Map<string, { record: SandboxRecord; version: string }>();
 
-  constructor(readonly client: StateClient) {}
+  constructor(
+    readonly client: StateClient,
+    /** Keeps the last sandbox record read or written, so read-only commands can skip a lookup. */
+    readonly cache?: RecordCache,
+  ) {}
 
   async get<K extends RecordKind>(kind: K, name: string): Promise<Versioned<Records[K]> | null> {
     const ref = RecordRef.parse(name);
@@ -169,15 +174,25 @@ export class CloudStateStore implements StateStore {
     try {
       const found = await this.client.getRecord(kind, ref);
 
-      if (!found) return null;
+      if (!found) {
+        if (kind === "sandbox") await this.cache?.drop(ref);
+
+        return null;
+      }
+
       const cloudId = kind === "sandbox" ? CloudSandboxId.safeParse(found.id).data : undefined;
       const record = parseRecord(kind, ref, found.record, cloudId);
 
-      return {
+      const entry = {
         record,
         version: found.version,
         ...(ref !== record.name && { ref }),
       };
+
+      if (kind === "sandbox")
+        await this.cache?.put({ ...entry, record: SandboxRecord.parse(record) }, ref);
+
+      return entry;
     } catch (cause) {
       if (cause instanceof StateClientError) throw cloudError(cause, name);
 
@@ -233,6 +248,14 @@ export class CloudStateStore implements StateStore {
       if (kind === "sandbox" && this.creating.get(ref)?.version === version)
         this.creating.delete(ref);
 
+      if (kind === "sandbox") {
+        const sandbox = SandboxRecord.parse(record);
+        await this.cache?.put(
+          { record: sandbox, version: written.version, ...(ref !== sandbox.name && { ref }) },
+          ref,
+        );
+      }
+
       return { version: written.version };
     } catch (cause) {
       if (cause instanceof StateClientError) {
@@ -268,6 +291,8 @@ export class CloudStateStore implements StateStore {
       }
 
       await this.client.remove(kind, ref, version);
+
+      if (kind === "sandbox") await this.cache?.drop(ref);
 
       if (kind === "sandbox" && this.creating.get(ref)?.version === version)
         this.creating.delete(ref);
