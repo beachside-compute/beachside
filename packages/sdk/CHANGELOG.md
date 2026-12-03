@@ -1,5 +1,19 @@
 # beachside
 
+## 0.23.0
+
+### Minor Changes
+
+- [#305](https://github.com/beachside-compute/beachside/pull/305) [`40c3811`](https://github.com/beachside-compute/beachside/commit/40c3811b39cde0f432e496d61c29ac374ff1a8f5) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Beachside Cloud sync registers each sandbox before the provider sees it. Signed in with an org, `beachside create` and `run` register first and fail with one line, before anything is created, when Beachside Cloud cannot be reached or refuses; they confirm the sandbox as running (or failed) afterwards. `rm` destroys at the provider first and then deletes the record. Every call goes through one retry policy (3 attempts, 4 s each, 15 s overall; only connection failures, timeouts, 429 and 5xx are retried), printing one line per retry. An update that cannot be delivered is kept as pending on disk, per org, with a warning that names what is out of step; `create`, `rm`, `ls` and `whoami` resend it, and the new `beachside sync [name]` resends it now. `ls` marks pending sandboxes, and `beachside archive <name|sbx_id>` archives a fleet row without touching the provider.
+
+  In the SDK, `Beachside.connect` turns on the same register-first create, fork and restore, confirm, and delete-after-destroy when an org API token is set (`BEACHSIDE_TOKEN` or `cloud.token`), with `cloud: { retries, timeoutMs, onRetry, onPending }`; `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0` turns it off. `beachside/reporting` gains the retry policy, the `failed` status and the fleet, seen, archive and token calls, and drops the fire-and-forget `SandboxReporter`, which nothing outside the CLI used. `StateClient` takes `retry` in place of `timeoutMs`, and `findOrg` as an alternative to `org`.
+
+### Patch Changes
+
+- [#304](https://github.com/beachside-compute/beachside/pull/304) [`00f75c1`](https://github.com/beachside-compute/beachside/commit/00f75c1d24e20492d252cd4036c3eb6bcfce51e1) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Signed in to Beachside Cloud, the CLI reports the sandboxes it creates and removes to the current org's fleet: name, status, provider, labels, image and the provider's reference, never keys or commands. Turn them off with `cloud.reporting: false` or `BEACHSIDE_CLOUD_REPORTING=0`. The reporting client and its HTTP contract are in `beachside/reporting`.
+- Updated dependencies []:
+  - @beachside/adapter@0.23.0
+
 ## 0.22.1
 
 ### Patch Changes
