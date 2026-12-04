@@ -7,8 +7,12 @@ import {
   DEFAULT_CLOUD_URL,
   StateClient,
   StateClientError,
+  createGitHubOidcTokenProvider,
   describeRetry,
+  isGitHubActionsOidcAvailable,
+  isGitHubOidcNotTrustedError,
   type FleetSandbox,
+  type GitHubOidcTokenProvider,
 } from "beachside/reporting";
 import { z } from "zod";
 import manifest from "../package.json" with { type: "json" };
@@ -149,6 +153,184 @@ async function parseBody<T>(response: Response, schema: z.ZodType<T>) {
 
 const tokenOrgs = new WeakMap<Session, Promise<string>>();
 
+type OidcSessionState = {
+  url: string;
+  org?: string;
+  provider: GitHubOidcTokenProvider;
+  notTrusted?: boolean;
+};
+
+const oidcSessions = new WeakMap<Session, OidcSessionState>();
+
+function oidcSession(session: Session, url: string, org: string | undefined): OidcSessionState {
+  const existing = oidcSessions.get(session);
+
+  if (existing && existing.url === url && existing.org === org) return existing;
+
+  const { out, signal, env } = session.ctx;
+
+  const entry: OidcSessionState = {
+    url,
+    org,
+    provider: createGitHubOidcTokenProvider({
+      url,
+      ...(org && { org }),
+      env,
+      userAgent,
+      signal,
+      onRetry: (event) =>
+        out.event(
+          "cloud_retry",
+          { attempt: event.attempt, attempts: event.attempts, cause: event.cause.code },
+          describeRetry(event),
+        ),
+    }),
+  };
+
+  oidcSessions.set(session, entry);
+
+  return entry;
+}
+
+function githubOidcError(cause: unknown, url: string, org?: string): CliError {
+  if (cause instanceof CliError) return cause;
+
+  if (cause instanceof StateClientError) {
+    if (cause.errorCode === "workflow_not_trusted")
+      return new CliError(
+        "FORBIDDEN",
+        "This GitHub Actions workflow is not trusted by Beachside Cloud",
+        `trust this workflow on the Credentials page at ${url}, set BEACHSIDE_TOKEN, or set BEACHSIDE_CLOUD_REPORTING=0`,
+      );
+
+    if (cause.errorCode === "ambiguous_org")
+      return new CliError(
+        "CONFLICT",
+        "Multiple Beachside Cloud orgs match this repository",
+        "set BEACHSIDE_ORG to the org slug or id you want to use",
+      );
+
+    if (cause.errorCode === "org_disabled")
+      return new CliError("FORBIDDEN", cause.detail ?? "This Beachside Cloud org is disabled");
+
+    if (cause.status === 404)
+      return new CliError(
+        "NOT_FOUND",
+        org ? `Beachside Cloud org ${org} was not found` : "Beachside Cloud org was not found",
+        org ? "check BEACHSIDE_ORG" : undefined,
+      );
+
+    if (cause.code === "UNAUTHENTICATED")
+      return new CliError(
+        "UNAUTHENTICATED",
+        cause.message || "GitHub Actions OIDC authentication failed",
+        "ensure the job has `permissions: { id-token: write }`, or set BEACHSIDE_TOKEN",
+      );
+
+    return cloudError(cause, "GitHub Actions OIDC");
+  }
+
+  return new CliError(
+    "UNAVAILABLE",
+    `GitHub Actions OIDC exchange failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+  );
+}
+
+type ResolvedCloudAuth =
+  | { kind: "config"; url: string; org?: string; config: CloudConfig }
+  | {
+      kind: "github_oidc";
+      url: string;
+      org: string;
+      orgSlug: string;
+      provider: GitHubOidcTokenProvider;
+    };
+
+async function resolveCloudAuth(
+  session: Session,
+  options: { explicit?: boolean; signal?: AbortSignal; detached?: boolean } = {},
+): Promise<ResolvedCloudAuth | null> {
+  const staticConfig = await cloudConfig(session);
+
+  if (staticConfig)
+    return {
+      kind: "config",
+      url: staticConfig.url,
+      org: staticConfig.org,
+      config: staticConfig,
+    };
+
+  const { env } = session.ctx;
+  const org = env.BEACHSIDE_ORG?.trim() || undefined;
+  const explicit = Boolean(options.explicit || org);
+
+  if (!isGitHubActionsOidcAvailable(env)) {
+    if (org)
+      throw new CliError(
+        "UNAUTHENTICATED",
+        `BEACHSIDE_ORG (${org}) is set, but no Beachside Cloud credentials or GitHub Actions OIDC variables are available`,
+        "set BEACHSIDE_TOKEN, run `beachside login`, or add `permissions: { id-token: write }` in GitHub Actions",
+      );
+
+    return null;
+  }
+
+  if (env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) registerSecret(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
+  const url = cloudUrl(env);
+
+  // Never implicitly send GitHub OIDC tokens to custom/non-default hosts without explicit opt-in.
+  if (!explicit && url !== new URL(DEFAULT_CLOUD_URL).origin) return null;
+
+  const entry = oidcSession(session, url, org);
+
+  if (entry.notTrusted && !explicit) return null;
+
+  const provider = options.detached
+    ? createGitHubOidcTokenProvider({
+        url,
+        ...(org && { org }),
+        env,
+        userAgent,
+      })
+    : entry.provider;
+
+  try {
+    const exchanged = await provider.exchange(options.signal);
+    registerSecret(exchanged.token);
+
+    return {
+      kind: "github_oidc",
+      url,
+      org: exchanged.org.id,
+      orgSlug: exchanged.org.slug,
+      provider,
+    };
+  } catch (cause) {
+    if (!explicit && isGitHubOidcNotTrustedError(cause)) {
+      entry.notTrusted = true;
+
+      return null;
+    }
+
+    throw githubOidcError(cause, url, org);
+  }
+}
+
+/** Active cloud target (url and org id) for caching, including already-exchanged OIDC sessions. */
+export async function cloudStateTarget(
+  session: Session,
+): Promise<{ url: string; org: string } | undefined> {
+  const config = await cloudConfig(session);
+
+  if (config?.org) return { url: config.url, org: config.org };
+  const active = oidcSessions.get(session);
+  const exchanged = active?.provider.peek();
+
+  if (active && exchanged) return { url: active.url, org: exchanged.org.id };
+
+  return undefined;
+}
+
 /** The org an org API token belongs to, asked once per invocation. */
 async function tokenOrg(session: Session, url: string, token: string): Promise<string> {
   const client = new StateClient({
@@ -230,24 +412,30 @@ async function signedIn(session: Session, signal?: AbortSignal): Promise<SignedI
 }
 
 export type CloudBrokerState =
-  | { kind: "ready"; url: string; orgId: string; config: CloudConfig }
+  | { kind: "ready"; url: string; orgId: string; auth: ResolvedCloudAuth }
   | { kind: "signed_out" }
   | { kind: "no_org"; url: string }
   | { kind: "origin_mismatch"; signedInUrl: string; requestedUrl: string };
 
-/** Lightweight local check for whether Cloud sign-in and an active org are configured. */
-export async function configuredCloudBroker(session: Session): Promise<CloudBrokerState> {
-  const config = await cloudConfig(session);
+/** Lightweight check for whether Cloud sign-in (session, BEACHSIDE_TOKEN, or GitHub Actions OIDC) is ready. */
+export async function configuredCloudBroker(
+  session: Session,
+  options: { explicit?: boolean } = {},
+): Promise<CloudBrokerState> {
+  const auth = await resolveCloudAuth(session, { explicit: options.explicit });
 
-  if (!config) return { kind: "signed_out" };
+  if (!auth) return { kind: "signed_out" };
+
+  if (auth.kind === "github_oidc") return { kind: "ready", url: auth.url, orgId: auth.org, auth };
+
   const requestedUrl = cloudUrl(session.ctx.env);
-  const signedInUrl = cloudOrigin(config.url, "cloud.url");
+  const signedInUrl = cloudOrigin(auth.config.url, "cloud.url");
 
   if (signedInUrl !== requestedUrl) return { kind: "origin_mismatch", signedInUrl, requestedUrl };
 
-  if (!config.org) return { kind: "no_org", url: signedInUrl };
+  if (!auth.config.org) return { kind: "no_org", url: signedInUrl };
 
-  return { kind: "ready", url: signedInUrl, orgId: config.org, config };
+  return { kind: "ready", url: signedInUrl, orgId: auth.config.org, auth };
 }
 
 const CloudBrokerToken = z.object({
@@ -273,30 +461,57 @@ export async function mintCloudBrokerToken(
   session: Session,
   options: MintCloudBrokerTokenOptions = {},
 ): Promise<CloudBrokerToken> {
-  const { url, token, config } = await signedIn(
-    session,
-    options.detached ? options.signal : undefined,
-  );
+  const auth = await resolveCloudAuth(session, {
+    explicit: true,
+    signal: options.detached ? options.signal : undefined,
+    detached: options.detached,
+  });
 
-  if (!config.org)
-    throw new CliError(
-      "UNAUTHENTICATED",
-      "No active Beachside Cloud org",
-      "pick one with `beachside org use <slug>`",
-    );
+  if (!auth) throw new CliError("UNAUTHENTICATED", "Not signed in to Beachside Cloud", signInHint);
 
-  const response = await call(
-    session,
-    url,
-    `/api/orgs/${encodeURIComponent(config.org)}/broker/token`,
-    {
-      method: "POST",
-      token,
-      signal: options.signal,
-      detached: options.detached,
-      timeoutMs: 15_000,
-    },
-  );
+  let url: string;
+  let orgId: string;
+  let token: string;
+
+  if (auth.kind === "github_oidc") {
+    url = auth.url;
+    orgId = auth.org;
+
+    try {
+      token = await auth.provider.token(options.signal);
+    } catch (cause) {
+      throw githubOidcError(cause, auth.url, session.ctx.env.BEACHSIDE_ORG?.trim() || undefined);
+    }
+
+    registerSecret(token);
+  } else {
+    url = cloudUrl(session.ctx.env);
+
+    if (cloudOrigin(auth.config.url, "cloud.url") !== url)
+      throw new CliError(
+        "UNAUTHENTICATED",
+        `Signed in to ${auth.config.url}, not ${url}`,
+        `${signInHint} to sign in to ${url}, or unset BEACHSIDE_CLOUD_URL`,
+      );
+
+    if (!auth.config.org)
+      throw new CliError(
+        "UNAUTHENTICATED",
+        "No active Beachside Cloud org",
+        "pick one with `beachside org use <slug>`",
+      );
+
+    orgId = auth.config.org;
+    token = await readToken(session, auth.config, options.detached ? options.signal : undefined);
+  }
+
+  const response = await call(session, url, `/api/orgs/${encodeURIComponent(orgId)}/broker/token`, {
+    method: "POST",
+    token,
+    signal: options.signal,
+    detached: options.detached,
+    timeoutMs: 15_000,
+  });
 
   if (response.status === 401)
     throw new CliError(
@@ -390,8 +605,10 @@ export async function cloudBrokerInfo(session: Session): Promise<CloudBrokerInfo
 
   if (!state || state.kind !== "ready") return null;
 
+  if (state.auth.kind === "github_oidc") return { orgId: state.orgId, orgSlug: state.auth.orgSlug };
+
   try {
-    const token = await readToken(session, state.config);
+    const token = await readToken(session, state.auth.config);
 
     const [meResult, brokerResult] = await Promise.allSettled([
       call(session, state.url, "/api/me", { token, timeoutMs: 3_000 }),
@@ -442,6 +659,35 @@ function makeStateClient(session: Session, url: string, org: string, config: Clo
   });
 }
 
+function makeOidcStateClient(
+  session: Session,
+  url: string,
+  org: string,
+  provider: GitHubOidcTokenProvider,
+) {
+  const { out, signal } = session.ctx;
+
+  return new StateClient({
+    url,
+    org,
+    token: async (callSignal) => {
+      const token = await provider.token(callSignal);
+      registerSecret(token);
+
+      return token;
+    },
+    cacheToken: false,
+    userAgent,
+    signal,
+    onRetry: (event) =>
+      out.event(
+        "cloud_retry",
+        { attempt: event.attempt, attempts: event.attempts, cause: event.cause.code },
+        describeRetry(event),
+      ),
+  });
+}
+
 /** Legacy reporting opt-out (`cloud.reporting: false` or `BEACHSIDE_CLOUD_REPORTING=0`). */
 function reportingOff(env: Session["ctx"]["env"], config?: CloudConfig): boolean {
   const setting = env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase();
@@ -450,26 +696,51 @@ function reportingOff(env: Session["ctx"]["env"], config?: CloudConfig): boolean
 }
 
 /**
- * Beachside Cloud StateClient for this invocation when signed in with an active org matching
- * `BEACHSIDE_CLOUD_URL` and not opted out via legacy reporting settings, else null.
+ * Beachside Cloud StateClient for this invocation when signed in (session, `BEACHSIDE_TOKEN`,
+ * or a trusted GitHub Actions OIDC workflow) with an active org matching `BEACHSIDE_CLOUD_URL`
+ * and not opted out via legacy reporting settings, else null.
  */
 export async function cloudStateClient(session: Session): Promise<StateClient | null> {
-  const config = await cloudConfig(session);
-  const org = config?.org;
+  const { env } = session.ctx;
 
-  if (!config || !org || reportingOff(session.ctx.env, config)) return null;
+  if (reportingOff(env)) return null;
+
+  const stored = (await session.config()).value.cloud;
+
+  if (!env.BEACHSIDE_TOKEN?.trim() && stored?.reporting === false) return null;
+
+  let auth: ResolvedCloudAuth | null;
+
+  try {
+    auth = await resolveCloudAuth(session, { explicit: false });
+  } catch (cause) {
+    // Only swallow invalid BEACHSIDE_CLOUD_URL in implicit static mode; surface real OIDC/token errors.
+    if (cause instanceof CliError && cause.code === "USAGE" && !session.ctx.env.BEACHSIDE_ORG)
+      return null;
+
+    throw cause;
+  }
+
+  if (!auth) return null;
+
+  if (auth.kind === "github_oidc")
+    return makeOidcStateClient(session, auth.url, auth.org, auth.provider);
+
+  const org = auth.config.org;
+
+  if (!org) return null;
   let url: string;
 
   try {
     url = cloudUrl(session.ctx.env);
 
-    if (cloudOrigin(config.url, "cloud.url") !== url) return null;
+    if (cloudOrigin(auth.config.url, "cloud.url") !== url) return null;
   } catch {
     // `beachside login` and `whoami` explain a bad address; other commands fall back to local state.
     return null;
   }
 
-  return makeStateClient(session, url, org, config);
+  return makeStateClient(session, url, org, auth.config);
 }
 
 /**
@@ -477,16 +748,30 @@ export async function cloudStateClient(session: Session): Promise<StateClient | 
  * configured in beachside.json).
  */
 export async function requireCloudStateClient(session: Session): Promise<StateClient> {
-  const { url, config } = await signedIn(session);
+  const auth = await resolveCloudAuth(session, { explicit: true });
 
-  if (!config.org)
+  if (!auth) throw new CliError("UNAUTHENTICATED", "Not signed in to Beachside Cloud", signInHint);
+
+  if (auth.kind === "github_oidc")
+    return makeOidcStateClient(session, auth.url, auth.org, auth.provider);
+
+  const url = cloudUrl(session.ctx.env);
+
+  if (cloudOrigin(auth.config.url, "cloud.url") !== url)
+    throw new CliError(
+      "UNAUTHENTICATED",
+      `Signed in to ${auth.config.url}, not ${url}`,
+      `${signInHint} to sign in to ${url}, or unset BEACHSIDE_CLOUD_URL`,
+    );
+
+  if (!auth.config.org)
     throw new CliError(
       "USAGE",
       "No current Beachside Cloud org",
       "pick one with `beachside org use <slug>`",
     );
 
-  return makeStateClient(session, url, config.org, config);
+  return makeStateClient(session, url, auth.config.org, auth.config);
 }
 
 async function localRecordsCount(dir: string) {

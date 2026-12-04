@@ -197,7 +197,7 @@ export async function resolveBroker(session: Session, chosen?: string): Promise<
     if (config) return makeLocalBroker(session, selected.name, config);
 
     if (selected.name === CLOUD_BROKER) {
-      const state = await configuredCloudBroker(session);
+      const state = await configuredCloudBroker(session, { explicit: true });
 
       if (state.kind !== "ready")
         throw cloudBrokerError(
@@ -848,7 +848,7 @@ async function useBroker(session: Session, args: string[]): Promise<number> {
 
   if (!loaded.value.brokers?.[name]) {
     if (name === CLOUD_BROKER) {
-      const state = await configuredCloudBroker(session);
+      const state = await configuredCloudBroker(session, { explicit: true });
 
       if (state.kind !== "ready")
         throw cloudBrokerError(state, "explicit", Object.keys(loaded.value.brokers ?? {}));

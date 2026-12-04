@@ -15,6 +15,10 @@ let records: { status: string; name: string; labels: Record<string, string> }[] 
 /** How the fake cloud fails: every call, only confirms, only deletes, or a refused token. */
 let failing: "none" | "all" | "confirm" | "delete" | "token" = "none";
 
+/** How POST /api/auth/github-oidc answers during OIDC tests. */
+let oidcMode: "ok" | "not_trusted" | "not_found" | "ambiguous" | "hang" = "ok";
+let oidcExchanges = 0;
+
 const adapter = defineAdapter({
   name: "fake",
   config: z.strictObject({}),
@@ -70,6 +74,18 @@ const cloudFetch: typeof fetch = Object.assign(
   async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
     const method = init.method ?? "GET";
+
+    if (url.origin === "https://oidc.github.test") {
+      log.push(`github-oidc GET ${url.searchParams.get("audience")}`);
+
+      if (oidcMode === "hang")
+        return new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
+
+      return Response.json({ value: "gh-oidc-jwt" });
+    }
+
     const sent = init.body ? Sent.safeParse(JSON.parse(String(init.body))).data?.record : undefined;
     log.push(`cloud ${method} ${url.pathname.replace("/api/orgs/org_one/state/sandbox", "")}`);
 
@@ -79,6 +95,44 @@ const cloudFetch: typeof fetch = Object.assign(
       (failing === "delete" && method === "DELETE")
     )
       throw new TypeError("connection refused");
+
+    if (url.pathname === "/api/auth/github-oidc") {
+      oidcExchanges++;
+
+      if (oidcMode === "not_trusted")
+        return Response.json(
+          { error: { code: "workflow_not_trusted", message: "Workflow is not trusted." } },
+          { status: 403 },
+        );
+
+      if (oidcMode === "not_found")
+        return Response.json(
+          { error: { code: "not_found", message: "There is no such org." } },
+          { status: 404 },
+        );
+
+      if (oidcMode === "ambiguous")
+        return Response.json(
+          { error: { code: "ambiguous_org", message: "Multiple orgs match." } },
+          { status: 409 },
+        );
+
+      return Response.json({
+        token: "bsw_workflow_token_test",
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+        org: { id: "org_one", slug: "one", name: "One" },
+        role: "developer",
+        integrations: ["openrouter"],
+        workflow: {
+          repository: "acme/web",
+          workflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main",
+          workflowPath: ".github/workflows/ci.yml",
+          ref: "refs/heads/main",
+          event: "push",
+          runId: "999",
+        },
+      });
+    }
 
     if (failing === "token" && url.pathname !== "/api/token")
       return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
@@ -104,7 +158,11 @@ const base = { environment: Image.prepared("base") };
 let retries: CloudRetryEvent[];
 let pending: CloudPendingEvent[];
 
-function connect(cloud: false | { token?: string } = { token: apiToken }) {
+function connect(
+  cloud: false | { url?: string; token?: string; org?: string; githubActionsOidc?: boolean } = {
+    token: apiToken,
+  },
+) {
   return Beachside.connect({
     adapter,
     config: {},
@@ -135,13 +193,18 @@ beforeEach(() => {
   log = [];
   records = [];
   failing = "none";
+  oidcMode = "ok";
+  oidcExchanges = 0;
   retries = [];
   pending = [];
 });
 
 afterEach(() => {
   delete process.env.BEACHSIDE_TOKEN;
+  delete process.env.BEACHSIDE_ORG;
   delete process.env.BEACHSIDE_CLOUD_REPORTING;
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
 });
 
 test("without a token, or with sync off, nothing is sent", async () => {
@@ -272,4 +335,150 @@ test("an abandoned create registers nothing", async () => {
 
   expect(error.code).toBe("WAIT_ABORTED");
   expect(log.filter((entry) => entry.includes("PUT") || entry.startsWith("provider"))).toEqual([]);
+});
+
+test("GitHub Actions OIDC auto-detects trusted workflows and silently falls back when untrusted", async () => {
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://oidc.github.test/token";
+  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "gh-req-token";
+
+  // Trusted workflow activates Cloud sync seamlessly.
+  const trusted = await connect({});
+  const box = await trusted.sandboxes.create(base);
+  await box.destroy();
+  await trusted.close();
+
+  expect(oidcExchanges).toBe(1);
+  expect(log).toEqual([
+    "github-oidc GET https://cloud.beachsidecompute.com",
+    "cloud POST /api/auth/github-oidc",
+    expect.stringMatching(/^cloud PUT \/sbx_/),
+    "provider create",
+    expect.stringMatching(/^cloud PUT \/sbx_/),
+    "provider destroy",
+    expect.stringMatching(/^cloud DELETE \/sbx_/),
+  ]);
+
+  // Untrusted workflow (403 workflow_not_trusted) silently falls back to local-only without retrying.
+  log = [];
+  oidcExchanges = 0;
+  oidcMode = "not_trusted";
+  const untrusted = await connect({});
+  const first = await untrusted.sandboxes.create(base);
+  await first.destroy();
+  const second = await untrusted.sandboxes.create(base);
+  await second.destroy();
+  await untrusted.close();
+
+  expect(oidcExchanges).toBe(1);
+  expect(log.filter((entry) => entry.startsWith("provider"))).toEqual([
+    "provider create",
+    "provider destroy",
+    "provider create",
+    "provider destroy",
+  ]);
+  expect(log.filter((entry) => entry.includes("PUT") || entry.includes("DELETE"))).toEqual([]);
+});
+
+test("explicit OIDC options fail loudly on refusal, and static token / opt-outs take precedence", async () => {
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://oidc.github.test/token";
+  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "gh-req-token";
+
+  // Explicit BEACHSIDE_ORG fails loudly when untrusted.
+  oidcMode = "not_trusted";
+  process.env.BEACHSIDE_ORG = "one";
+  const explicitOrg = await connect({});
+  const err = await refusal(explicitOrg.sandboxes.create(base));
+  expect(err.code).toBe("FORBIDDEN");
+  expect(err.message).toContain("not trusted");
+  expect(log.includes("provider create")).toBe(false);
+  await explicitOrg.close();
+
+  // 404 is preserved as NOT_FOUND in explicit mode and not silently swallowed in implicit mode.
+  oidcMode = "not_found";
+  const explicit404 = await connect({});
+  const notFoundErr = await refusal(explicit404.sandboxes.create(base));
+  expect(notFoundErr.code).toBe("NOT_FOUND");
+  expect(notFoundErr.message).toContain("BEACHSIDE_ORG");
+  await explicit404.close();
+  delete process.env.BEACHSIDE_ORG;
+
+  const implicit404 = await connect({});
+  expect((await refusal(implicit404.sandboxes.create(base))).code).toBe("NOT_FOUND");
+  await implicit404.close();
+
+  // Ambiguous org surfaces actionable error even in implicit mode.
+  log = [];
+  oidcMode = "ambiguous";
+  const ambiguous = await connect({});
+  const ambigErr = await refusal(ambiguous.sandboxes.create(base));
+  expect(ambigErr.code).toBe("CONFLICT");
+  expect(ambigErr.message).toContain("BEACHSIDE_ORG");
+  await ambiguous.close();
+
+  // Aborting a create while OIDC exchange is in flight surfaces WAIT_ABORTED with effect none.
+  log = [];
+  oidcMode = "hang";
+  const abortable = await connect({ githubActionsOidc: true });
+  const stopper = new AbortController();
+  const creating = abortable.sandboxes.create(base, { signal: stopper.signal });
+  setTimeout(() => stopper.abort(), 10);
+  const abortedErr = await refusal(creating);
+  expect(abortedErr).toMatchObject({ code: "WAIT_ABORTED", effect: "none" });
+  expect(log.includes("provider create")).toBe(false);
+  await abortable.close();
+
+  // Custom non-default cloud.url never implicitly sends GitHub OIDC tokens, but works when explicit.
+  log = [];
+  oidcMode = "ok";
+  const customImplicit = await connect({ url: "https://custom.example.com" });
+  await (await customImplicit.sandboxes.create(base)).destroy();
+  await customImplicit.close();
+  expect(log.some((entry) => entry.includes("github-oidc"))).toBe(false);
+
+  log = [];
+
+  const customExplicit = await connect({
+    url: "https://custom.example.com",
+    githubActionsOidc: true,
+  });
+
+  await (await customExplicit.sandboxes.create(base)).destroy();
+  await customExplicit.close();
+  expect(log[0]).toBe("github-oidc GET https://custom.example.com");
+
+  // githubActionsOidc: false and cloud: false skip OIDC completely.
+  log = [];
+  oidcMode = "ok";
+  const disabled = await connect({ githubActionsOidc: false });
+  await (await disabled.sandboxes.create(base)).destroy();
+  await disabled.close();
+  expect(
+    log.filter((entry) => entry.startsWith("cloud") || entry.startsWith("github-oidc")),
+  ).toEqual([]);
+
+  // Static BEACHSIDE_TOKEN wins over Actions OIDC env vars.
+  log = [];
+  process.env.BEACHSIDE_TOKEN = apiToken;
+  const staticWins = await connect({});
+  await (await staticWins.sandboxes.create(base)).destroy();
+  await staticWins.close();
+  expect(log[0]).toBe("cloud GET /api/token");
+  expect(log.some((entry) => entry.includes("github-oidc"))).toBe(false);
+
+  // Explicit githubActionsOidc: true, cloud.org, or BEACHSIDE_ORG without OIDC env fails loudly on connect.
+  delete process.env.BEACHSIDE_TOKEN;
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  const missingErr = await refusal(connect({ githubActionsOidc: true }));
+  expect(missingErr.code).toBe("UNAUTHENTICATED");
+  expect(missingErr.message).toContain("id-token: write");
+
+  const missingForOrgOption = await refusal(connect({ org: "one" }));
+  expect(missingForOrgOption.code).toBe("UNAUTHENTICATED");
+  expect(missingForOrgOption.message).toContain("one");
+
+  process.env.BEACHSIDE_ORG = "one";
+  const missingForOrgEnv = await refusal(connect({}));
+  expect(missingForOrgEnv.code).toBe("UNAUTHENTICATED");
+  expect(missingForOrgEnv.message).toContain("one");
 });

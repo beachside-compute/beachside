@@ -10,6 +10,8 @@ import type { SandboxRecord } from "../src/store";
 
 const providerToken = "local-test-token-12345";
 const cloudSessionToken = "cloud-session-token-0123456789abcdef";
+const workflowToken = "bsw_workflow-broker-token-0123456789abcdef";
+const oidcRequestToken = "gh-actions-broker-oidc-request-0123456789";
 const localIssuerKey = "fixture-issuer-key-0123456789abcdef";
 const hostedJwtA = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEiLCJ0ZW5hbnQiOiJhIn0.sig-org-a-secret";
 const hostedJwtB = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEiLCJ0ZW5hbnQiOiJiIn0.sig-org-b-secret";
@@ -23,9 +25,11 @@ let dir: string;
 let provider: Awaited<ReturnType<typeof startFakeProviderServer>>;
 let cloudServer: ReturnType<typeof Bun.serve>;
 let otherCloudServer: ReturnType<typeof Bun.serve>;
+let githubOidcServer: ReturnType<typeof Bun.serve>;
 let hostedBrokerA: ReturnType<typeof Bun.serve>;
 let hostedBrokerB: ReturnType<typeof Bun.serve>;
 let localBroker: ReturnType<typeof Bun.serve>;
+let oidcStatus: "ok" | "not_trusted" | "ambiguous" = "ok";
 
 type Call = { server: string; method: string; path: string; auth: string | null; body: unknown };
 
@@ -104,6 +108,19 @@ beforeAll(async () => {
   hostedBrokerB = makeBrokerServer("hosted-b", hostedJwtB);
   localBroker = makeBrokerServer("local", localIssuerKey);
 
+  githubOidcServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.headers.get("authorization") !== `Bearer ${oidcRequestToken}`)
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+
+      const audience = new URL(request.url).searchParams.get("audience");
+
+      return Response.json({ value: `gh-oidc-jwt:${audience ?? ""}` });
+    },
+  });
+
   cloudServer = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -118,7 +135,40 @@ beforeAll(async () => {
 
       calls.push({ server: "cloud", method: request.method, path: pathname, auth, body });
 
-      if (auth !== `Bearer ${cloudSessionToken}`)
+      if (pathname === "/api/auth/github-oidc" && request.method === "POST") {
+        if (oidcStatus === "not_trusted")
+          return Response.json(
+            { error: { code: "workflow_not_trusted", message: "Workflow is not trusted." } },
+            { status: 403 },
+          );
+
+        if (oidcStatus === "ambiguous")
+          return Response.json(
+            { error: { code: "ambiguous_org", message: "Multiple orgs match." } },
+            { status: 409 },
+          );
+
+        return Response.json(
+          {
+            token: workflowToken,
+            expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+            org: { id: "org_alpha", slug: "alpha-labs", name: "Alpha Labs" },
+            role: "developer",
+            integrations: ["claude"],
+            workflow: {
+              repository: "acme/web",
+              workflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main",
+              workflowPath: ".github/workflows/ci.yml",
+              ref: "refs/heads/main",
+              event: "push",
+              runId: "777",
+            },
+          },
+          { headers: { "cache-control": "no-store" } },
+        );
+      }
+
+      if (auth !== `Bearer ${cloudSessionToken}` && auth !== `Bearer ${workflowToken}`)
         return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
 
       if (pathname === "/api/me")
@@ -207,6 +257,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await githubOidcServer.stop(true);
   await provider.stop(true);
   await cloudServer.stop(true);
   await otherCloudServer.stop(true);
@@ -218,6 +269,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   calls.length = 0;
+  oidcStatus = "ok";
   await fetch(new URL("/_test/reset", provider.url), {
     method: "POST",
     headers: { Authorization: `Bearer ${providerToken}`, "Content-Type": "application/json" },
@@ -280,8 +332,16 @@ async function cli(args: string[], env: Record<string, string> = {}) {
     child.exited,
   ]);
 
-  // Neither Cloud session tokens, minted broker JWTs, issuer keys nor grant tokens leak.
-  for (const secret of [cloudSessionToken, hostedJwtA, hostedJwtB, localIssuerKey, grantToken]) {
+  // Neither Cloud session tokens, workflow tokens, minted broker JWTs, issuer keys nor grant tokens leak.
+  for (const secret of [
+    cloudSessionToken,
+    workflowToken,
+    oidcRequestToken,
+    hostedJwtA,
+    hostedJwtB,
+    localIssuerKey,
+    grantToken,
+  ]) {
     expect(stdout).not.toContain(secret);
     expect(stderr).not.toContain(secret);
   }
@@ -700,4 +760,108 @@ test("broker ls reflects BEACHSIDE_BROKER precedence over BEACHSIDE_BROKER_URL a
       adminKey: false,
     },
   ]);
+});
+
+test("GitHub Actions OIDC resolves the hosted cloud broker with explicit opt-in on custom URLs, never implicitly leaks to custom URLs, and respects local precedence", async () => {
+  const oidcEnv = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: `${githubOidcServer.url.origin}/oidc`,
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidcRequestToken,
+    BEACHSIDE_STATE_DIR: join(dir, "local-state"),
+  };
+
+  // Custom BEACHSIDE_CLOUD_URL without explicit opt-in does NOT implicitly send OIDC tokens.
+  await writeConfig({});
+
+  const implicitCustom = await cli(
+    ["create", "--name", "oidc-custom-blocked", "--prepared", "fake-starter", "--grant", "claude"],
+    oidcEnv,
+  );
+
+  expect(implicitCustom.code).not.toBe(0);
+  expect(calls.some((call) => call.server === "cloud")).toBe(false);
+
+  // Explicit BEACHSIDE_ORG (or --broker cloud) exchanges OIDC and resolves hosted broker A.
+  const explicitEnv = { ...oidcEnv, BEACHSIDE_ORG: "alpha-labs" };
+
+  const created = await cli(
+    ["create", "--name", "oidc-box", "--prepared", "fake-starter", "--grant", "claude"],
+    explicitEnv,
+  );
+
+  expect(created.code, created.stderr).toBe(0);
+  expect(
+    calls.some((call) => call.server === "cloud" && call.path === "/api/auth/github-oidc"),
+  ).toBe(true);
+  expect(
+    calls.some(
+      (call) =>
+        call.server === "cloud" &&
+        call.path === "/api/orgs/org_alpha/broker/token" &&
+        call.auth === `Bearer ${workflowToken}`,
+    ),
+  ).toBe(true);
+  expect(calls.some((call) => call.server === "hosted-a" && call.path === "/v1/grants")).toBe(true);
+
+  const removed = await cli(["rm", "oidc-box"], explicitEnv);
+  expect(removed.code, removed.stderr).toBe(0);
+  expect(
+    calls.some((call) => call.server === "hosted-a" && call.path === `/v1/grants/${grantId}`),
+  ).toBe(true);
+
+  // Explicit --broker cloud fails loudly when workflow is not trusted or org is ambiguous.
+  oidcStatus = "not_trusted";
+
+  const untrusted = await cli(
+    [
+      "create",
+      "--name",
+      "oidc-fail",
+      "--prepared",
+      "fake-starter",
+      "--broker",
+      "cloud",
+      "--grant",
+      "claude",
+    ],
+    oidcEnv,
+  );
+
+  expect(untrusted.code).not.toBe(0);
+  expect(untrusted.stderr).toContain("not trusted");
+
+  oidcStatus = "ambiguous";
+
+  const ambiguous = await cli(
+    [
+      "create",
+      "--name",
+      "oidc-ambig",
+      "--prepared",
+      "fake-starter",
+      "--broker",
+      "cloud",
+      "--grant",
+      "claude",
+    ],
+    oidcEnv,
+  );
+
+  expect(ambiguous.code).not.toBe(0);
+  expect(ambiguous.stderr).toContain("BEACHSIDE_ORG");
+
+  // Existing self-hosted broker still takes precedence over OIDC cloud broker.
+  calls.length = 0;
+  oidcStatus = "ok";
+  await writeConfig({
+    brokers: { work: { url: localBroker.url.origin, issuerKey: localIssuerKey } },
+  });
+
+  const localBox = await cli(
+    ["create", "--name", "local-broker-box", "--prepared", "fake-starter", "--grant", "claude"],
+    explicitEnv,
+  );
+
+  expect(localBox.code, localBox.stderr).toBe(0);
+  expect(calls.some((call) => call.server === "local" && call.path === "/v1/grants")).toBe(true);
+  expect(calls.some((call) => call.server === "cloud")).toBe(false);
 });

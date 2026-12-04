@@ -40,7 +40,18 @@ The CLI sends the session only to the address that issued it, and never prints i
 
 ## In CI
 
-Set `BEACHSIDE_TOKEN` to an org API token from the API tokens card on the Credentials page, and the CLI uses it instead of a `beachside login` session: sandboxes it creates show in that org's fleet, and `create --grant` uses that org's broker. The token picks its own org. It is sent only to Beachside Cloud, never printed, and wins over a stored session while it is set.
+### GitHub Actions OIDC (no stored secret)
+
+In GitHub Actions jobs with `permissions: { id-token: write }`, the CLI automatically exchanges the job's GitHub OIDC token for a short-lived Beachside Cloud workflow token (`bsw_…`) when the workflow is trusted under **GitHub Actions** on your org's Credentials page:
+
+- Sandboxes created by the job appear in your org's fleet with workflow and run provenance.
+- `beachside create --grant <integration>` uses your org's hosted broker, scoped strictly to the integrations approved on that workflow policy.
+- No `BEACHSIDE_TOKEN` secret or `beachside login` session is needed. If your repository is linked to more than one org, set `BEACHSIDE_ORG` to the org slug or id.
+- If the workflow is not trusted by Beachside Cloud (`workflow_not_trusted`), implicit auto-detection silently falls back to local state unless you explicitly set `BEACHSIDE_ORG`, `"state": { "kind": "cloud" }`, or `--broker cloud`. Implicit auto-detection only contacts the default Beachside Cloud origin; custom `BEACHSIDE_CLOUD_URL` hosts require explicit opt-in.
+
+### Static org API token
+
+Set `BEACHSIDE_TOKEN` to an org API token from the API tokens card on the Credentials page, and the CLI uses it instead of a `beachside login` session or GitHub Actions OIDC: sandboxes it creates show in that org's fleet, and `create --grant` uses that org's broker. The token picks its own org. It is sent only to Beachside Cloud, never printed, and wins over a stored session or OIDC while it is set.
 
 ## Who you are and which org
 

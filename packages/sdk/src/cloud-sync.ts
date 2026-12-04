@@ -2,10 +2,14 @@ import {
   DEFAULT_CLOUD_URL,
   boundedLabels,
   cloudCause,
+  createGitHubOidcTokenProvider,
+  isGitHubActionsOidcAvailable,
+  isGitHubOidcNotTrustedError,
   observedReference,
   StateClient,
   StateClientError,
   type CloudRetryEvent,
+  type GitHubOidcTokenProvider,
   type ObservedSandboxRecord,
 } from "./reporting";
 import { BeachsideError } from "./resource";
@@ -14,13 +18,22 @@ import type { AdapterSandbox } from "./adapter-direct";
 
 /**
  * Beachside Cloud sync for SDK sandboxes. On with an org API token (`token`, else
- * `BEACHSIDE_TOKEN`), unless `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0`.
+ * `BEACHSIDE_TOKEN`), or via GitHub Actions OIDC when running in a trusted workflow, unless
+ * `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0`.
  */
 export type CloudSyncOptions = {
   /** Defaults to `BEACHSIDE_CLOUD_URL`, then Beachside Cloud. */
   url?: string;
   /** An org API token (`bst_…`); defaults to `BEACHSIDE_TOKEN`. */
   token?: string;
+  /** Beachside Cloud org slug or id for GitHub Actions OIDC; defaults to `BEACHSIDE_ORG`. */
+  org?: string;
+  /**
+   * Exchange the GitHub Actions OIDC token for a short-lived Beachside Cloud workflow token when
+   * no static token is set. Auto-detected by default; `true` requires OIDC and fails loudly if
+   * untrusted, `false` disables OIDC.
+   */
+  githubActionsOidc?: boolean;
   /** Retries after the first attempt of each call; defaults to 2. */
   retries?: number;
   /** The limit for each attempt; defaults to 4000 ms. */
@@ -89,15 +102,21 @@ const RecordName = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 const ProviderName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+type OidcMode = { provider: GitHubOidcTokenProvider; explicit: boolean };
+
 /** Register-first creates, confirms and deletes after destroy, with updates kept in memory. */
 export class CloudSync {
   private readonly pending = new Map<string, Pending>();
+  private oidcState: "pending" | "active" | "disabled";
 
   constructor(
     private readonly client: StateClient,
     private readonly provider: string,
     private readonly onPending?: (event: CloudPendingEvent) => void,
-  ) {}
+    private readonly oidc?: OidcMode,
+  ) {
+    this.oidcState = oidc && !oidc.explicit ? "pending" : "active";
+  }
 
   /** Held updates, by ref; resent with this connection's next cloud call. */
   pendingUpdates(): ReadonlyMap<string, Readonly<Pending>> {
@@ -106,12 +125,30 @@ export class CloudSync {
 
   /**
    * Registers a `creating` record before anything happens at the provider. A cloud that cannot
-   * be reached or refuses fails the create with effect `none`.
+   * be reached or refuses fails the create with effect `none`. Returns `null` when implicit
+   * GitHub Actions OIDC auto-detection finds that the workflow is not trusted by Beachside Cloud.
    */
   async register(
     labels: Record<string, string> = {},
     signal?: AbortSignal,
-  ): Promise<CloudRegistration> {
+  ): Promise<CloudRegistration | null> {
+    if (this.oidcState === "disabled") return null;
+
+    if (this.oidc && this.oidcState === "pending") {
+      try {
+        await this.oidc.provider.exchange(signal);
+        this.oidcState = "active";
+      } catch (cause) {
+        if (isGitHubOidcNotTrustedError(cause)) {
+          this.oidcState = "disabled";
+
+          return null;
+        }
+
+        throw registrationError(cause, true);
+      }
+    }
+
     const ref = `sbx_${random(26)}`;
     const named = labels["beachside.name"];
 
@@ -131,7 +168,8 @@ export class CloudSync {
       this.resend(),
     ]);
 
-    if (registered.status === "rejected") throw registrationError(registered.reason);
+    if (registered.status === "rejected")
+      throw registrationError(registered.reason, Boolean(this.oidc));
 
     return { ref, record };
   }
@@ -211,16 +249,38 @@ function asCloudError(cause: unknown): StateClientError {
     : new StateClientError("REFUSED", cause instanceof Error ? cause.message : String(cause));
 }
 
-function registrationError(cause: unknown): BeachsideError {
+function registrationError(cause: unknown, usingOidc = false): BeachsideError {
   const error = asCloudError(cause);
 
   if (error.code === "INTERRUPTED")
     return new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
 
+  if (usingOidc && error.errorCode === "ambiguous_org")
+    return new BeachsideError(
+      "CONFLICT",
+      "Multiple Beachside Cloud orgs match this repository; set BEACHSIDE_ORG or `cloud.org` to choose one",
+    );
+
+  if (usingOidc && error.errorCode === "workflow_not_trusted")
+    return new BeachsideError(
+      "FORBIDDEN",
+      "This GitHub Actions workflow is not trusted by Beachside Cloud; add it on the Credentials page, set BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`",
+    );
+
+  if (usingOidc && error.code === "NOT_FOUND")
+    return new BeachsideError(
+      "NOT_FOUND",
+      error.detail
+        ? `Beachside Cloud org or OIDC endpoint not found (${error.detail}); check BEACHSIDE_ORG, \`cloud.org\`, and BEACHSIDE_CLOUD_URL`
+        : "Beachside Cloud org or OIDC endpoint not found (404); check BEACHSIDE_ORG, `cloud.org`, and BEACHSIDE_CLOUD_URL",
+    );
+
   if (error.code === "UNAUTHENTICATED")
     return new BeachsideError(
       "UNAUTHENTICATED",
-      "Beachside Cloud refused the token; check BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`",
+      usingOidc
+        ? "Beachside Cloud refused GitHub Actions OIDC authentication; check `permissions: { id-token: write }`, set BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`"
+        : "Beachside Cloud refused the token; check BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`",
     );
 
   if (error.retryable)
@@ -235,7 +295,7 @@ function registrationError(cause: unknown): BeachsideError {
   );
 }
 
-/** The connection's sync, or null when it is off or there is no token. */
+/** The connection's sync, or null when it is off or no static token or GitHub Actions OIDC is available. */
 export function cloudSync(
   option: false | CloudSyncOptions | undefined,
   provider: string,
@@ -247,30 +307,86 @@ export function cloudSync(
   if (offValues.includes(env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "")) return null;
   const token = option?.token ?? env.BEACHSIDE_TOKEN;
 
-  if (!token) return null;
-  const retries = option?.retries ?? 2;
-  const timeoutMs = option?.timeoutMs ?? 4000;
+  const validateRetryOptions = () => {
+    const retries = option?.retries ?? 2;
+    const timeoutMs = option?.timeoutMs ?? 4000;
 
-  if (!Number.isSafeInteger(retries) || retries < 0 || retries > 10)
-    throw new BeachsideError(
-      "INVALID_ARGUMENT",
-      "cloud.retries must be a whole number from 0 to 10",
-    );
+    if (!Number.isSafeInteger(retries) || retries < 0 || retries > 10)
+      throw new BeachsideError(
+        "INVALID_ARGUMENT",
+        "cloud.retries must be a whole number from 0 to 10",
+      );
 
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
-    throw new BeachsideError("INVALID_ARGUMENT", "cloud.timeoutMs must be a positive whole number");
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
+      throw new BeachsideError(
+        "INVALID_ARGUMENT",
+        "cloud.timeoutMs must be a positive whole number",
+      );
 
-  const client: StateClient = new StateClient({
-    url: cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL)),
-    findOrg: async () => (await client.tokenInfo()).org.id,
-    token: () => token,
+    return { retries, timeoutMs };
+  };
+
+  if (token) {
+    const { retries, timeoutMs } = validateRetryOptions();
+
+    const client: StateClient = new StateClient({
+      url: cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL)),
+      findOrg: async () => (await client.tokenInfo()).org.id,
+      token: () => token,
+      retry: { attempts: retries + 1, timeoutMs },
+      ...(option?.onRetry && { onRetry: option.onRetry }),
+      ...(option?.fetch && { fetch: option.fetch }),
+      ...(signal && { signal }),
+    });
+
+    return new CloudSync(client, provider, option?.onPending);
+  }
+
+  if (option?.githubActionsOidc === false) return null;
+  const org = option?.org?.trim() || env.BEACHSIDE_ORG?.trim() || undefined;
+  const explicit = Boolean(option?.githubActionsOidc === true || org);
+
+  if (!isGitHubActionsOidcAvailable(env)) {
+    if (explicit)
+      throw new BeachsideError(
+        "UNAUTHENTICATED",
+        org
+          ? `Beachside Cloud org (${org}) is configured, but GitHub Actions OIDC is not available (set BEACHSIDE_TOKEN or add \`permissions: { id-token: write }\`)`
+          : "GitHub Actions OIDC is not available (ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN must be set with `permissions: { id-token: write }`)",
+      );
+
+    return null;
+  }
+
+  const url = cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
+
+  // Never implicitly send GitHub OIDC tokens to custom/non-default hosts without explicit opt-in.
+  if (!explicit && url !== new URL(DEFAULT_CLOUD_URL).origin) return null;
+
+  const { retries, timeoutMs } = validateRetryOptions();
+
+  const oidc = createGitHubOidcTokenProvider({
+    url,
+    ...(org && { org }),
+    env,
     retry: { attempts: retries + 1, timeoutMs },
     ...(option?.onRetry && { onRetry: option.onRetry }),
     ...(option?.fetch && { fetch: option.fetch }),
     ...(signal && { signal }),
   });
 
-  return new CloudSync(client, provider, option?.onPending);
+  const client = new StateClient({
+    url,
+    findOrg: (callSignal) => oidc.orgId(callSignal),
+    token: (callSignal) => oidc.token(callSignal),
+    cacheToken: false,
+    retry: { attempts: retries + 1, timeoutMs },
+    ...(option?.onRetry && { onRetry: option.onRetry }),
+    ...(option?.fetch && { fetch: option.fetch }),
+    ...(signal && { signal }),
+  });
+
+  return new CloudSync(client, provider, option?.onPending, { provider: oidc, explicit });
 }
 
 /**
@@ -327,6 +443,8 @@ export async function syncedCreate(
   if (signal?.aborted)
     throw new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
   const registration = await sync.register(labels, signal);
+
+  if (!registration) return create();
   let box: AdapterSandbox;
 
   try {
