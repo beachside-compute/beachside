@@ -14,11 +14,15 @@ const main = join(import.meta.dir, "..", "src", "main.ts");
 const fixture = join(import.meta.dir, "fake-adapter.ts");
 const providerToken = "local-test-token-12345";
 const sessionToken = "cloud-session-token-0123456789abcdef";
+const workflowToken = "bsw_workflow-secret-token-0123456789abcdef";
+const oidcRequestToken = "gh-actions-oidc-request-secret-0123456789";
 
 let root: string;
 let dir: string;
 let provider: Awaited<ReturnType<typeof startFakeProviderServer>>;
 let cloud: ReturnType<typeof Bun.serve>;
+let githubOidc: ReturnType<typeof Bun.serve>;
+let oidcExchangeResult: "ok" | "not_trusted" | "ambiguous" = "ok";
 
 type Seen = { method: string; path: string; kind?: string; status?: string; body: unknown };
 
@@ -68,6 +72,19 @@ beforeAll(async () => {
     testMode: true,
   });
 
+  githubOidc = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.headers.get("authorization") !== `Bearer ${oidcRequestToken}`)
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+
+      const audience = new URL(request.url).searchParams.get("audience");
+
+      return Response.json({ value: `gh-oidc-jwt:${audience ?? ""}` });
+    },
+  });
+
   cloud = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -86,7 +103,42 @@ beforeAll(async () => {
 
       seen.push(call);
 
-      if (request.headers.get("authorization") !== `Bearer ${sessionToken}`)
+      if (pathname === "/api/auth/github-oidc" && request.method === "POST") {
+        if (oidcExchangeResult === "not_trusted")
+          return Response.json(
+            { error: { code: "workflow_not_trusted", message: "Workflow is not trusted." } },
+            { status: 403 },
+          );
+
+        if (oidcExchangeResult === "ambiguous")
+          return Response.json(
+            { error: { code: "ambiguous_org", message: "Multiple orgs match." } },
+            { status: 409 },
+          );
+
+        return Response.json(
+          {
+            token: workflowToken,
+            expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+            org: { id: "org_one", slug: "one", name: "One" },
+            role: "developer",
+            integrations: ["openrouter"],
+            workflow: {
+              repository: "acme/web",
+              workflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main",
+              workflowPath: ".github/workflows/ci.yml",
+              ref: "refs/heads/main",
+              event: "push",
+              runId: "12345",
+            },
+          },
+          { headers: { "cache-control": "no-store" } },
+        );
+      }
+
+      const authHeader = request.headers.get("authorization");
+
+      if (authHeader !== `Bearer ${sessionToken}` && authHeader !== `Bearer ${workflowToken}`)
         return Response.json(
           { error: { code: "unauthenticated", message: "no" } },
           { status: 401 },
@@ -254,6 +306,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await githubOidc.stop(true);
   await cloud.stop(true);
   await provider.stop(true);
   await rm(root, { recursive: true, force: true });
@@ -271,6 +324,7 @@ beforeEach(async () => {
   historyRows = [];
   seq = 0;
   fail = () => undefined;
+  oidcExchangeResult = "ok";
   await writeConfig({ org: "org_one" });
 });
 
@@ -327,6 +381,8 @@ async function cli(args: string[], env: Record<string, string> = {}) {
   ]);
 
   expect(stdout + stderr).not.toContain(sessionToken);
+  expect(stdout + stderr).not.toContain(workflowToken);
+  expect(stdout + stderr).not.toContain(oidcRequestToken);
 
   return { code, stdout, stderr };
 }
@@ -615,4 +671,57 @@ test("logout removes cached records", async () => {
   expect((await cli(create)).code).toBe(0);
   expect((await cli(["logout"])).code).toBe(0);
   expect(await readdir(cacheDir()).catch(() => null)).toBeNull();
+});
+
+test("GitHub Actions OIDC signs the CLI into Cloud state automatically and falls back when untrusted", async () => {
+  await writeConfig({ org: null });
+
+  const oidcEnv = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: `${githubOidc.url.origin}/oidc`,
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidcRequestToken,
+  };
+
+  // Trusted workflow uses Cloud state store without beachside login or BEACHSIDE_TOKEN.
+  const created = await cli(create, oidcEnv);
+  expect(created.code, created.stderr).toBe(0);
+  expect(activeRows.get("org_one/sandbox/web")?.record).toMatchObject({ status: "created" });
+  expect(seen.some((call) => call.path === "/api/auth/github-oidc")).toBe(true);
+  expect(await cachedFiles()).toEqual(["web.json"]);
+
+  const removed = await cli(["rm", "web"], oidcEnv);
+  expect(removed.code, removed.stderr).toBe(0);
+  expect(activeRows.size).toBe(0);
+
+  // Untrusted workflow in implicit mode silently falls back to local FsStateStore.
+  seen = [];
+  oidcExchangeResult = "not_trusted";
+
+  const localFallback = await cli(
+    ["create", "--name", "local-ci", "--prepared", "fake-starter"],
+    oidcEnv,
+  );
+
+  expect(localFallback.code, localFallback.stderr).toBe(0);
+  expect(activeRows.size).toBe(0);
+  expect(await readdir(join(dir, ".config", "beachside", "state", "sandboxes"))).toEqual([
+    "local-ci.json",
+  ]);
+
+  // Explicit BEACHSIDE_ORG or state.kind: "cloud" fails loudly when untrusted.
+  const explicitOrg = await cli(["ls"], { ...oidcEnv, BEACHSIDE_ORG: "one" });
+  expect(explicitOrg.code).not.toBe(0);
+  expect(explicitOrg.stderr).toContain("not trusted");
+
+  await writeConfig({ org: null, state: { kind: "cloud" } });
+  const explicitState = await cli(["ls"], oidcEnv);
+  expect(explicitState.code).not.toBe(0);
+  expect(explicitState.stderr).toContain("not trusted");
+
+  // BEACHSIDE_CLOUD_REPORTING=0 skips OIDC completely.
+  await writeConfig({ org: null });
+  seen = [];
+  oidcExchangeResult = "ok";
+  const optedOut = await cli(["ls"], { ...oidcEnv, BEACHSIDE_CLOUD_REPORTING: "0" });
+  expect(optedOut.code, optedOut.stderr).toBe(0);
+  expect(seen).toEqual([]);
 });

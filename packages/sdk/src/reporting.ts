@@ -156,6 +156,8 @@ export class StateClientError extends Error {
     /** The cloud's own explanation, when it gave one. */
     readonly detail?: string,
     readonly retryAfterMs?: number,
+    /** The machine-readable error code returned by Beachside Cloud (e.g. `workflow_not_trusted`). */
+    readonly errorCode?: string,
   ) {
     super(message);
     this.name = "StateClientError";
@@ -214,9 +216,11 @@ export type StateClientOptions = {
   /** The org's id. */
   org?: string;
   /** Without `org`: finds the org's id once, when the first call needs it, such as from `tokenInfo`. */
-  findOrg?: () => string | Promise<string>;
-  /** The session or API token, read when the first call needs it. */
-  token: () => string | Promise<string>;
+  findOrg?: (signal?: AbortSignal) => string | Promise<string>;
+  /** The session, API, or workflow token. */
+  token: (signal?: AbortSignal) => string | Promise<string>;
+  /** Cache the first resolved token for the lifetime of this client (defaults to true; set false for refreshing tokens). */
+  cacheToken?: boolean;
   userAgent?: string;
   retry?: Partial<RetryPolicy>;
   /** Called before each retry of a call that is not `quiet`. */
@@ -241,17 +245,41 @@ const ErrorBody = z.object({
 
 const Written = z.object({ id: z.string().min(1), version: z.string().min(1) });
 
+const WorkflowTokenInfo = z.object({
+  repository: z.string(),
+  workflowRef: z.string(),
+  workflowPath: z.string(),
+  ref: z.string(),
+  event: z.string(),
+  runId: z.string(),
+  integrations: z.array(z.string()),
+});
+
 export type TokenInfo = {
   org: { id: string; slug: string; name: string };
   role: string;
   name: string;
+  workflow?: z.infer<typeof WorkflowTokenInfo>;
 };
 
 const TokenInfo = z.object({
   org: z.object({ id: z.string().min(1), slug: z.string(), name: z.string() }),
   role: z.string(),
   name: z.string(),
+  workflow: WorkflowTokenInfo.optional(),
 });
+
+export const FleetSandboxSource = z.object({
+  kind: z.literal("github_actions"),
+  repository: z.string(),
+  workflow: z.string(),
+  ref: z.string(),
+  event: z.string(),
+  runId: z.string(),
+  sha: z.string().optional(),
+});
+
+export type FleetSandboxSource = z.infer<typeof FleetSandboxSource>;
 
 export const FleetSandbox = z.object({
   id: z.string().min(1),
@@ -260,6 +288,7 @@ export const FleetSandbox = z.object({
   provider: z.string(),
   status: z.string(),
   user: z.object({ id: z.string(), name: z.string() }),
+  source: FleetSandboxSource.optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   lastSeenAt: z.string().nullable(),
@@ -291,6 +320,7 @@ function retryAfter(response: Response): number | undefined {
 async function failure(response: Response): Promise<StateClientError> {
   const body = ErrorBody.safeParse(await response.json().catch(() => undefined));
   const detail = body.data?.error.message?.slice(0, 200);
+  const errorCode = body.data?.error.code;
   const { status } = response;
 
   const code: StateClientErrorCode =
@@ -312,6 +342,7 @@ async function failure(response: Response): Promise<StateClientError> {
     status,
     detail,
     retryAfter(response),
+    errorCode,
   );
 }
 
@@ -401,10 +432,12 @@ export class StateClient {
   }
 
   /** The org's id; a failed lookup is asked again by the next call. */
-  orgId(): Promise<string> {
+  orgId(signal?: AbortSignal): Promise<string> {
     const { org, findOrg } = this.options;
     this.org ??= Promise.resolve()
-      .then(async () => org ?? (await findOrg?.()) ?? Promise.reject(new Error("No org given")))
+      .then(
+        async () => org ?? (await findOrg?.(signal)) ?? Promise.reject(new Error("No org given")),
+      )
       .catch((cause: unknown) => {
         this.org = undefined;
         throw cause;
@@ -413,19 +446,22 @@ export class StateClient {
     return this.org;
   }
 
-  private async orgPath(path: string): Promise<string> {
-    return `/api/orgs/${encodeURIComponent(await this.orgId())}${path}`;
+  private async orgPath(path: string, signal?: AbortSignal): Promise<string> {
+    return `/api/orgs/${encodeURIComponent(await this.orgId(signal))}${path}`;
   }
 
-  private recordPath(kind: StateRecordKind, ref?: string): Promise<string> {
+  private recordPath(kind: StateRecordKind, ref?: string, signal?: AbortSignal): Promise<string> {
     return this.orgPath(
       `/state/${kind}${ref === undefined ? "" : `/${encodeURIComponent(RecordRef.parse(ref))}`}`,
+      signal,
     );
   }
 
-  private async bearer(): Promise<string> {
+  private async bearer(signal?: AbortSignal): Promise<string> {
+    if (this.options.cacheToken === false) return this.options.token(signal);
+
     this.token ??= Promise.resolve()
-      .then(this.options.token)
+      .then(() => this.options.token(signal))
       .catch((cause: unknown) => {
         this.token = undefined;
         throw cause;
@@ -436,7 +472,7 @@ export class StateClient {
 
   /** One call under the retry policy; answers a response that is ok, or 404 when allowed. */
   private async call<T>(
-    path: () => string | Promise<string>,
+    path: (signal?: AbortSignal) => string | Promise<string>,
     init: {
       method?: string;
       body?: unknown;
@@ -447,8 +483,14 @@ export class StateClient {
     options: CallOptions = {},
   ): Promise<T> {
     const policy = { ...this.policy, ...options.retry };
-    const address = new URL(await path(), this.options.url);
-    const token = await this.bearer();
+
+    const effectiveSignal =
+      this.options.signal && options.signal
+        ? AbortSignal.any([this.options.signal, options.signal])
+        : (options.signal ?? this.options.signal);
+
+    const address = new URL(await path(effectiveSignal), this.options.url);
+    const token = await this.bearer(effectiveSignal);
 
     return withRetry(
       policy,
@@ -484,10 +526,7 @@ export class StateClient {
       },
       {
         onRetry: options.quiet ? undefined : this.options.onRetry,
-        signal:
-          this.options.signal && options.signal
-            ? AbortSignal.any([this.options.signal, options.signal])
-            : (options.signal ?? this.options.signal),
+        signal: effectiveSignal,
       },
     );
   }
@@ -508,7 +547,7 @@ export class StateClient {
     options?: CallOptions,
   ): Promise<{ id: string; record: ObservedSandboxRecord; version: string } | null> {
     return this.call(
-      () => this.recordPath(kind, ref),
+      (signal) => this.recordPath(kind, ref, signal),
       { allow404: true },
       async (response) => {
         if (response.status === 404) {
@@ -532,7 +571,7 @@ export class StateClient {
     options?: CallOptions,
   ): Promise<{ id: string; record: StateRecordPayload; version: string } | null> {
     return this.call(
-      () => this.recordPath(kind, ref),
+      (signal) => this.recordPath(kind, ref, signal),
       { allow404: true },
       async (response) => {
         if (response.status === 404) {
@@ -558,7 +597,7 @@ export class StateClient {
     options?: CallOptions,
   ): Promise<{ id: string; version: string }> {
     return this.call(
-      () => this.recordPath(kind, ref),
+      (signal) => this.recordPath(kind, ref, signal),
       {
         method: "PUT",
         body: { record: StateRecordPayload.parse(record) },
@@ -594,7 +633,7 @@ export class StateClient {
     const body = { record: ObservedSandboxRecord.parse(record) };
 
     return this.call(
-      () => this.recordPath(record.kind, ref),
+      (signal) => this.recordPath(record.kind, ref, signal),
       {
         method: "PUT",
         body,
@@ -616,7 +655,7 @@ export class StateClient {
     options?: CallOptions,
   ): Promise<void> {
     return this.call(
-      () => this.recordPath(kind, ref),
+      (signal) => this.recordPath(kind, ref, signal),
       {
         method: "DELETE",
         allow404: true,
@@ -635,7 +674,7 @@ export class StateClient {
 
     for (let start = 0; start < unique.length; start += 1000)
       await this.call(
-        () => this.orgPath("/state/sandbox/seen"),
+        (signal) => this.orgPath("/state/sandbox/seen", signal),
         { method: "POST", body: { refs: unique.slice(start, start + 1000) } },
         async (response) => {
           await response.body?.cancel();
@@ -660,8 +699,8 @@ export class StateClient {
     if (query.archived) search.set("archived", "1");
 
     return this.call(
-      async () => {
-        const base = await this.orgPath("/fleet");
+      async (signal) => {
+        const base = await this.orgPath("/fleet", signal);
 
         return search.size ? `${base}?${search}` : base;
       },
@@ -674,7 +713,7 @@ export class StateClient {
   /** Archives a row of the fleet by the cloud's id; the sandbox at the provider is untouched. */
   archive(id: string, options?: CallOptions): Promise<{ id: string; archivedAt: string }> {
     return this.call(
-      () => this.orgPath(`/sandboxes/${encodeURIComponent(id)}/archive`),
+      (signal) => this.orgPath(`/sandboxes/${encodeURIComponent(id)}/archive`, signal),
       { method: "POST", body: {} },
       async (response) =>
         z.object({ id: z.string(), archivedAt: z.string() }).parse(await response.json()),
@@ -695,7 +734,7 @@ export class StateClient {
     if (limit) query.set("limit", String(limit));
 
     return this.call(
-      async () => `${await this.recordPath(kind)}?${query}`,
+      async (signal) => `${await this.recordPath(kind, undefined, signal)}?${query}`,
       {},
       async (response) =>
         z
@@ -704,4 +743,275 @@ export class StateClient {
       options,
     );
   }
+}
+
+function defaultEnv(): Record<string, string | undefined> {
+  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+  return (
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
+  );
+}
+
+/** True when GitHub Actions OIDC request variables are present in the environment. */
+export function isGitHubActionsOidcAvailable(
+  env: Record<string, string | undefined> = defaultEnv(),
+): boolean {
+  return Boolean(
+    env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim() && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim(),
+  );
+}
+
+/**
+ * True when Beachside Cloud answered that this workflow is not trusted (`403 workflow_not_trusted`)
+ * or does not exist (`404`), so implicit auto-detect mode can fall back cleanly to local-only mode.
+ */
+export function isGitHubOidcNotTrustedError(cause: unknown): boolean {
+  return (
+    cause instanceof StateClientError &&
+    (cause.status === 404 || (cause.status === 403 && cause.errorCode === "workflow_not_trusted"))
+  );
+}
+
+const GitHubActionsOidcToken = z.object({ value: z.string().min(1) });
+
+const GitHubOidcExchangeResponse = z.object({
+  token: z.string().min(1),
+  expiresAt: z.iso.datetime({ offset: true }),
+  org: z.object({ id: z.string().min(1), slug: z.string(), name: z.string() }),
+  role: z.literal("developer"),
+  integrations: z.array(z.string()),
+  workflow: z.object({
+    repository: z.string(),
+    workflowRef: z.string(),
+    workflowPath: z.string(),
+    ref: z.string(),
+    event: z.string(),
+    runId: z.string(),
+  }),
+});
+
+export type GitHubOidcExchangeResult = z.infer<typeof GitHubOidcExchangeResponse>;
+
+export type GitHubOidcTokenProviderOptions = {
+  /** Beachside Cloud origin (used both as the OIDC audience and the exchange target). */
+  url: string;
+  /** Optional explicit org slug or id (`BEACHSIDE_ORG` or `cloud.org`). */
+  org?: string;
+  /** Environment containing `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`. */
+  env?: Record<string, string | undefined>;
+  /** Proactively refresh when within this many ms of `expiresAt`; defaults to 120_000 (2 minutes). */
+  refreshMarginMs?: number;
+  userAgent?: string;
+  retry?: Partial<RetryPolicy>;
+  onRetry?: (event: CloudRetryEvent) => void;
+  signal?: AbortSignal;
+  fetch?: typeof fetch;
+  /** Clock override for tests. */
+  now?: () => number;
+};
+
+const DEFAULT_OIDC_REFRESH_MARGIN_MS = 120_000;
+
+function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+
+  if (signal.aborted)
+    return Promise.reject(
+      new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"),
+    );
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () =>
+      reject(new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"));
+
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (cause: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(cause);
+      },
+    );
+  });
+}
+
+/**
+ * Exchanges a GitHub Actions OIDC token for a short-lived Beachside Cloud `bsw_` workflow token,
+ * caching the result, deduplicating concurrent exchanges, and proactively refreshing before expiry.
+ */
+export class GitHubOidcTokenProvider {
+  private cached?: GitHubOidcExchangeResult;
+  private inflight?: Promise<GitHubOidcExchangeResult>;
+  private readonly origin: string;
+  private readonly policy: RetryPolicy;
+  private readonly refreshMarginMs: number;
+  private readonly now: () => number;
+
+  constructor(private readonly options: GitHubOidcTokenProviderOptions) {
+    this.origin = new URL(options.url).origin;
+    this.policy = { ...DEFAULT_RETRY_POLICY, ...options.retry };
+    this.refreshMarginMs = options.refreshMarginMs ?? DEFAULT_OIDC_REFRESH_MARGIN_MS;
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  /** Returns the last cached exchange result without making any network calls. */
+  peek(): GitHubOidcExchangeResult | undefined {
+    return this.cached;
+  }
+
+  /** Returns a valid workflow token exchange result, refreshing automatically when near expiry. */
+  async exchange(signal?: AbortSignal): Promise<GitHubOidcExchangeResult> {
+    if (this.cached && Date.parse(this.cached.expiresAt) - this.now() > this.refreshMarginMs)
+      return this.cached;
+
+    if (!this.inflight) {
+      const pending = this.performExchange().finally(() => {
+        if (this.inflight === pending) this.inflight = undefined;
+      });
+
+      this.inflight = pending;
+    }
+
+    return raceSignal(this.inflight, signal);
+  }
+
+  /** Returns a valid `bsw_` workflow token. */
+  async token(signal?: AbortSignal): Promise<string> {
+    return (await this.exchange(signal)).token;
+  }
+
+  /** Returns the org id from the exchanged workflow token. */
+  async orgId(signal?: AbortSignal): Promise<string> {
+    return (await this.exchange(signal)).org.id;
+  }
+
+  private async requestGitHubOidcJwt(fetcher: typeof fetch): Promise<string> {
+    const env = this.options.env ?? defaultEnv();
+    const rawUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
+    const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
+
+    if (!rawUrl || !requestToken)
+      throw new StateClientError(
+        "UNAUTHENTICATED",
+        "GitHub Actions OIDC environment variables are not set; add `permissions: { id-token: write }`",
+      );
+
+    let address: URL;
+
+    try {
+      address = new URL(rawUrl);
+    } catch {
+      throw new StateClientError("REFUSED", "ACTIONS_ID_TOKEN_REQUEST_URL is not a valid URL");
+    }
+
+    address.searchParams.set("audience", this.origin);
+
+    return withRetry(
+      this.policy,
+      async (signal) => {
+        const response = await fetcher(address, {
+          method: "GET",
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${requestToken}`,
+          },
+          signal,
+          redirect: "error",
+        });
+
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403)
+            throw new StateClientError(
+              response.status === 401 ? "UNAUTHENTICATED" : "FORBIDDEN",
+              `GitHub Actions OIDC token request was refused (${response.status}); check \`permissions: { id-token: write }\``,
+              response.status,
+            );
+
+          throw new StateClientError(
+            response.status >= 500 || response.status === 429 ? "UNAVAILABLE" : "REFUSED",
+            `GitHub Actions OIDC endpoint answered ${response.status}`,
+            response.status,
+            undefined,
+            retryAfter(response),
+          );
+        }
+
+        const parsed = GitHubActionsOidcToken.safeParse(
+          await response.json().catch(() => undefined),
+        );
+
+        if (!parsed.success)
+          throw new StateClientError(
+            "REFUSED",
+            "GitHub Actions OIDC endpoint returned an unexpected response",
+            response.status,
+          );
+
+        return parsed.data.value;
+      },
+      {
+        onRetry: this.options.onRetry,
+        signal: this.options.signal,
+      },
+    );
+  }
+
+  private async performExchange(): Promise<GitHubOidcExchangeResult> {
+    const fetcher = this.options.fetch ?? fetch;
+    const oidcJwt = await this.requestGitHubOidcJwt(fetcher);
+    const exchangeUrl = new URL("/api/auth/github-oidc", this.origin);
+
+    const body = {
+      token: oidcJwt,
+      ...(this.options.org && { org: this.options.org }),
+    };
+
+    const result = await withRetry(
+      this.policy,
+      async (signal) => {
+        const response = await fetcher(exchangeUrl, {
+          method: "POST",
+          headers: {
+            accept: "application/json",
+            "content-type": "application/json",
+            ...(this.options.userAgent && { "user-agent": this.options.userAgent }),
+          },
+          body: JSON.stringify(body),
+          signal,
+          redirect: "error",
+        });
+
+        if (!response.ok) throw await failure(response);
+
+        try {
+          return GitHubOidcExchangeResponse.parse(await response.json());
+        } catch (cause) {
+          if (signal.aborted) throw cause;
+
+          throw new StateClientError(
+            "REFUSED",
+            `Beachside Cloud sent an answer this client does not understand (${response.status})`,
+            response.status,
+          );
+        }
+      },
+      {
+        onRetry: this.options.onRetry,
+        signal: this.options.signal,
+      },
+    );
+
+    this.cached = result;
+
+    return result;
+  }
+}
+
+export function createGitHubOidcTokenProvider(
+  options: GitHubOidcTokenProviderOptions,
+): GitHubOidcTokenProvider {
+  return new GitHubOidcTokenProvider(options);
 }

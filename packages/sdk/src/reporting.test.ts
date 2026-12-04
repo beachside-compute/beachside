@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import {
   cloudCause,
+  createGitHubOidcTokenProvider,
   describeRetry,
+  isGitHubActionsOidcAvailable,
+  isGitHubOidcNotTrustedError,
   StateClient,
   StateClientError,
   withRetry,
@@ -257,4 +260,131 @@ test("getRecord, putRecord and cursor fleet pagination handle full records and 4
     "GET https://cloud.example.com/api/orgs/org_one/state/snapshot/missing",
     "GET https://cloud.example.com/api/orgs/org_one/fleet?cursor=1733151600000.sbx_000&limit=25",
   ]);
+});
+
+test("GitHubOidcTokenProvider exchanges, caches, deduplicates, and proactively refreshes before expiry", async () => {
+  expect(isGitHubActionsOidcAvailable({})).toBe(false);
+  expect(
+    isGitHubActionsOidcAvailable({
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.github.test/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-req-token",
+    }),
+  ).toBe(true);
+
+  let now = Date.parse("2026-12-04T12:00:00.000Z");
+  let exchanges = 0;
+  const calls: Call[] = [];
+
+  const fetcher: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input);
+      calls.push({
+        method: init.method ?? "GET",
+        url,
+        headers: new Headers(init.headers),
+        body: init.body ? JSON.parse(String(init.body)) : null,
+      });
+
+      if (url.startsWith("https://oidc.github.test/token"))
+        return Response.json({ value: `gh-oidc-jwt-${exchanges + 1}` });
+
+      if (url === "https://cloud.example.com/api/auth/github-oidc") {
+        exchanges++;
+
+        return Response.json({
+          token: `bsw_token_${exchanges}`,
+          expiresAt: new Date(now + 15 * 60_000).toISOString(),
+          org: { id: "org_one", slug: "one", name: "One" },
+          role: "developer",
+          integrations: ["openrouter"],
+          workflow: {
+            repository: "acme/web",
+            workflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main",
+            workflowPath: ".github/workflows/ci.yml",
+            ref: "refs/heads/main",
+            event: "push",
+            runId: "12345",
+          },
+        });
+      }
+
+      return Response.json({ id: "sbx_abcdefghijklmnopqrst", version: "v1" }, { status: 201 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const provider = createGitHubOidcTokenProvider({
+    url: "https://cloud.example.com/some/path",
+    org: "one",
+    env: {
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.github.test/token?foo=bar",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-req-token",
+    },
+    fetch: fetcher,
+    retry: fast,
+    now: () => now,
+  });
+
+  // Concurrent calls deduplicate into a single OIDC + exchange round-trip.
+  const [first, second] = await Promise.all([provider.exchange(), provider.exchange()]);
+  expect(first.token).toBe("bsw_token_1");
+  expect(second.token).toBe("bsw_token_1");
+  expect(exchanges).toBe(1);
+  expect(calls[0]?.url).toBe(
+    "https://oidc.github.test/token?foo=bar&audience=https%3A%2F%2Fcloud.example.com",
+  );
+  expect(calls[0]?.headers.get("authorization")).toBe("Bearer gh-req-token");
+  expect(calls[1]?.body).toEqual({ token: "gh-oidc-jwt-1", org: "one" });
+
+  // Cached while more than 2 minutes remain.
+  now += 12 * 60_000;
+  expect(await provider.token()).toBe("bsw_token_1");
+  expect(exchanges).toBe(1);
+
+  // Within 2 minutes of expiry, refreshes automatically and StateClient picks up the new token.
+  now += 2 * 60_000;
+
+  const state = new StateClient({
+    url: "https://cloud.example.com",
+    findOrg: (signal) => provider.orgId(signal),
+    token: (signal) => provider.token(signal),
+    cacheToken: false,
+    fetch: fetcher,
+    retry: fast,
+  });
+
+  await state.register("ref-1", record);
+  expect(exchanges).toBe(2);
+  expect(calls.at(-1)?.headers.get("authorization")).toBe("Bearer bsw_token_2");
+});
+
+test("GitHubOidcTokenProvider classifies workflow_not_trusted and 404 distinctly from other refusals", async () => {
+  const env = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.github.test/token",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-req-token",
+  };
+
+  for (const [status, code, expectedNotTrusted] of [
+    [403, "workflow_not_trusted", true],
+    [404, "not_found", true],
+    [403, "org_disabled", false],
+    [409, "ambiguous_org", false],
+  ] as const) {
+    const fake = fakeFetch([
+      Response.json({ value: "gh-oidc-jwt" }),
+      Response.json({ error: { code, message: `err ${code}` } }, { status }),
+    ]);
+
+    const provider = createGitHubOidcTokenProvider({
+      url: "https://cloud.example.com",
+      env,
+      fetch: fake.fetch,
+      retry: fast,
+    });
+
+    const error = await rejection(provider.exchange());
+    expect(error.status).toBe(status);
+    expect(error.errorCode).toBe(code);
+    expect(isGitHubOidcNotTrustedError(error)).toBe(expectedNotTrusted);
+  }
 });
