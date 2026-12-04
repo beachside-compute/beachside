@@ -112,6 +112,13 @@ beforeAll(async () => {
         });
 
       if (pathname === "/api/auth/sign-out") return Response.json({ success: true });
+
+      if (pathname === "/api/token")
+        return Response.json({
+          org: { id: "org_one", slug: "one", name: "One" },
+          role: "developer",
+          name: "ci",
+        });
       const match = /^\/api\/orgs\/([^/]+)\/(.*)$/.exec(pathname);
 
       if (!match) return Response.json({ error: { code: "not_found" } }, { status: 404 });
@@ -364,6 +371,23 @@ test("signed-in CLI uses Beachside Cloud as its sole state store without writing
   expect((await cli(["rm", "web"])).code).toBe(0);
   expect(activeRows.size).toBe(0);
   expect((await providerSandboxes()).every((s) => s.state === "destroyed")).toBe(true);
+});
+
+test("an org API token in BEACHSIDE_TOKEN signs in without `beachside login`, for CI", async () => {
+  await writeConfig({ org: null });
+  const env = { BEACHSIDE_TOKEN: sessionToken };
+
+  expect((await cli(create, env)).code).toBe(0);
+  expect(activeRows.get("org_one/sandbox/web")?.record).toMatchObject({ status: "created" });
+  expect(seen.some((call) => call.path === "/api/token")).toBe(true);
+
+  expect((await cli(["rm", "web"], env)).code).toBe(0);
+  expect(activeRows.size).toBe(0);
+
+  const refused = await cli(["ls"], { BEACHSIDE_TOKEN: "bst_wrong" });
+  expect(refused.code).not.toBe(0);
+  expect(refused.stderr).toContain("refused BEACHSIDE_TOKEN");
+  expect(refused.stderr).not.toContain("bst_wrong");
 });
 
 test("when Cloud is unreachable, create and ls fail cleanly with local escape hatch hint", async () => {

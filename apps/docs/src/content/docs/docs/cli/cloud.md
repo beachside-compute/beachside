@@ -38,6 +38,10 @@ Like provider keys from `beachside init`, the session goes in `beachside.json`, 
 
 The CLI sends the session only to the address that issued it, and never prints it. A session lasts seven days and is extended each time you use it, so a CLI you use at least weekly stays signed in. The CLI names itself to the server with its version, OS and machine name, so you can tell its sessions apart.
 
+## In CI
+
+Set `BEACHSIDE_TOKEN` to an org API token from the API tokens card on the Credentials page, and the CLI uses it instead of a `beachside login` session: sandboxes it creates show in that org's fleet, and `create --grant` uses that org's broker. The token picks its own org. It is sent only to Beachside Cloud, never printed, and wins over a stored session while it is set.
+
 ## Who you are and which org
 
 ```sh
