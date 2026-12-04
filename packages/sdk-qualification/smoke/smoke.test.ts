@@ -50,7 +50,11 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
   const checks = new Map<CheckName, { status: CheckStatus; detail: string }>();
   const info = new Map<string, string>();
   const probe = new Map<string, string>();
-  const scrubber = new Scrubber(secretValues(process.env, entry?.secrets ?? []));
+
+  const scrubber = new Scrubber(
+    secretValues(process.env, [...(entry?.secrets ?? []), "BEACHSIDE_TOKEN"]),
+  );
+
   let cli: Cli;
   let work: string;
   let createdId: string | undefined;
@@ -119,7 +123,15 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
       ["HOME", home],
       ["XDG_CONFIG_HOME", process.env.SMOKE_XDG_CONFIG_HOME ?? join(work, "config")],
       ["BEACHSIDE_CONFIG", process.env.SMOKE_CONFIG ?? join(here, "beachside.json")],
-      ["BEACHSIDE_STATE_DIR", join(work, "state")],
+      // With an org API token the sandboxes go to that org's Beachside Cloud fleet, as in CI.
+      ...(process.env.BEACHSIDE_TOKEN
+        ? [
+            ["BEACHSIDE_TOKEN", process.env.BEACHSIDE_TOKEN],
+            ...(process.env.BEACHSIDE_CLOUD_URL
+              ? [["BEACHSIDE_CLOUD_URL", process.env.BEACHSIDE_CLOUD_URL] as const]
+              : []),
+          ]
+        : [["BEACHSIDE_STATE_DIR", join(work, "state")] as const]),
       ["BEACHSIDE_PROFILE", provider],
       ["BEACHSIDE_TELEMETRY", "0"],
       ...entry.env.flatMap((variable) => {
