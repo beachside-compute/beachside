@@ -16,6 +16,7 @@ import {
 } from "./reporting";
 import { BeachsideError } from "./resource";
 import type { SandboxReference } from "@beachside/adapter";
+import { z } from "zod";
 import type { AdapterSandbox } from "./adapter-direct";
 
 /**
@@ -106,10 +107,19 @@ const ProviderName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 type OidcMode = { provider: GitHubOidcTokenProvider; explicit: boolean };
 
+type RequestedResources = { vcpus?: number; memoryMiB?: number };
+
+/** The `resources` field of an adapter config, where it has one. */
+export const RequestedConfig = z.looseObject({
+  resources: z.strictObject({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
+});
+
 /** Register-first creates, confirms and deletes after destroy, with updates kept in memory. */
 export class CloudSync {
   private readonly pending = new Map<string, Pending>();
   private oidcState: "pending" | "active" | "disabled";
+  /** The size the connection's config asks for; reported when the sandbox's own is unknown. */
+  requested?: RequestedResources;
 
   constructor(
     private readonly client: StateClient,
@@ -421,12 +431,14 @@ export function trackSandbox(
   box: AdapterSandbox,
   sync: CloudSync,
   registration: CloudRegistration,
-): void {
+): Tracked {
   const key = identity(box.reference);
-  const entry = { sync, ref: registration.ref, name: registration.record.name };
+  const entry: Tracked = { sync, ref: registration.ref, name: registration.record.name };
 
   if (key) tracked.set(key, entry);
   else trackedHandles.set(box, entry);
+
+  return entry;
 }
 
 function trackedEntry(box: AdapterSandbox): Tracked | undefined {
@@ -443,18 +455,18 @@ export async function sandboxLifecycle(
   const entry = trackedEntry(box);
 
   if (!entry?.record || entry.record.status === status) return;
-  entry.record = { ...entry.record, status };
+  entry.record = { ...entry.record, status, reference: observedReference(box.reference) };
   await entry.sync.changed(entry.ref, entry.record);
 }
 
-/** The sandbox's size and region, read best-effort: a failed or slow inspect leaves the size out. */
-async function observeUsage(box: AdapterSandbox): Promise<SandboxUsage> {
+/** The sandbox's size and region, read best-effort: a failed or slow inspect falls back to the requested size. */
+async function observeUsage(box: AdapterSandbox, sync: CloudSync): Promise<SandboxUsage> {
   const observed = await box
     .inspect({ signal: AbortSignal.timeout(5000) })
     .then((info) => info.resources)
     .catch(() => null);
 
-  return sandboxUsage({ observed, reference: box.reference });
+  return sandboxUsage({ observed, requested: sync.requested, reference: box.reference });
 }
 
 /** After a confirmed destroy: delete the sandbox's record, if one was made here. */
@@ -494,11 +506,10 @@ export async function syncedCreate(
     throw error;
   }
 
-  trackSandbox(box, sync, registration);
-  const record = await sync.settle(registration, "created", box.reference, await observeUsage(box));
-  const entry = trackedEntry(box);
+  const entry = trackSandbox(box, sync, registration);
+  const usage = await observeUsage(box, sync);
 
-  if (entry) entry.record = record;
+  entry.record = await sync.settle(registration, "created", box.reference, usage);
 
   return box;
 }

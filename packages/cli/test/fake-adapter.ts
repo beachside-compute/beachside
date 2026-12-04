@@ -8,7 +8,9 @@ import {
   AdapterFilesystemError,
   bindAdapter,
   defineAdapter,
+  Preserve,
   type ExecInput,
+  type SandboxReference,
 } from "@beachside/adapter";
 import { AdapterImage } from "beachside";
 import { createFakeAdapter } from "@beachside-internal/provider-fake";
@@ -86,6 +88,70 @@ export const withSsh = bindAdapter(
   {},
   {},
 );
+
+/** A fixture observation of a fake sandbox in `state`. */
+function lifecycleObservation(reference: SandboxReference, state: "running" | "suspended") {
+  const unknown = { status: "unknown" as const, reason: "fixture" };
+
+  return {
+    reference,
+    state,
+    nativeState: state,
+    observedAt: new Date().toISOString(),
+    expires: unknown,
+    idleStop: unknown,
+    retention: unknown,
+    execution: unknown,
+  };
+}
+
+/** The fake adapter with native suspend and resume, and a `resources` config like Daytona's. */
+export const suspending = defineAdapter({
+  name: "fake",
+  displayName: "Fake test provider that suspends",
+  config: z.strictObject({
+    resources: z.strictObject({ vcpus: z.number(), memoryMiB: z.number() }).optional(),
+  }),
+  credentials: z.strictObject({}),
+  async connect({ host }) {
+    const session = await definition.connect({ config: {}, credentials: {}, host });
+
+    return {
+      ...session,
+      suspend: {
+        async prepare(input) {
+          return {
+            ...input,
+            intent: { action: "suspend" as const, preserve: Preserve.FILESYSTEM },
+          };
+        },
+        async submit(input) {
+          return {
+            reference: input.sandbox.reference,
+            preserve: Preserve.FILESYSTEM,
+            processes: "terminated" as const,
+            connections: "dropped" as const,
+            observation: lifecycleObservation(input.sandbox.reference, "suspended"),
+          };
+        },
+      },
+      resume: {
+        async prepare(input) {
+          return { ...input, intent: { action: "resume" as const } };
+        },
+        async submit(input) {
+          return {
+            reference: input.sandbox.reference,
+            execution: "fresh" as const,
+            executionIdentity: { status: "unknown" as const, reason: "fixture" },
+            connections: "dropped" as const,
+            observation: lifecycleObservation(input.sandbox.reference, "running"),
+          };
+        },
+      },
+    };
+  },
+});
 
 /** The fake adapter without image inspection, inventory or deletion, like boxd or Vercel. */
 export const plain = bindAdapter(

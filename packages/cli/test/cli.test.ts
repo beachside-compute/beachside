@@ -359,6 +359,52 @@ describe("beachside CLI against the fake provider", () => {
     expect(await fakeResources()).toHaveLength(1);
   });
 
+  test("suspend and resume record the status, and a suspended sandbox stays live", async () => {
+    await writeConfig({
+      default: "fake",
+      profiles: {
+        fake: {
+          module: fixture,
+          export: "suspending",
+          config: { resources: { vcpus: 2, memoryMiB: 4096 } },
+        },
+      },
+    });
+    await cli(["create", "--name", "web", "--prepared", "fake-starter"]);
+    const path = join(dir, "state", "sandboxes", "web.json");
+
+    expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
+      status: "created",
+      resources: { vcpus: 2, memoryMiB: 4096 },
+    });
+
+    expect(envelope(await cli(["suspend", "web", "--json"])).data).toMatchObject({
+      name: "web",
+      status: "suspended",
+    });
+    expect(JSON.parse(await readFile(path, "utf8")).status).toBe("suspended");
+
+    const suspendedAgain = await cli(["suspend", "web", "--json"]);
+
+    expect(envelope(suspendedAgain).error.code).toBe("CONFLICT");
+
+    const reused = await cli([
+      "create",
+      "--name",
+      "web",
+      "--prepared",
+      "fake-starter",
+      "--if-not-exists",
+      "--json",
+    ]);
+
+    expect(envelope(reused).data).toMatchObject({ name: "web", existing: true });
+
+    expect(envelope(await cli(["resume", "web", "--json"])).data.status).toBe("created");
+    expect(JSON.parse(await readFile(path, "utf8")).status).toBe("created");
+    expect(await fakeResources()).toHaveLength(1);
+  });
+
   test("limits.maxSandboxes stops create before any provider call", async () => {
     await writeConfig({
       default: "fake",

@@ -71,6 +71,7 @@ import {
 import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
+  RequestedConfig,
   sandboxLifecycle,
   syncedCreate,
   untrackSandbox,
@@ -4012,6 +4013,12 @@ export async function connectDirect<
     ("bound" in options ? observability : options).cloud,
     "bound" in options ? options.name : options.adapter.name,
   );
+
+  if (sync)
+    sync.requested =
+      "bound" in options
+        ? options.resources
+        : RequestedConfig.safeParse(options.config).data?.resources;
 
   const budget = connectionBudget("bound" in options ? observability : options, "connect");
 

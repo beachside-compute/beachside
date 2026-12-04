@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { defineAdapter, sandboxReference } from "@beachside/adapter";
+import {
+  bindAdapter,
+  defineAdapter,
+  Preserve,
+  sandboxReference,
+  type SandboxReference,
+} from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
 import type { CloudRetryEvent } from "./reporting";
 
@@ -16,7 +22,11 @@ let records: {
   labels: Record<string, string>;
   resources?: { vcpus: number; memoryMiB: number };
   region?: string;
+  reference?: { nativeId: string } | null;
 }[] = [];
+
+/** What the fake provider's inspect answers with. */
+let inspecting: "known" | "unknown" | "fail" = "known";
 
 /** How the fake cloud fails: every call, only confirms, only deletes, or a refused token. */
 let failing: "none" | "all" | "confirm" | "delete" | "token" = "none";
@@ -25,9 +35,25 @@ let failing: "none" | "all" | "confirm" | "delete" | "token" = "none";
 let oidcMode: "ok" | "not_trusted" | "not_found" | "ambiguous" | "hang" = "ok";
 let oidcExchanges = 0;
 
+/** A fixture observation of the sandbox in `state`. */
+function observed(reference: SandboxReference, state: "running" | "suspended") {
+  return {
+    reference,
+    state,
+    nativeState: state,
+    observedAt: new Date(0).toISOString(),
+    expires: { status: "unknown" as const, reason: "fixture" },
+    idleStop: { status: "unknown" as const, reason: "fixture" },
+    retention: { status: "unknown" as const, reason: "fixture" },
+    execution: { status: "unknown" as const, reason: "fixture" },
+  };
+}
+
 const adapter = defineAdapter({
   name: "fake",
-  config: z.strictObject({}),
+  config: z.strictObject({
+    resources: z.strictObject({ vcpus: z.number(), memoryMiB: z.number() }).optional(),
+  }),
   credentials: z.strictObject({}),
   async connect() {
     let next = 0;
@@ -48,23 +74,54 @@ const adapter = defineAdapter({
         return { id, reference, state: "running" as const };
       },
       async reopen(reference) {
-        return {
-          reference,
-          state: "running" as const,
-          nativeState: "running",
-          observedAt: new Date(0).toISOString(),
-          expires: { status: "unknown" as const, reason: "fixture" },
-          idleStop: { status: "unknown" as const, reason: "fixture" },
-          retention: { status: "unknown" as const, reason: "fixture" },
-          execution: { status: "unknown" as const, reason: "fixture" },
-        };
+        return observed(reference, "running");
       },
       async inspect(box) {
+        if (inspecting === "fail") throw new Error("inspect failed");
+
         return {
           id: box.id,
           state: "running" as const,
-          resources: { status: "known" as const, value: { vcpus: 2, memoryMiB: 4096 } },
+          resources:
+            inspecting === "known"
+              ? { status: "known" as const, value: { vcpus: 2, memoryMiB: 4096 } }
+              : { status: "unknown" as const, reason: "fixture" },
         };
+      },
+      suspend: {
+        async prepare(input) {
+          return {
+            ...input,
+            intent: { action: "suspend" as const, preserve: Preserve.FILESYSTEM },
+          };
+        },
+        async submit(input) {
+          log.push("provider suspend");
+
+          return {
+            reference: input.sandbox.reference,
+            preserve: Preserve.FILESYSTEM,
+            processes: "terminated" as const,
+            connections: "dropped" as const,
+            observation: observed(input.sandbox.reference, "suspended"),
+          };
+        },
+      },
+      resume: {
+        async prepare(input) {
+          return { ...input, intent: { action: "resume" as const } };
+        },
+        async submit(input) {
+          log.push("provider resume");
+
+          return {
+            reference: input.sandbox.reference,
+            execution: "fresh" as const,
+            executionIdentity: { status: "unknown" as const, reason: "fixture" },
+            connections: "dropped" as const,
+            observation: observed(input.sandbox.reference, "running"),
+          };
+        },
       },
       async destroy() {
         log.push("provider destroy");
@@ -82,6 +139,7 @@ const Sent = z.object({
     labels: z.record(z.string(), z.string()),
     resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).optional(),
     region: z.string().optional(),
+    reference: z.object({ nativeId: z.string() }).nullable().optional(),
   }),
 });
 
@@ -177,10 +235,11 @@ function connect(
   cloud: false | { url?: string; token?: string; org?: string; githubActionsOidc?: boolean } = {
     token: apiToken,
   },
+  config: { resources?: { vcpus: number; memoryMiB: number } } = {},
 ) {
   return Beachside.connect({
     adapter,
-    config: {},
+    config,
     credentials: {},
     cloud: cloud && {
       ...cloud,
@@ -208,6 +267,7 @@ beforeEach(() => {
   log = [];
   records = [];
   failing = "none";
+  inspecting = "known";
   oidcMode = "ok";
   oidcExchanges = 0;
   retries = [];
@@ -257,8 +317,62 @@ test("register first, then create, confirm, and delete after the destroy", async
     { status: "creating", labels: { team: "a" } },
     { status: "created", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
   ]);
-  expect(records[0]?.resources).toBeUndefined();
   expect(records[0]?.name).toMatch(/^sdk-[0-9a-z]{8}$/);
+});
+
+test("a confirmed suspend sends suspended and a resume sends created, with the current reference", async () => {
+  const client = await connect();
+  const box = await client.sandboxes.create(base);
+  records = [];
+  await box.suspend();
+  await box.resume();
+  await client.close();
+
+  expect(log.filter((entry) => entry.startsWith("provider ")).slice(-2)).toEqual([
+    "provider suspend",
+    "provider resume",
+  ]);
+  expect(records).toMatchObject([
+    { status: "suspended", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
+    { status: "created", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
+  ]);
+  expect(records.map((record) => record.reference?.nativeId)).toEqual([box.id, box.id]);
+});
+
+test("the requested size is sent when the sandbox's own is unknown or cannot be read", async () => {
+  for (const mode of ["unknown", "fail"] as const) {
+    inspecting = mode;
+    records = [];
+    const sized = await connect(undefined, { resources: { vcpus: 4, memoryMiB: 8192 } });
+    await sized.sandboxes.create(base);
+    await sized.close();
+
+    expect(records[1]).toMatchObject({
+      status: "created",
+      resources: { vcpus: 4, memoryMiB: 8192 },
+    });
+  }
+
+  records = [];
+
+  const bound = await Beachside.connect(
+    bindAdapter(adapter, { resources: { vcpus: 1, memoryMiB: 2048 } }, {}),
+    { cloud: { token: apiToken, timeoutMs: 200, fetch: cloudFetch } },
+  );
+
+  await bound.sandboxes.create(base);
+  await bound.close();
+
+  expect(records[1]).toMatchObject({ status: "created", resources: { vcpus: 1, memoryMiB: 2048 } });
+
+  records = [];
+  const unsized = await connect();
+
+  await unsized.sandboxes.create(base);
+  await unsized.close();
+
+  expect(records[1]?.status).toBe("created");
+  expect(records[1]?.resources).toBeUndefined();
 });
 
 test("a cloud that cannot be reached fails the create before the provider, with retries", async () => {
