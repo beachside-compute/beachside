@@ -6,7 +6,6 @@ import { join } from "node:path";
 import type { Json } from "@beachside/adapter";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { z } from "zod";
-import { main } from "../src/cli";
 import {
   MAX_ORG_CONFIG_BYTES,
   OrgConfigKind,
@@ -21,6 +20,7 @@ import { SandboxConfigRecord, SandboxRecord } from "../src/store";
 import golden from "./fixtures/org-config.golden.json";
 
 const fixture = join(import.meta.dir, "fake-adapter.ts");
+const mainEntry = join(import.meta.dir, "../src/main.ts");
 
 type CloudMock = {
   url: string;
@@ -314,17 +314,11 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
       token: fakeToken,
       testMode: true,
     });
-    process.env.BEACHSIDE_FAKE_URL = fakeServer.url.origin;
-    process.env.BEACHSIDE_FAKE_TOKEN = fakeToken;
-    process.env.BEACHSIDE_FAKE_HOMES = join(fakeRoot, "homes");
   });
 
   afterAll(async () => {
     await fakeServer.stop(true);
     await rm(fakeRoot, { recursive: true, force: true });
-    delete process.env.BEACHSIDE_FAKE_URL;
-    delete process.env.BEACHSIDE_FAKE_TOKEN;
-    delete process.env.BEACHSIDE_FAKE_HOMES;
   });
 
   const entryMeta = (version: number) => ({
@@ -362,7 +356,7 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
             module: "fake-org-adapter",
             export: "localShell",
             setup: ["org-base"],
-            envSets: ["staging"],
+            envSets: ["plain-env"],
           },
         },
         "org-guarded": {
@@ -389,6 +383,15 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
         },
       },
       env: {
+        "plain-env": {
+          ...entryMeta(5),
+          body: {
+            description: "Plain defaults",
+            values: {
+              APP_ENV: { kind: "plain", value: "staging" },
+            },
+          },
+        },
         staging: {
           ...entryMeta(5),
           body: {
@@ -437,31 +440,37 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
   }
 
   async function cli(args: string[], extraEnv: Record<string, string | undefined> = {}) {
-    let stdout = "";
-    let stderr = "";
+    const childEnv: Record<string, string> = {};
 
-    const code = await main(["--config", configPath(), ...args], {
-      cwd: dir,
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: home,
-        XDG_CACHE_HOME: join(home, ".cache"),
-        BEACHSIDE_CLOUD_URL: cloud.url,
-        BEACHSIDE_FAKE_DIR: home,
-        BEACHSIDE_FAKE_HOME: home,
-        ...extraEnv,
-      },
-      signal: new AbortController().signal,
-      stdin: async function* () {},
-      streams: {
-        stdout: (chunk) => {
-          stdout += chunk;
-        },
-        stderr: (chunk) => {
-          stderr += chunk;
-        },
-      },
+    Object.assign(childEnv, {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      XDG_CACHE_HOME: join(home, ".cache"),
+      BEACHSIDE_CLOUD_URL: cloud.url,
+      BEACHSIDE_FAKE_URL: fakeServer.url.origin,
+      BEACHSIDE_FAKE_TOKEN: fakeToken,
+      BEACHSIDE_FAKE_HOMES: join(fakeRoot, "homes"),
+      BEACHSIDE_FAKE_DIR: home,
+      BEACHSIDE_FAKE_HOME: home,
     });
+
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (v !== undefined) childEnv[k] = v;
+    }
+
+    const proc = Bun.spawn(["bun", mainEntry, "--config", configPath(), ...args], {
+        cwd: dir,
+        env: childEnv,
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
 
     return { code, stdout, stderr };
   }
@@ -490,6 +499,13 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
     expect(second.code).toBe(0);
     expect(cloud.gets).toBe(1);
     expect(envelope(second).data.envSets).toEqual([
+      expect.objectContaining({
+        name: "plain-env",
+        source: "org",
+        version: 5,
+        variables: 1,
+        grants: [],
+      }),
       expect.objectContaining({
         name: "staging",
         source: "org",
@@ -668,7 +684,7 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
         { name: "org-extra", source: "project" },
         { name: "local-step", source: "local" },
       ],
-      envSets: [{ name: "staging", source: "org", version: 5 }],
+      envSets: [{ name: "plain-env", source: "org", version: 5 }],
     });
 
     // When local maxSandboxes (1) is lower than org (2), min(org, local) = 1 blocks box-2.

@@ -206,6 +206,13 @@ const createFlags = {
     value: "path",
     description: "Read K=V lines into the sandbox environment (repeatable; --env wins)",
   },
+  "env-set": {
+    type: "string",
+    multiple: true,
+    value: "name",
+    description:
+      "Attach a named env set (variables and broker grants) from org config or beachside.json (repeatable)",
+  },
   build: {
     type: "boolean",
     description: "Build --image now if this provider needs a build and none is recorded",

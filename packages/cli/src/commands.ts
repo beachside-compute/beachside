@@ -56,12 +56,13 @@ import {
   type SetupRecord,
   type SetupRequest,
 } from "./setups";
-import { layeredEnvCatalog } from "./org-config";
+import { resolveEnvSets } from "./env-sets";
 import { updateConfig } from "./profiles";
 import {
   cacheRows,
   cacheTable,
   captureCache,
+  checkSetupCacheSecrets,
   deleteCaches,
   forgetCache,
   pruneLines,
@@ -206,8 +207,14 @@ type CreateRequest = {
   grant: GrantRequest | null;
   /** `--board` and its options: a beachbar token in the sandbox env. */
   board: BoardRequest | null;
+  /** `--env-set`: named env sets attached on the command line (in flag order). */
+  envSets: string[];
   /** Resolved named setup pins for `SandboxRecord.config.setups`. */
   setupPins?: SetupPin[];
+  /** Resolved named env-set pins for `SandboxRecord.config.envSets`. */
+  envSetPins?: NonNullable<SandboxConfigRecord["envSets"]>;
+  /** Keys in `request.env` that came from an env-set `ref` (deferred during clean cache builds). */
+  secretEnvKeys?: Set<string>;
 };
 
 /** Create flags a restore cannot honor: the snapshot fixes the image. */
@@ -253,17 +260,17 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
       "pass --network internet, or a provider allowlist that includes the board's Worker",
     );
 
-  if (grant && (flags.bool("cache") || flags.bool("refresh-cache")))
-    throw usage(
-      "--grant cannot be combined with --cache or --refresh-cache",
-      "a cache snapshot would keep the grant's token; build the cache without --grant",
-    );
-
   if (grant && network === "blocked")
     throw usage(
       "--grant needs a network that reaches the credential broker",
       "pass --network internet, or a provider allowlist that includes the broker",
     );
+
+  const envSets = flags
+    .strings("env-set")
+    .flatMap((value) => value.split(","))
+    .map((value) => value.trim())
+    .filter(Boolean);
 
   if (snapshot) {
     const conflicting = notWithSnapshot.find((name) => flags.has(name));
@@ -307,13 +314,16 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
     },
     grant,
     board,
+    envSets,
   };
 }
 
 /**
- * Resolve the setup a create asked for, before anything exists: the profile's default setups,
- * then `--setup` and `--setup-cmd`. A named setup's network becomes the default and must agree
- * with an explicit `--network`; its env joins the sandbox env under `--env`.
+ * Resolve setups and env sets before anything exists:
+ * - Setups: profile defaults, then `--setup` and `--setup-cmd`.
+ * - Env precedence (lowest to highest, later wins):
+ *   `setup.env` -> profile `envSets` -> `--env-set` -> `--env-file` -> `--env`.
+ * - Broker grants: profile `envSets`, `--env-set` flags, and `--grant` flags merge into one call.
  */
 async function prepareSetup(
   session: Session,
@@ -324,16 +334,44 @@ async function prepareSetup(
   const org = await session.orgConfig();
   const { cwd, env } = session.ctx;
   const known = await catalog(loaded, cwd, env, org);
+  const profile = request.snapshot ? null : await session.profile();
+  const cliEnv = request.env;
 
-  if (!request.noDefaultSetup && !request.snapshot) {
-    const profile = await session.profile();
+  const resolvedEnvSets = await resolveEnvSets(
+    session,
+    profile?.envSets ?? [],
+    request.envSets,
+    request.grant,
+  );
+
+  if (resolvedEnvSets.grant && request.network === "blocked")
+    throw usage(
+      "broker grants need a network that reaches the credential broker",
+      "pass --network internet, or a provider allowlist that includes the broker",
+    );
+
+  request.grant = resolvedEnvSets.grant;
+  request.envSetPins = resolvedEnvSets.pins;
+
+  const secretKeys = new Set<string>();
+
+  for (const key of Object.keys(resolvedEnvSets.secretEnv))
+    if (!(key in cliEnv)) secretKeys.add(key);
+
+  if (secretKeys.size > 0) request.secretEnvKeys = secretKeys;
+
+  if (!request.noDefaultSetup && !request.snapshot && profile) {
     const defaults = profile.setup ?? [];
 
     // Profile defaults first, then the project's; each setup runs once.
     request.setup.defaults = [...new Set([...defaults, ...known.projectDefaults])];
   }
 
-  if (!hasSetupRequest(request.setup)) return null;
+  if (!hasSetupRequest(request.setup)) {
+    request.env = { ...resolvedEnvSets.allEnv, ...cliEnv };
+
+    return null;
+  }
 
   const resolved = await resolveSetupRequest(request.setup, known, cwd, env, (key, message) =>
     session.noteOnce(key, message),
@@ -351,6 +389,8 @@ async function prepareSetup(
     request.network = resolved.network.value;
   }
 
+  checkSetupCacheSecrets(resolved, request.cache);
+
   const setupEnv: Record<string, string> = {};
 
   for (const [key, value] of Object.entries(resolved.env))
@@ -359,7 +399,7 @@ async function prepareSetup(
       `setup env ${key}`,
     );
 
-  request.env = { ...setupEnv, ...request.env };
+  request.env = { ...setupEnv, ...resolvedEnvSets.allEnv, ...cliEnv };
 
   return resolved;
 }
@@ -602,10 +642,6 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       "remove some with `beachside rm`, or raise limits.maxSandboxes in beachside.json",
     );
 
-  const loaded = await session.config();
-  const org = await session.orgConfig();
-  const envCatalog = layeredEnvCatalog(loaded, org);
-
   const profilePin =
     profile.source === "org" && profile.version !== undefined
       ? ({ name: profile.name, source: "org", version: profile.version } as const)
@@ -613,22 +649,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
         ? ({ name: profile.name, source: "local" } as const)
         : undefined;
 
-  const envSetPins: NonNullable<SandboxConfigRecord["envSets"]> = [];
-
-  for (const name of profile.envSets ?? []) {
-    const entry = envCatalog.get(name);
-
-    if (!entry)
-      throw usage(
-        `Profile ${profile.name} references unknown env set ${name}`,
-        "define it in org config or under env in beachside.json",
-      );
-
-    if (entry.source === "org" && entry.version !== undefined)
-      envSetPins.push({ name, source: "org", version: entry.version });
-    else envSetPins.push({ name, source: "local" });
-  }
-
+  const envSetPins = request.envSetPins ?? [];
   const setupPins = request.setupPins?.length ? request.setupPins : undefined;
   let configPin: SandboxConfigRecord | undefined;
 
@@ -1061,6 +1082,11 @@ type Caching = {
   startedAt: number;
   /** What the sandbox record shows, once known. */
   outcome?: NonNullable<SetupRecord["cache"]>;
+  /**
+   * When building a cache without `cache.secrets: "allow"`, env-set `ref` values and broker grants
+   * are withheld from the scratch build sandbox and injected on post-capture restore before startup.
+   */
+  deferred?: { fullEnv: Record<string, string>; grant: GrantRequest | null };
 };
 
 /**
@@ -1080,12 +1106,10 @@ async function prepareCaching(
 
   if (!wanted) return null;
 
-  // A cache snapshot would keep the grant's or board's token and hand it to later sandboxes.
-  if (request.grant || request.board) {
+  // A cache snapshot would keep the board's token and hand it to later sandboxes.
+  if (request.board) {
     if (setup?.cache !== undefined)
-      session.ctx.out.note(
-        `setup cache skipped: a sandbox with ${request.grant ? "--grant" : "--board"} is never cached`,
-      );
+      session.ctx.out.note("setup cache skipped: a sandbox with --board is never cached");
 
     return null;
   }
@@ -1107,6 +1131,13 @@ async function prepareCaching(
   const plan = await planCache(session, client, profile, setup, request.cache, inputs);
 
   if (!plan) return null;
+
+  if (request.grant && !(await client.capabilities()).createEnv)
+    throw new CliError(
+      "UNSUPPORTED",
+      `broker grants need sandbox-wide env, which ${profile.provider} does not support`,
+      "use a provider that does, or pass the grant's variables to each command with --env",
+    );
 
   const original: Caching["original"] = {};
 
@@ -1149,8 +1180,30 @@ function useLookup(session: Session, request: CreateRequest, caching: Caching): 
     return;
   }
 
+  const hasSecretsOrGrants = Boolean(
+    request.grant || (request.secretEnvKeys && request.secretEnvKeys.size > 0),
+  );
+
+  if (hasSecretsOrGrants) {
+    if (plan.secretsAllowed) {
+      session.ctx.out.note(
+        `warning: setup ${plan.setup} has cache.secrets = "allow"; secrets and grants will be present during the cache build (ensure setup steps do not persist them into the shared snapshot)`,
+      );
+    } else {
+      caching.deferred = { fullEnv: { ...request.env }, grant: request.grant };
+
+      const cleanEnv: Record<string, string> = {};
+
+      for (const [key, value] of Object.entries(request.env))
+        if (!request.secretEnvKeys?.has(key)) cleanEnv[key] = value;
+
+      request.env = cleanEnv;
+      request.grant = null;
+    }
+  }
+
   session.ctx.out.note(
-    `setup ${plan.setup}: ${lookup.previous ? "rebuilding" : "building"} the cache`,
+    `setup ${plan.setup}: ${lookup.previous ? "rebuilding" : "building"} the cache${caching.deferred ? " in a clean scratch sandbox (secrets and grants will be injected on restore)" : ""}`,
   );
 }
 
@@ -1775,6 +1828,19 @@ function cacheCapture(
       caching.outcome = { status: "skipped", key: plan.key };
       const reason = describeError(cause).message;
 
+      if (caching.deferred) {
+        await box.destroy().catch(() => undefined);
+        const store = await session.store();
+
+        await store.remove("sandbox", created.record.name).catch(() => undefined);
+
+        throw new CliError(
+          "UNAVAILABLE",
+          `setup ${plan.setup}: cache capture failed while secrets/grants were deferred (${reason})`,
+          "retry the create, or pass --no-cache to run without setup caching",
+        );
+      }
+
       // A capture can stop its source and fail before restarting it; startup would then fail too.
       const state = await box
         .inspect()
@@ -1799,24 +1865,76 @@ function cacheCapture(
       `setup ${plan.setup}: cache saved as ${captured.record.name} in ${shortDuration(captured.seconds)} (setup took ${shortDuration(buildSeconds)})`,
     );
 
-    if (captured.result.source.state === "running") return;
+    const mustRestore = Boolean(caching.deferred) || captured.result.source.state !== "running";
 
-    out.note(`setup ${plan.setup}: the capture stopped the sandbox; continuing from the new cache`);
+    if (!mustRestore) return;
 
-    const fresh = await restoreSnapshot(
-      session,
-      created.client,
-      captured.record,
-      createInput(request),
-    );
+    if (caching.deferred)
+      out.note(
+        `setup ${plan.setup}: restoring sandbox from new cache with full env and broker grants`,
+      );
+    else
+      out.note(
+        `setup ${plan.setup}: the capture stopped the sandbox; continuing from the new cache`,
+      );
+
+    const restoreRequest: CreateRequest = caching.deferred
+      ? { ...request, env: { ...caching.deferred.fullEnv }, grant: caching.deferred.grant }
+      : request;
+
+    const restoreInput = createInput(restoreRequest);
+    let acquired: AcquiredGrant | undefined;
+
+    if (caching.deferred?.grant) {
+      const taken = Object.keys(restoreInput.env ?? {});
+
+      acquired = await acquireGrant(
+        session,
+        caching.deferred.grant,
+        `beachside ${created.record.name}`,
+      );
+
+      const clash = Object.keys(acquired.grant.env).find((name) => taken.includes(name));
+
+      if (clash) {
+        await acquired.grant.revoke(AbortSignal.timeout(15_000)).catch(() => undefined);
+        await box.destroy().catch(() => undefined);
+
+        throw usage(
+          `env variable ${clash} would replace the variable broker grant sets`,
+          `drop ${clash} so the grant can supply it`,
+        );
+      }
+
+      restoreInput.env = { ...restoreInput.env, ...acquired.grant.env };
+    }
+
+    let fresh: SandboxHandle<true>;
+
+    try {
+      fresh = await restoreSnapshot(session, created.client, captured.record, restoreInput);
+    } catch (cause) {
+      if (acquired) await acquired.grant.revoke(AbortSignal.timeout(15_000)).catch(() => undefined);
+      throw cause;
+    }
 
     await box.destroy().catch((cause: unknown) => {
-      out.note(`could not remove the stopped source sandbox (${describeError(cause).message})`);
+      out.note(`could not remove the scratch sandbox (${describeError(cause).message})`);
     });
+
+    const previous = { ...created.record };
+
     created.box = fresh;
     created.record.reference = fresh.reference;
     created.record.image = `snapshot:${captured.record.name}`;
-    await saveRecord(session, created.record);
+
+    if (acquired) created.record.grant = acquired.record;
+
+    const store = await session.store();
+    const current = await store.get("sandbox", created.record.name);
+
+    if (current && sameSandbox(current.record, previous))
+      await store.update("sandbox", created.record.name, created.record, current.version);
 
     return fresh;
   };
