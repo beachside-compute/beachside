@@ -46,12 +46,68 @@ export const ProfileConfig = z
       .array(SetupName)
       .optional()
       .describe("Named setups every create with this profile runs first"),
+    /** Named env sets every create with this profile attaches. */
+    envSets: z
+      .array(SetupName)
+      .optional()
+      .describe("Named env sets every create with this profile attaches"),
   })
   .refine((profile) => profile.provider || profile.module, {
     message: "A profile needs a provider or a module",
   });
 
 export type ProfileConfig = z.infer<typeof ProfileConfig>;
+
+export const EnvValueConfig = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("plain"),
+    value: z.string().max(8192),
+  }),
+  z.strictObject({
+    kind: z.literal("ref"),
+    ref: z.string().min(1).max(512),
+  }),
+]);
+
+export type EnvValueConfig = z.infer<typeof EnvValueConfig>;
+
+export const EnvGrantConfig = z
+  .strictObject({
+    integration: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+    baseUrlEnv: z
+      .string()
+      .regex(/^[A-Z_][A-Z0-9_]{0,63}$/)
+      .optional(),
+    apiKeyEnv: z
+      .string()
+      .regex(/^[A-Z_][A-Z0-9_]{0,63}$/)
+      .optional(),
+  })
+  .refine(
+    (grant) => (grant.baseUrlEnv === undefined) === (grant.apiKeyEnv === undefined),
+    "Specify both baseUrlEnv and apiKeyEnv, or neither",
+  )
+  .refine(
+    (grant) => grant.baseUrlEnv === undefined || grant.baseUrlEnv !== grant.apiKeyEnv,
+    "baseUrlEnv and apiKeyEnv must be different variable names",
+  );
+
+export type EnvGrantConfig = z.infer<typeof EnvGrantConfig>;
+
+export const EnvSetConfig = z.strictObject({
+  description: z.string().max(500).optional(),
+  values: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/), EnvValueConfig),
+  grants: z
+    .array(EnvGrantConfig)
+    .max(32)
+    .refine(
+      (grants) => new Set(grants.map((grant) => grant.integration)).size === grants.length,
+      "List each broker integration at most once",
+    )
+    .optional(),
+});
+
+export type EnvSetConfig = z.infer<typeof EnvSetConfig>;
 
 export const BrokerName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 
@@ -118,6 +174,13 @@ export const CliConfig = z.strictObject({
     .record(z.string(), ProfileConfig)
     .optional()
     .describe("Named adapter setups: a provider or module, its config and credentials"),
+  /** Personal local credential bindings for org profiles, written by `beachside init --for`. */
+  profileCredentials: z
+    .record(z.string(), z.record(z.string(), z.string()))
+    .optional()
+    .describe(
+      "Personal local credential bindings for org profiles (written by `beachside init --for <org-profile>`)",
+    ),
   state: z
     .union([
       z.strictObject({ kind: z.literal("fs"), dir: z.string().min(1).optional() }),
@@ -145,6 +208,11 @@ export const CliConfig = z.strictObject({
     .record(SetupName, SetupConfig)
     .optional()
     .describe("Named setup steps for --setup <name>"),
+  /** Named environment variable sets and broker grants for `--env-set <name>`. */
+  env: z
+    .record(SetupName, EnvSetConfig)
+    .optional()
+    .describe("Named environment variable sets and broker grants"),
   brokers: z
     .record(BrokerName, BrokerConfig)
     .optional()
@@ -205,6 +273,10 @@ export type LoadedConfig = {
 
 export function configHome(env: Env): string {
   return join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "beachside");
+}
+
+export function cacheHome(env: Env): string {
+  return join(env.XDG_CACHE_HOME || join(env.HOME || homedir(), ".cache"), "beachside");
 }
 
 export function expandHome(path: string, env: Env): string {

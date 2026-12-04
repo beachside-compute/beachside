@@ -11,6 +11,7 @@ import {
 } from "beachside";
 import { z } from "zod";
 import { expandHome, readProjectSetups, type Env, type LoadedConfig } from "./config";
+import type { OrgConfigState } from "./org-config";
 import { CliError, usage, type Output } from "./output";
 import { parseDuration } from "./units";
 
@@ -89,6 +90,11 @@ export const SetupConfig = z.strictObject({
 
 export type SetupConfig = z.infer<typeof SetupConfig>;
 
+export type SetupPin =
+  | { name: string; source: "org"; version: number }
+  | { name: string; source: "local" }
+  | { name: string; source: "project" };
+
 /** What a create asked for, resolved: steps ready for the SDK plus what they need. */
 export type CliSetup = {
   /** What was asked for, in order: named setups, file paths and `cmd` for --setup-cmd. */
@@ -104,6 +110,8 @@ export type CliSetup = {
   digest: string | null;
   /** The request with file paths made absolute, so `beachside setup <sandbox>` can replay it. */
   request: SetupRequest;
+  /** Named setups resolved for this run (including extends), for SandboxRecord.config pinning. */
+  pins: SetupPin[];
 };
 
 export type SetupRequest = {
@@ -139,13 +147,24 @@ export function hasSetupRequest(request: SetupRequest): boolean {
   );
 }
 
-/** Named setups from the config, plus those in the project's `.beachside/setup.json`. */
+export type SetupCatalogEntry = {
+  config: SetupConfig;
+  dir: string;
+  origin: string;
+  source: "org" | "local" | "project";
+  version?: number;
+  shadows?: { source: "org" | "local"; version?: number };
+};
+
+/** Named setups layered `org` -> local `beachside.json` -> checkout `.beachside/setup.json`. */
 export type SetupCatalog = {
-  entries: Map<string, { config: SetupConfig; dir: string; origin: string }>;
+  entries: Map<string, SetupCatalogEntry>;
   /** The project file's `default` setups, run after the profile's. */
   projectDefaults: string[];
   /** A project file that was found but not read, because project setups are off. */
   ignoredProjectFile?: string;
+  /** Reason org config could not be loaded when signed in and unreachable/unpulled. */
+  orgUnavailable?: string;
 };
 
 /** `.beachside/setup.json`: setups that live with a repository. */
@@ -178,18 +197,51 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-export async function catalog(loaded: LoadedConfig, cwd: string, env: Env): Promise<SetupCatalog> {
+export async function catalog(
+  loaded: LoadedConfig,
+  cwd: string,
+  env: Env,
+  orgConfig?: OrgConfigState,
+): Promise<SetupCatalog> {
   const entries: SetupCatalog["entries"] = new Map();
+  const orgUnavailable = orgConfig?.status === "unavailable" ? orgConfig.reason : undefined;
 
-  for (const [name, config] of Object.entries(loaded.value.setups ?? {}))
-    entries.set(name, { config, dir: loaded.dir, origin: loaded.path });
+  if (orgConfig?.status === "loaded") {
+    for (const [name, entry] of Object.entries(orgConfig.bundle.setups))
+      entries.set(name, {
+        config: entry.body,
+        dir: cwd,
+        origin: "org",
+        source: "org",
+        version: entry.version,
+      });
+  }
+
+  for (const [name, config] of Object.entries(loaded.value.setups ?? {})) {
+    const taken = entries.get(name);
+
+    const entry: SetupCatalogEntry = {
+      config,
+      dir: loaded.dir,
+      origin: loaded.path,
+      source: "local",
+    };
+
+    if (taken?.source === "org") entry.shadows = { source: "org", version: taken.version };
+    entries.set(name, entry);
+  }
 
   const file = await findProjectFile(cwd);
 
-  if (!file) return { entries, projectDefaults: [] };
+  if (!file) return { entries, projectDefaults: [], ...(orgUnavailable && { orgUnavailable }) };
 
   if (!readProjectSetups(loaded, env))
-    return { entries, projectDefaults: [], ignoredProjectFile: file };
+    return {
+      entries,
+      projectDefaults: [],
+      ignoredProjectFile: file,
+      ...(orgUnavailable && { orgUnavailable }),
+    };
 
   let parsed: z.infer<typeof ProjectSetupFile>;
 
@@ -210,15 +262,23 @@ export async function catalog(loaded: LoadedConfig, cwd: string, env: Env): Prom
   for (const [name, config] of Object.entries(parsed.setups ?? {})) {
     const taken = entries.get(name);
 
-    if (taken)
-      throw usage(
-        `Setup ${name} is defined in both ${taken.origin} and ${file}`,
-        "rename one of them",
-      );
-    entries.set(name, { config, dir, origin: file });
+    const entry: SetupCatalogEntry = {
+      config,
+      dir,
+      origin: file,
+      source: "project",
+    };
+
+    if (taken && (taken.source === "org" || taken.source === "local"))
+      entry.shadows = { source: taken.source, version: taken.version };
+    entries.set(name, entry);
   }
 
-  return { entries, projectDefaults: parsed.default ?? [] };
+  return {
+    entries,
+    projectDefaults: parsed.default ?? [],
+    ...(orgUnavailable && { orgUnavailable }),
+  };
 }
 
 const filePrefix = /^(\.\.?\/|~\/)/;
@@ -326,6 +386,7 @@ export async function resolveSetupRequest(
   known: SetupCatalog,
   cwd: string,
   env: Env,
+  onShadow?: (key: string, message: string) => void,
 ): Promise<CliSetup> {
   const replay: SetupRequest = {
     setups: [],
@@ -342,6 +403,7 @@ export async function resolveSetupRequest(
     env: {},
     digest: null,
     request: replay,
+    pins: [],
   };
 
   const seen = new Set<string>();
@@ -355,7 +417,13 @@ export async function resolveSetupRequest(
 
     const entry = known.entries.get(name);
 
-    if (!entry)
+    if (!entry) {
+      if (known.orgUnavailable)
+        throw new CliError(
+          "UNAVAILABLE",
+          `Setup ${name} is not defined locally and org config could not be loaded: ${known.orgUnavailable}`,
+        );
+
       throw usage(
         `Unknown setup ${name}`,
         known.ignoredProjectFile
@@ -364,8 +432,26 @@ export async function resolveSetupRequest(
             ? `choose from ${[...known.entries.keys()].join(", ")}, or pass a script path like ./setup.sh`
             : "define it under setups in beachside.json, or pass a script path like ./setup.sh",
       );
+    }
+
+    if (entry.shadows) {
+      const shadowedLabel =
+        entry.shadows.source === "org"
+          ? `org setup ${name}${entry.shadows.version !== undefined ? ` (v${entry.shadows.version})` : ""}`
+          : `local setup ${name}`;
+
+      onShadow?.(`setup:${name}`, `setup ${name} from ${entry.origin} overrides ${shadowedLabel}`);
+    }
 
     for (const base of entry.config.extends ?? []) await visit(base, [...path, name]);
+
+    result.pins.push(
+      entry.source === "org" && entry.version !== undefined
+        ? { name, source: "org", version: entry.version }
+        : entry.source === "project"
+          ? { name, source: "project" }
+          : { name, source: "local" },
+    );
 
     const where = `setup ${name} (${entry.origin})`;
 

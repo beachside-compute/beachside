@@ -52,9 +52,12 @@ import {
   setupProgress,
   setupRequest,
   type CliSetup,
+  type SetupPin,
   type SetupRecord,
   type SetupRequest,
 } from "./setups";
+import { layeredEnvCatalog } from "./org-config";
+import { updateConfig } from "./profiles";
 import {
   cacheRows,
   cacheTable,
@@ -107,6 +110,7 @@ import {
   listAll,
   newSandboxId,
   RecordName,
+  type SandboxConfigRecord,
   type SandboxRecord,
   type SnapshotRecord,
   type StateStore,
@@ -202,6 +206,8 @@ type CreateRequest = {
   grant: GrantRequest | null;
   /** `--board` and its options: a beachbar token in the sandbox env. */
   board: BoardRequest | null;
+  /** Resolved named setup pins for `SandboxRecord.config.setups`. */
+  setupPins?: SetupPin[];
 };
 
 /** Create flags a restore cannot honor: the snapshot fixes the image. */
@@ -315,12 +321,13 @@ async function prepareSetup(
   explicitNetwork: string | undefined,
 ): Promise<CliSetup | null> {
   const loaded = await session.config();
+  const org = await session.orgConfig();
   const { cwd, env } = session.ctx;
-  const known = await catalog(loaded, cwd, env);
+  const known = await catalog(loaded, cwd, env, org);
 
   if (!request.noDefaultSetup && !request.snapshot) {
     const profile = await session.profile();
-    const defaults = loaded.value.profiles?.[profile.name]?.setup ?? [];
+    const defaults = profile.setup ?? [];
 
     // Profile defaults first, then the project's; each setup runs once.
     request.setup.defaults = [...new Set([...defaults, ...known.projectDefaults])];
@@ -328,7 +335,11 @@ async function prepareSetup(
 
   if (!hasSetupRequest(request.setup)) return null;
 
-  const resolved = await resolveSetupRequest(request.setup, known, cwd, env);
+  const resolved = await resolveSetupRequest(request.setup, known, cwd, env, (key, message) =>
+    session.noteOnce(key, message),
+  );
+
+  request.setupPins = resolved.pins;
 
   if (resolved.network) {
     if (explicitNetwork !== undefined && explicitNetwork !== resolved.network.value)
@@ -591,6 +602,42 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       "remove some with `beachside rm`, or raise limits.maxSandboxes in beachside.json",
     );
 
+  const loaded = await session.config();
+  const org = await session.orgConfig();
+  const envCatalog = layeredEnvCatalog(loaded, org);
+
+  const profilePin =
+    profile.source === "org" && profile.version !== undefined
+      ? ({ name: profile.name, source: "org", version: profile.version } as const)
+      : profile.source === "config"
+        ? ({ name: profile.name, source: "local" } as const)
+        : undefined;
+
+  const envSetPins: NonNullable<SandboxConfigRecord["envSets"]> = [];
+
+  for (const name of profile.envSets ?? []) {
+    const entry = envCatalog.get(name);
+
+    if (!entry) continue;
+
+    if (entry.source === "org" && entry.version !== undefined)
+      envSetPins.push({ name, source: "org", version: entry.version });
+    else envSetPins.push({ name, source: "local" });
+  }
+
+  const setupPins = request.setupPins?.length ? request.setupPins : undefined;
+  let configPin: SandboxConfigRecord | undefined;
+
+  if (profilePin || setupPins || envSetPins.length) {
+    configPin = {};
+
+    if (profilePin) configPin.profile = profilePin;
+
+    if (setupPins) configPin.setups = setupPins;
+
+    if (envSetPins.length) configPin.envSets = envSetPins;
+  }
+
   const claimed = await claimName(
     store,
     {
@@ -603,6 +650,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       labels: request.labels,
       image: source ? `snapshot:${source.name}` : (image ?? request.prepared),
       reference: null,
+      ...(configPin && { config: configPin }),
     },
     request.name,
     request.ifNotExists,
@@ -1490,43 +1538,56 @@ async function setupCacheCommand(session: Session, flags: Flags): Promise<number
   return 0;
 }
 
-/** `beachside setup ls`: the named setups the config defines. */
+/** `beachside setup ls`: the layered named setups (`org` -> `local` -> `project`). */
 async function setupLs(session: Session): Promise<number> {
   const loaded = await session.config();
-  const profile = await session.profile();
-  const known = await catalog(loaded, session.ctx.cwd, session.ctx.env);
+  const org = await session.orgConfig();
+  const profile = await session.profile().catch(() => null);
+  const known = await catalog(loaded, session.ctx.cwd, session.ctx.env, org);
 
-  const defaults = new Set([
-    ...(loaded.value.profiles?.[profile.name]?.setup ?? []),
-    ...known.projectDefaults,
-  ]);
+  const defaults = new Set([...(profile?.setup ?? []), ...known.projectDefaults]);
 
   if (known.ignoredProjectFile)
     session.ctx.out.note(
       `${known.ignoredProjectFile} is not read; set "projectSetups": true in beachside.json or BEACHSIDE_PROJECT_SETUPS=1`,
     );
 
-  const setups = [...known.entries].map(([name, { config, origin }]) => ({
+  if (known.orgUnavailable) session.ctx.out.note(`org setups unavailable: ${known.orgUnavailable}`);
+
+  const setups = [...known.entries].map(([name, entry]) => ({
     name,
-    origin,
+    source: entry.source,
+    ...(entry.version !== undefined && { version: entry.version }),
+    ...(entry.shadows && { overrides: entry.shadows.source }),
+    origin: entry.origin,
     default: defaults.has(name),
-    extends: config.extends ?? [],
-    setupSteps: config.setup?.length ?? 0,
-    startupSteps: config.startup?.length ?? 0,
-    network: config.network ?? null,
-    env: Object.keys(config.env ?? {}),
-    cache: config.cache ?? false,
+    extends: entry.config.extends ?? [],
+    setupSteps: entry.config.setup?.length ?? 0,
+    startupSteps: entry.config.startup?.length ?? 0,
+    network: entry.config.network ?? null,
+    env: Object.keys(entry.config.env ?? {}),
+    cache: entry.config.cache ?? false,
   }));
+
+  const labelSource = (entry: (typeof setups)[number]) => {
+    if (entry.source === "org")
+      return entry.version !== undefined ? `org v${entry.version}` : "org";
+
+    if (entry.source === "project")
+      return entry.overrides ? `project (overrides ${entry.overrides})` : "project";
+
+    return entry.overrides ? `local (overrides ${entry.overrides})` : "local";
+  };
 
   const lines = setups.map((entry) =>
     [
       entry.name.padEnd(20),
+      labelSource(entry).padEnd(22),
       `${entry.setupSteps} setup, ${entry.startupSteps} startup`,
       entry.extends.length ? `extends ${entry.extends.join(", ")}` : "",
       entry.network ? `network ${entry.network}` : "",
       entry.cache === false ? "" : "cached",
       entry.default ? "default" : "",
-      entry.origin === loaded.path ? "" : `from ${entry.origin}`,
     ]
       .filter(Boolean)
       .join("  "),
@@ -1540,6 +1601,55 @@ async function setupLs(session: Session): Promise<number> {
   return 0;
 }
 
+/** `beachside setup fork <name>`: copy an org setup into local `beachside.json` for local edits. */
+async function setupFork(session: Session, flags: Flags): Promise<number> {
+  const [, name, ...extra] = flags.positionals;
+
+  if (!name || extra.length) throw usage("setup fork takes one org setup name");
+  const loaded = await session.config();
+  const org = await session.orgConfig();
+
+  if (org.status === "unavailable")
+    throw new CliError("UNAVAILABLE", `Cannot load org setups: ${org.reason}`);
+
+  if (org.status !== "loaded")
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "Not signed in to Beachside Cloud with an active org",
+      "run `beachside login` and `beachside org use <slug>`",
+    );
+
+  const entry = org.bundle.setups[name];
+
+  if (!entry)
+    throw new CliError(
+      "NOT_FOUND",
+      `Org setup ${name} does not exist`,
+      Object.keys(org.bundle.setups).length
+        ? `org setups: ${Object.keys(org.bundle.setups).join(", ")}`
+        : "no org setups are defined yet",
+    );
+
+  if (loaded.value.setups?.[name] && !flags.bool("force"))
+    throw usage(
+      `Local setup ${name} already exists in ${loaded.path}`,
+      "pass --force to overwrite it with the org version",
+    );
+
+  await updateConfig(loaded.path, (raw) => {
+    const existing = z.record(z.string(), z.json()).parse(raw.setups ?? {});
+
+    return { ...raw, setups: { ...existing, [name]: entry.body } };
+  });
+
+  session.ctx.out.success(
+    { forked: name, kind: "setup", version: entry.version, config: loaded.path },
+    `forked org setup ${name} (v${entry.version}) into ${loaded.path}`,
+  );
+
+  return 0;
+}
+
 /**
  * `beachside setup <sandbox>`: run setup in an existing sandbox. With no flags it replays what
  * the sandbox recorded; flags add to that, so steps it already has are skipped unless `--force`.
@@ -1547,6 +1657,8 @@ async function setupLs(session: Session): Promise<number> {
  */
 export async function setupCommand(session: Session, flags: Flags): Promise<number> {
   if (flags.positionals[0] === "cache") return setupCacheCommand(session, flags);
+
+  if (flags.positionals[0] === "fork") return setupFork(session, flags);
 
   if (flags.bool("dry-run")) throw usage("--dry-run only applies to `beachside setup cache prune`");
   const target = onePositional(flags, "sandbox");
@@ -1581,8 +1693,17 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
   };
 
   const loaded = await session.config();
+  const org = await session.orgConfig();
   const { cwd, env } = session.ctx;
-  const resolved = await resolveSetupRequest(request, await catalog(loaded, cwd, env), cwd, env);
+
+  const resolved = await resolveSetupRequest(
+    request,
+    await catalog(loaded, cwd, env, org),
+    cwd,
+    env,
+    (key, message) => session.noteOnce(key, message),
+  );
+
   const setupEnv: Record<string, string> = {};
 
   for (const [key, value] of Object.entries(resolved.env))

@@ -22,6 +22,7 @@ import type { Flags } from "./commands";
 import { noKeychain, storeFlag } from "./init";
 import { CliError, redact, registerSecret, usage } from "./output";
 import { renderRows, updateConfig } from "./profiles";
+import { clearOrgConfigCache } from "./org-config";
 import { clearRecordCache } from "./record-cache";
 import {
   keychainAvailable,
@@ -106,6 +107,7 @@ async function call(
   init: {
     method?: string;
     token?: string;
+    headers?: Record<string, string>;
     body?: unknown;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -118,6 +120,7 @@ async function call(
     accept: "application/json",
     ...(init.token && { authorization: `Bearer ${init.token}` }),
     ...(init.body !== undefined && { "content-type": "application/json" }),
+    ...init.headers,
   };
 
   const signals: AbortSignal[] = init.detached ? [] : [session.ctx.signal];
@@ -416,6 +419,113 @@ export type CloudBrokerState =
   | { kind: "signed_out" }
   | { kind: "no_org"; url: string }
   | { kind: "origin_mismatch"; signedInUrl: string; requestedUrl: string };
+
+export type CloudOrgTarget = { url: string; orgId: string };
+
+/**
+ * Resolve the org target from local config/env only without making any network calls (for `--offline`).
+ * Returns null when not signed in or no org id is known locally.
+ */
+export async function offlineCloudOrgTarget(session: Session): Promise<CloudOrgTarget | null> {
+  const loaded = await session.config();
+  const { env } = session.ctx;
+  const requestedUrl = cloudUrl(env);
+  const stored = loaded.value.cloud;
+
+  if (stored?.org) {
+    if (cloudOrigin(stored.url, "cloud.url") !== requestedUrl) return null;
+
+    return { url: requestedUrl, orgId: stored.org };
+  }
+
+  const org = env.BEACHSIDE_ORG?.trim();
+
+  if (org && org.startsWith("org_")) return { url: requestedUrl, orgId: org };
+
+  return null;
+}
+
+export type CloudOrgRequest = {
+  url: string;
+  orgId: string;
+  token: string;
+};
+
+/**
+ * Resolve Beachside Cloud credentials for org API calls (session, `BEACHSIDE_TOKEN`, or GitHub OIDC).
+ * When `explicit` is false, returns null if signed out or no active org is configured.
+ */
+export async function resolveCloudOrgRequest(
+  session: Session,
+  options: { explicit?: boolean } = {},
+): Promise<CloudOrgRequest | null> {
+  const auth = await resolveCloudAuth(session, { explicit: options.explicit });
+
+  if (!auth) {
+    if (options.explicit)
+      throw new CliError("UNAUTHENTICATED", "Not signed in to Beachside Cloud", signInHint);
+
+    return null;
+  }
+
+  if (auth.kind === "github_oidc") {
+    let token: string;
+
+    try {
+      token = await auth.provider.token();
+    } catch (cause) {
+      throw githubOidcError(cause, auth.url, session.ctx.env.BEACHSIDE_ORG?.trim() || undefined);
+    }
+
+    registerSecret(token);
+
+    return { url: auth.url, orgId: auth.org, token };
+  }
+
+  const url = cloudUrl(session.ctx.env);
+
+  if (cloudOrigin(auth.config.url, "cloud.url") !== url) {
+    if (options.explicit)
+      throw new CliError(
+        "UNAUTHENTICATED",
+        `Signed in to ${auth.config.url}, not ${url}`,
+        `${signInHint} to sign in to ${url}, or unset BEACHSIDE_CLOUD_URL`,
+      );
+
+    return null;
+  }
+
+  if (!auth.config.org) {
+    if (options.explicit)
+      throw new CliError(
+        "UNAUTHENTICATED",
+        "No active Beachside Cloud org",
+        "pick one with `beachside org use <slug>`",
+      );
+
+    return null;
+  }
+
+  const token = await readToken(session, auth.config);
+
+  return { url, orgId: auth.config.org, token };
+}
+
+/** Authenticated HTTP call to Beachside Cloud under the active org. */
+export async function callCloud(
+  session: Session,
+  origin: string,
+  path: string,
+  init: {
+    method?: string;
+    token?: string;
+    headers?: Record<string, string>;
+    body?: unknown;
+    timeoutMs?: number;
+  } = {},
+): Promise<Response> {
+  return call(session, origin, path, init);
+}
 
 /** Lightweight check for whether Cloud sign-in (session, BEACHSIDE_TOKEN, or GitHub Actions OIDC) is ready. */
 export async function configuredCloudBroker(
@@ -1227,6 +1337,7 @@ export async function logoutCommand(session: Session, flags: Flags): Promise<num
 
   const { revoked, keychainItemLeft } = await forget(session, config);
   await clearRecordCache(session.ctx.env);
+  await clearOrgConfigCache(session.ctx.env);
 
   await updateConfig(loaded.path, (raw) => {
     const localBrokers = z.record(z.string(), z.json()).safeParse(raw.brokers);

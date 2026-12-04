@@ -21,6 +21,7 @@ import {
   type ProfileConfig,
 } from "./config";
 import { CliError, registerSecret, usage } from "./output";
+import type { OrgConfigState } from "./org-config";
 import type { SecretReader } from "./secrets";
 
 /**
@@ -197,6 +198,16 @@ export type ResolvedProfile = {
   searchProject: boolean;
   config: Record<string, Json>;
   credentials: Record<string, string>;
+  /** Where this profile came from: local beachside.json (`config`), org config (`org`), or `--provider` (`env`). */
+  source?: "config" | "org" | "env";
+  /** Org config version when `source === "org"`. */
+  version?: number;
+  /** Default named setups attached to this profile. */
+  setup?: string[];
+  /** Named env sets attached to this profile. */
+  envSets?: string[];
+  /** True when an org profile has personal local credentials bound via `profileCredentials`. */
+  hasLocalCredentials?: boolean;
 };
 
 /** Where an adapter module is looked up, for reading its setup before a profile is complete. */
@@ -244,67 +255,177 @@ export function officialLocation(
   };
 }
 
-/** A profile chosen by name: configured in beachside.json, or an official provider from the environment. */
+/** A profile chosen by name: local beachside.json, org config, or an official provider from env. */
 export type ProfileSelection = {
   name: string;
   profile: ProfileConfig;
-  /** `env` when --provider or BEACHSIDE_PROVIDER picked an official provider with no profile. */
-  source: "config" | "env";
+  /** `config` for local beachside.json, `org` for org config, `env` for --provider/BEACHSIDE_PROVIDER. */
+  source: "config" | "org" | "env";
+  /** Org config version when `source === "org"`. */
+  version?: number;
+  /** Org version shadowed when a local profile overrides an org profile of the same name. */
+  shadowsOrg?: number;
+  /** True when local `profileCredentials[name]` is merged onto an org profile. */
+  hasLocalCredentials?: boolean;
 };
+
+export type LayeredProfileEntry = {
+  name: string;
+  profile: ProfileConfig;
+  source: "config" | "org";
+  version?: number;
+  shadowsOrg?: number;
+  hasLocalCredentials: boolean;
+};
+
+/** Layer org profiles with local beachside.json profiles (local wins; personal bindings merge onto org). */
+export function layeredProfiles(
+  loaded: LoadedConfig,
+  orgConfig?: OrgConfigState,
+): Map<string, LayeredProfileEntry> {
+  const entries = new Map<string, LayeredProfileEntry>();
+  const bindings = loaded.value.profileCredentials ?? {};
+
+  if (orgConfig?.status === "loaded") {
+    for (const [name, entry] of Object.entries(orgConfig.bundle.profiles)) {
+      const bound = bindings[name];
+      const hasLocalCredentials = Boolean(bound && Object.keys(bound).length > 0);
+
+      const profile: ProfileConfig = hasLocalCredentials
+        ? {
+            ...entry.body,
+            credentials: { ...entry.body.credentials, ...bound },
+          }
+        : entry.body;
+
+      entries.set(name, {
+        name,
+        profile,
+        source: "org",
+        version: entry.version,
+        hasLocalCredentials,
+      });
+    }
+  }
+
+  for (const [name, profile] of Object.entries(loaded.value.profiles ?? {})) {
+    const existing = entries.get(name);
+
+    const entry: LayeredProfileEntry = {
+      name,
+      profile,
+      source: "config",
+      hasLocalCredentials: false,
+    };
+
+    if (existing?.source === "org" && existing.version !== undefined)
+      entry.shadowsOrg = existing.version;
+    entries.set(name, entry);
+  }
+
+  return entries;
+}
 
 /**
  * Which profile is selected: --profile, BEACHSIDE_PROFILE, --provider, BEACHSIDE_PROVIDER, then
- * the config default. Null when nothing selects one.
+ * the local default, then the org default. Null when nothing selects one.
  */
 export function resolveProfileName(
   flags: { profile?: string; provider?: string },
   loaded: LoadedConfig,
   env: Env,
+  orgConfig?: OrgConfigState,
+  onShadow?: (key: string, message: string) => void,
 ): ProfileSelection | null {
-  const profiles = loaded.value.profiles ?? {};
+  const profiles = layeredProfiles(loaded, orgConfig);
   const profileName = flags.profile ?? (flags.provider ? undefined : env.BEACHSIDE_PROFILE);
 
-  if (profileName) {
-    const profile = profiles[profileName];
-
-    if (!profile)
-      throw usage(
-        `Profile ${profileName} is not defined in ${loaded.path}`,
-        Object.keys(profiles).length
-          ? `known profiles: ${Object.keys(profiles).join(", ")}`
-          : 'add it under "profiles" in beachside.json',
+  const selectEntry = (entry: LayeredProfileEntry): ProfileSelection => {
+    if (entry.shadowsOrg !== undefined)
+      onShadow?.(
+        `profile:${entry.name}`,
+        `profile ${entry.name} from ${loaded.path} overrides org profile ${entry.name} (v${entry.shadowsOrg})`,
       );
 
-    return { name: profileName, profile, source: "config" };
+    return {
+      name: entry.name,
+      profile: entry.profile,
+      source: entry.source,
+      ...(entry.version !== undefined && { version: entry.version }),
+      ...(entry.shadowsOrg !== undefined && { shadowsOrg: entry.shadowsOrg }),
+      ...(entry.hasLocalCredentials && { hasLocalCredentials: true }),
+    };
+  };
+
+  if (profileName) {
+    const entry = profiles.get(profileName);
+
+    if (!entry) {
+      if (orgConfig?.status === "unavailable")
+        throw new CliError(
+          "UNAVAILABLE",
+          `Profile ${profileName} is not defined locally and org config could not be loaded: ${orgConfig.reason}`,
+        );
+
+      const known = [...profiles.keys()];
+
+      throw usage(
+        `Profile ${profileName} is not defined in ${loaded.path}`,
+        known.length
+          ? `known profiles: ${known.join(", ")}`
+          : 'add it under "profiles" in beachside.json',
+      );
+    }
+
+    return selectEntry(entry);
   }
 
   const providerId = flags.provider ?? env.BEACHSIDE_PROVIDER;
 
   if (providerId) return { name: providerId, profile: { provider: providerId }, source: "env" };
 
-  const fallback = loaded.value.default;
+  const localDefault = loaded.value.default;
 
-  if (fallback) {
-    const profile = profiles[fallback];
+  if (localDefault) {
+    const entry = profiles.get(localDefault);
 
-    if (!profile) throw usage(`Default profile ${fallback} is not defined in ${loaded.path}`);
+    if (!entry) {
+      if (orgConfig?.status === "unavailable")
+        throw new CliError(
+          "UNAVAILABLE",
+          `Default profile ${localDefault} is not defined locally and org config could not be loaded: ${orgConfig.reason}`,
+        );
 
-    return { name: fallback, profile, source: "config" };
+      throw usage(`Default profile ${localDefault} is not defined in ${loaded.path}`);
+    }
+
+    return selectEntry(entry);
+  }
+
+  const orgDefault =
+    orgConfig?.status === "loaded" ? (orgConfig.bundle.settings.body.defaultProfile ?? null) : null;
+
+  if (orgDefault) {
+    const entry = profiles.get(orgDefault);
+
+    if (entry) return selectEntry(entry);
   }
 
   return null;
 }
 
-/** Pick the profile: --profile, BEACHSIDE_PROFILE, --provider, BEACHSIDE_PROVIDER, then the config default. */
+/** Pick the profile: --profile, BEACHSIDE_PROFILE, --provider, BEACHSIDE_PROVIDER, then the default. */
 export async function resolveProfile(
   flags: { profile?: string; provider?: string },
   loaded: LoadedConfig,
   env: Env,
   cwd: string,
+  orgConfig?: OrgConfigState,
+  onShadow?: (key: string, message: string) => void,
 ): Promise<ResolvedProfile> {
-  const selected = resolveProfileName(flags, loaded, env);
+  const selected = resolveProfileName(flags, loaded, env, orgConfig, onShadow);
 
-  if (selected) return fromProfile(selected.name, selected.profile, loaded, env, cwd);
+  if (selected) return fromProfile(selected, loaded, env, cwd);
 
   const ready: string[] = [];
 
@@ -323,12 +444,12 @@ export async function resolveProfile(
 }
 
 async function fromProfile(
-  name: string,
-  profile: ProfileConfig,
+  selected: ProfileSelection,
   loaded: LoadedConfig,
   env: Env,
   cwd: string,
 ): Promise<ResolvedProfile> {
+  const { name, profile } = selected;
   const known = profile.provider ? descriptor(profile.provider) : undefined;
 
   if (profile.provider && !known && !profile.module)
@@ -401,6 +522,11 @@ async function fromProfile(
     searchProject: location.searchProject,
     config,
     credentials,
+    source: selected.source,
+    ...(selected.version !== undefined && { version: selected.version }),
+    ...(profile.setup && { setup: profile.setup }),
+    ...(profile.envSets && { envSets: profile.envSets }),
+    ...(selected.hasLocalCredentials && { hasLocalCredentials: true }),
   };
 }
 

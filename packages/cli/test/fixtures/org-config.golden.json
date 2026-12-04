@@ -1,0 +1,552 @@
+{
+  "valid": {
+    "profiles": [
+      {
+        "name": "official-provider-no-creds",
+        "value": {
+          "provider": "boxd",
+          "config": {
+            "region": "us-east",
+            "cpus": 2,
+            "memoryMb": 4096
+          },
+          "setup": ["node-tools"],
+          "envSets": ["staging"]
+        }
+      },
+      {
+        "name": "official-provider-with-portable-refs",
+        "value": {
+          "provider": "e2b",
+          "credentials": {
+            "apiKey": "env:E2B_API_KEY",
+            "opToken": "op://Engineering/E2B/api-key",
+            "bwsToken": "bws://01234567-89ab-cdef-0123-456789abcdef",
+            "passToken": "pass://work/e2b/token"
+          }
+        }
+      },
+      {
+        "name": "third-party-npm-module",
+        "value": {
+          "module": "@acme/beachside-adapter",
+          "export": "acmeAdapter",
+          "config": {
+            "cluster": "prod-1",
+            "tags": ["ci", "shared"]
+          }
+        }
+      },
+      {
+        "name": "third-party-npm-subpath",
+        "value": {
+          "module": "beachside-adapter-custom/v2"
+        }
+      }
+    ],
+    "setups": [
+      {
+        "name": "full-cached-setup",
+        "value": {
+          "extends": ["base-ubuntu"],
+          "setup": [
+            "apt-get update && apt-get install -y ripgrep",
+            ["bun", "install", "--frozen-lockfile"],
+            {
+              "run": "./scripts/bootstrap.sh",
+              "name": "bootstrap",
+              "cwd": "/workspace",
+              "timeout": "5m",
+              "env": {
+                "CI": "1",
+                "NPM_REGISTRY": "env:NPM_REGISTRY"
+              }
+            },
+            {
+              "script": "#!/usr/bin/env bash\nset -euo pipefail\necho ready\n",
+              "name": "verify",
+              "user": "root",
+              "cache": true
+            },
+            {
+              "parallel": [
+                "bun --version",
+                {
+                  "run": ["node", "--version"],
+                  "name": "check-node"
+                }
+              ],
+              "name": "check-runtimes",
+              "cache": false
+            }
+          ],
+          "startup": [
+            {
+              "run": "git fetch origin",
+              "timeout": "90s"
+            }
+          ],
+          "network": "internet",
+          "env": {
+            "NODE_ENV": "development",
+            "COREPACK_ENABLE_STRICT": "0"
+          },
+          "cache": {
+            "maxAge": "7d",
+            "files": ["package.json", "bun.lock", "apps/web/package.json"],
+            "secrets": "allow"
+          }
+        }
+      },
+      {
+        "name": "minimal-uncached-setup",
+        "value": {
+          "setup": ["echo hello"],
+          "cache": false
+        }
+      }
+    ],
+    "env": [
+      {
+        "name": "staging-with-grants",
+        "value": {
+          "description": "Staging defaults and shared broker grants",
+          "values": {
+            "APP_ENV": {
+              "kind": "plain",
+              "value": "staging"
+            },
+            "LOG_LEVEL": {
+              "kind": "plain",
+              "value": "info"
+            },
+            "SENTRY_DSN": {
+              "kind": "ref",
+              "ref": "env:STAGING_SENTRY_DSN"
+            },
+            "DATABASE_URL": {
+              "kind": "ref",
+              "ref": "op://Engineering/StagingDB/url"
+            },
+            "BWS_TOKEN": {
+              "kind": "ref",
+              "ref": "bws://01234567-89ab-cdef-0123-456789abcdef"
+            },
+            "PASS_SECRET": {
+              "kind": "ref",
+              "ref": "pass://team/staging/secret"
+            }
+          },
+          "grants": [
+            {
+              "integration": "openrouter"
+            },
+            {
+              "integration": "github-4242"
+            },
+            {
+              "integration": "internal-api",
+              "baseUrlEnv": "INTERNAL_API_URL",
+              "apiKeyEnv": "INTERNAL_API_KEY"
+            }
+          ]
+        }
+      },
+      {
+        "name": "empty-env-set",
+        "value": {
+          "values": {}
+        }
+      }
+    ],
+    "settings": [
+      {
+        "name": "full-settings",
+        "value": {
+          "defaultProfile": "dev-boxd",
+          "maxSandboxes": 10
+        }
+      },
+      {
+        "name": "cleared-settings",
+        "value": {
+          "defaultProfile": null,
+          "maxSandboxes": null
+        }
+      },
+      {
+        "name": "empty-settings",
+        "value": {}
+      }
+    ],
+    "sandboxConfig": [
+      {
+        "name": "mixed-org-local-project-pins",
+        "value": {
+          "profile": {
+            "name": "dev-boxd",
+            "source": "org",
+            "version": 3
+          },
+          "setups": [
+            {
+              "name": "node-tools",
+              "source": "org",
+              "version": 2
+            },
+            {
+              "name": "personal-shell",
+              "source": "local"
+            },
+            {
+              "name": "repo-setup",
+              "source": "project"
+            }
+          ],
+          "envSets": [
+            {
+              "name": "staging",
+              "source": "org",
+              "version": 5
+            },
+            {
+              "name": "local-overrides",
+              "source": "local"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "invalid": {
+    "profiles": [
+      {
+        "name": "literal-credential-refused",
+        "value": {
+          "provider": "boxd",
+          "credentials": {
+            "apiKey": "sk-live-secret-12345"
+          }
+        }
+      },
+      {
+        "name": "keychain-credential-refused",
+        "value": {
+          "provider": "boxd",
+          "credentials": {
+            "apiKey": "keychain://beachside/boxd.apiKey.abc123"
+          }
+        }
+      },
+      {
+        "name": "keychain-nested-in-config-refused",
+        "value": {
+          "provider": "boxd",
+          "config": {
+            "nested": {
+              "token": "keychain://beachside/boxd.token.123"
+            }
+          }
+        }
+      },
+      {
+        "name": "relative-module-dot-slash",
+        "value": {
+          "module": "./local-adapter.ts"
+        }
+      },
+      {
+        "name": "relative-module-dot-dot-slash",
+        "value": {
+          "module": "../adapter.js"
+        }
+      },
+      {
+        "name": "home-module-path",
+        "value": {
+          "module": "~/adapters/custom.js"
+        }
+      },
+      {
+        "name": "absolute-module-path",
+        "value": {
+          "module": "/opt/beachside/adapter.js"
+        }
+      },
+      {
+        "name": "module-path-traversal",
+        "value": {
+          "module": "@acme/adapter/../escape"
+        }
+      },
+      {
+        "name": "missing-provider-and-module",
+        "value": {
+          "config": {
+            "region": "us-east"
+          }
+        }
+      },
+      {
+        "name": "unknown-field",
+        "value": {
+          "provider": "boxd",
+          "extra": true
+        }
+      }
+    ],
+    "setups": [
+      {
+        "name": "file-step-refused",
+        "value": {
+          "setup": [
+            {
+              "file": "./install.sh"
+            }
+          ]
+        }
+      },
+      {
+        "name": "dot-slash-string-step-refused",
+        "value": {
+          "setup": ["./install.sh"]
+        }
+      },
+      {
+        "name": "dot-dot-slash-string-step-refused",
+        "value": {
+          "setup": ["../install.sh"]
+        }
+      },
+      {
+        "name": "home-string-step-refused",
+        "value": {
+          "setup": ["~/scripts/install.sh"]
+        }
+      },
+      {
+        "name": "keychain-in-setup-env-refused",
+        "value": {
+          "env": {
+            "API_KEY": "keychain://beachside/key.1"
+          }
+        }
+      },
+      {
+        "name": "cache-files-absolute-path",
+        "value": {
+          "cache": {
+            "files": ["/etc/hosts"]
+          }
+        }
+      },
+      {
+        "name": "cache-files-home-path",
+        "value": {
+          "cache": {
+            "files": ["~/.npmrc"]
+          }
+        }
+      },
+      {
+        "name": "cache-files-traversal",
+        "value": {
+          "cache": {
+            "files": ["../secret.txt"]
+          }
+        }
+      },
+      {
+        "name": "invalid-cache-max-age-zero",
+        "value": {
+          "cache": {
+            "maxAge": "0s"
+          }
+        }
+      },
+      {
+        "name": "step-both-run-and-script",
+        "value": {
+          "setup": [
+            {
+              "run": "echo hi",
+              "script": "echo hi"
+            }
+          ]
+        }
+      },
+      {
+        "name": "step-neither-run-nor-script",
+        "value": {
+          "setup": [
+            {
+              "name": "empty"
+            }
+          ]
+        }
+      },
+      {
+        "name": "unknown-field",
+        "value": {
+          "description": "not part of SetupConfig"
+        }
+      }
+    ],
+    "env": [
+      {
+        "name": "keychain-ref-refused",
+        "value": {
+          "values": {
+            "API_KEY": {
+              "kind": "ref",
+              "ref": "keychain://beachside/app.key.1"
+            }
+          }
+        }
+      },
+      {
+        "name": "literal-in-ref-refused",
+        "value": {
+          "values": {
+            "API_KEY": {
+              "kind": "ref",
+              "ref": "sk-secret-value"
+            }
+          }
+        }
+      },
+      {
+        "name": "invalid-env-var-name",
+        "value": {
+          "values": {
+            "123_BAD": {
+              "kind": "plain",
+              "value": "x"
+            }
+          }
+        }
+      },
+      {
+        "name": "invalid-integration-id",
+        "value": {
+          "values": {},
+          "grants": [
+            {
+              "integration": "Bad_Integration"
+            }
+          ]
+        }
+      },
+      {
+        "name": "grant-only-base-url-env",
+        "value": {
+          "values": {},
+          "grants": [
+            {
+              "integration": "openrouter",
+              "baseUrlEnv": "OR_URL"
+            }
+          ]
+        }
+      },
+      {
+        "name": "grant-same-custom-env-names",
+        "value": {
+          "values": {},
+          "grants": [
+            {
+              "integration": "openrouter",
+              "baseUrlEnv": "OR_VAR",
+              "apiKeyEnv": "OR_VAR"
+            }
+          ]
+        }
+      },
+      {
+        "name": "duplicate-grant-integration",
+        "value": {
+          "values": {},
+          "grants": [
+            {
+              "integration": "openrouter"
+            },
+            {
+              "integration": "openrouter"
+            }
+          ]
+        }
+      },
+      {
+        "name": "unknown-field",
+        "value": {
+          "values": {},
+          "extra": "nope"
+        }
+      }
+    ],
+    "settings": [
+      {
+        "name": "zero-max-sandboxes",
+        "value": {
+          "maxSandboxes": 0
+        }
+      },
+      {
+        "name": "negative-max-sandboxes",
+        "value": {
+          "maxSandboxes": -5
+        }
+      },
+      {
+        "name": "fractional-max-sandboxes",
+        "value": {
+          "maxSandboxes": 2.5
+        }
+      },
+      {
+        "name": "invalid-default-profile-name",
+        "value": {
+          "defaultProfile": "../escape"
+        }
+      },
+      {
+        "name": "unknown-field",
+        "value": {
+          "limits": {
+            "maxSandboxes": 5
+          }
+        }
+      }
+    ],
+    "sandboxConfig": [
+      {
+        "name": "org-pin-missing-version",
+        "value": {
+          "profile": {
+            "name": "dev-boxd",
+            "source": "org"
+          }
+        }
+      },
+      {
+        "name": "local-pin-with-version",
+        "value": {
+          "profile": {
+            "name": "dev-boxd",
+            "source": "local",
+            "version": 1
+          }
+        }
+      },
+      {
+        "name": "project-source-on-profile",
+        "value": {
+          "profile": {
+            "name": "dev-boxd",
+            "source": "project"
+          }
+        }
+      }
+    ]
+  }
+}

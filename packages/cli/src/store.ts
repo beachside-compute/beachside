@@ -59,6 +59,43 @@ export const SandboxBoardRecord = z.strictObject({
 
 export type SandboxBoardRecord = z.infer<typeof SandboxBoardRecord>;
 
+const SandboxConfigPin = z.discriminatedUnion("source", [
+  z.strictObject({
+    name: z.string().min(1).max(128),
+    source: z.literal("org"),
+    version: z.number().int().positive(),
+  }),
+  z.strictObject({
+    name: z.string().min(1).max(128),
+    source: z.literal("local"),
+  }),
+]);
+
+const SandboxSetupPin = z.discriminatedUnion("source", [
+  z.strictObject({
+    name: z.string().min(1).max(128),
+    source: z.literal("org"),
+    version: z.number().int().positive(),
+  }),
+  z.strictObject({
+    name: z.string().min(1).max(128),
+    source: z.literal("local"),
+  }),
+  z.strictObject({
+    name: z.string().min(1).max(128),
+    source: z.literal("project"),
+  }),
+]);
+
+/** Pinned profile, setup, and env-set versions used when the sandbox was created. */
+export const SandboxConfigRecord = z.strictObject({
+  profile: SandboxConfigPin.optional(),
+  setups: z.array(SandboxSetupPin).max(64).optional(),
+  envSets: z.array(SandboxConfigPin).max(64).optional(),
+});
+
+export type SandboxConfigRecord = z.infer<typeof SandboxConfigRecord>;
+
 export const SandboxRecord = z.strictObject({
   format: z.literal(1),
   kind: z.literal("sandbox"),
@@ -106,6 +143,8 @@ export const SandboxRecord = z.strictObject({
   /** Size and region, for Beachside Cloud's cost estimates; absent when neither is known. */
   resources: ObservedSandboxRecord.shape.resources,
   region: ObservedSandboxRecord.shape.region,
+  /** Pinned config sources and versions used to create this sandbox. */
+  config: SandboxConfigRecord.optional(),
 });
 
 export type SandboxRecord = z.infer<typeof SandboxRecord>;
