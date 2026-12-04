@@ -405,6 +405,27 @@ describe("beachside CLI against the fake provider", () => {
     expect(await fakeResources()).toHaveLength(1);
   });
 
+  test("suspend records a sandbox the provider already suspended, and refuses reference files", async () => {
+    await writeConfig({
+      default: "fake",
+      profiles: { fake: { module: fixture, export: "alreadySuspended" } },
+    });
+    await cli(["create", "--name", "web", "--prepared", "fake-starter"]);
+    const path = join(dir, "state", "sandboxes", "web.json");
+
+    // As after a suspend whose record could not be saved: the store still says created.
+    expect(JSON.parse(await readFile(path, "utf8")).status).toBe("created");
+    expect(envelope(await cli(["suspend", "web", "--json"])).data.status).toBe("suspended");
+    expect(JSON.parse(await readFile(path, "utf8")).status).toBe("suspended");
+
+    const { reference } = JSON.parse(await readFile(path, "utf8"));
+    await writeFile(join(dir, "ref.json"), JSON.stringify(reference));
+    const fromFile = await cli(["resume", "@ref.json", "--json"]);
+
+    expect(envelope(fromFile).error.code).toBe("USAGE");
+    expect(JSON.parse(await readFile(path, "utf8")).status).toBe("suspended");
+  });
+
   test("limits.maxSandboxes stops create before any provider call", async () => {
     await writeConfig({
       default: "fake",

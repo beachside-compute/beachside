@@ -107,19 +107,20 @@ const ProviderName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 type OidcMode = { provider: GitHubOidcTokenProvider; explicit: boolean };
 
-type RequestedResources = { vcpus?: number; memoryMiB?: number };
+type Requested = { resources?: { vcpus?: number; memoryMiB?: number }; region?: string };
 
-/** The `resources` field of an adapter config, where it has one. */
+/** The `resources` and `region` fields of an adapter config, where it has them. */
 export const RequestedConfig = z.looseObject({
-  resources: z.strictObject({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
+  resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
+  region: z.string().optional().catch(undefined),
 });
 
 /** Register-first creates, confirms and deletes after destroy, with updates kept in memory. */
 export class CloudSync {
   private readonly pending = new Map<string, Pending>();
   private oidcState: "pending" | "active" | "disabled";
-  /** The size the connection's config asks for; reported when the sandbox's own is unknown. */
-  requested?: RequestedResources;
+  /** The size and region the connection's config asks for; reported when the sandbox's own are unknown. */
+  requested?: Requested;
 
   constructor(
     private readonly client: StateClient,
@@ -460,13 +461,22 @@ export async function sandboxLifecycle(
 }
 
 /** The sandbox's size and region, read best-effort: a failed or slow inspect falls back to the requested size. */
-async function observeUsage(box: AdapterSandbox, sync: CloudSync): Promise<SandboxUsage> {
+async function observeUsage(
+  box: AdapterSandbox,
+  sync: CloudSync,
+  region: string | undefined,
+): Promise<SandboxUsage> {
   const observed = await box
     .inspect({ signal: AbortSignal.timeout(5000) })
     .then((info) => info.resources)
     .catch(() => null);
 
-  return sandboxUsage({ observed, requested: sync.requested, reference: box.reference });
+  return sandboxUsage({
+    observed,
+    requested: sync.requested?.resources,
+    reference: box.reference,
+    region: region ?? sync.requested?.region,
+  });
 }
 
 /** After a confirmed destroy: delete the sandbox's record, if one was made here. */
@@ -484,7 +494,7 @@ export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
 /** Register, create, confirm: `failed` when the provider refused, `unknown` when it may exist. */
 export async function syncedCreate(
   sync: CloudSync | null | undefined,
-  labels: Record<string, string> | undefined,
+  request: { labels?: Record<string, string>; region?: string } | undefined,
   signal: AbortSignal | undefined,
   create: () => Promise<AdapterSandbox>,
 ): Promise<AdapterSandbox> {
@@ -493,7 +503,7 @@ export async function syncedCreate(
   // An abandoned create leaves no record behind.
   if (signal?.aborted)
     throw new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
-  const registration = await sync.register(labels, signal);
+  const registration = await sync.register(request?.labels, signal);
 
   if (!registration) return create();
   let box: AdapterSandbox;
@@ -507,7 +517,7 @@ export async function syncedCreate(
   }
 
   const entry = trackSandbox(box, sync, registration);
-  const usage = await observeUsage(box, sync);
+  const usage = await observeUsage(box, sync, request?.region);
 
   entry.record = await sync.settle(registration, "created", box.reference, usage);
 

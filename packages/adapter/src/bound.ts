@@ -4,13 +4,16 @@ import { z } from "zod";
 const Empty = z.strictObject({});
 
 const Requested = z.looseObject({
-  resources: z.strictObject({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
+  resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
+  region: z.string().optional().catch(undefined),
 });
 
 export type BoundAdapter = AdapterDefinition<typeof Empty, typeof Empty, RuntimeSession> & {
   readonly bound: true;
   /** The size the bound config asks for, if any; usage reports fall back to it. */
   readonly resources?: { vcpus?: number; memoryMiB?: number };
+  /** The region the bound config asks for, if any; usage reports fall back to it. */
+  readonly region?: string;
 };
 
 /** Bind first-party provider settings while retaining the public adapter connection lifecycle. */
@@ -33,7 +36,12 @@ export function bindAdapter<C extends z.ZodType, K extends z.ZodType, S extends 
     },
   };
 
-  const resources = Requested.safeParse(config).data?.resources;
+  const { resources, region } = Requested.safeParse(config).data ?? {};
 
-  return Object.freeze({ ...bound, bound: true as const, ...(resources && { resources }) });
+  return Object.freeze({
+    ...bound,
+    bound: true as const,
+    ...(resources && { resources }),
+    ...(region && { region }),
+  });
 }

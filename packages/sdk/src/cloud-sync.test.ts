@@ -8,7 +8,7 @@ import {
   type SandboxReference,
 } from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
-import type { CloudRetryEvent } from "./reporting";
+import { fleetStatus, sandboxUsage, type CloudRetryEvent } from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
 
@@ -53,11 +53,17 @@ const adapter = defineAdapter({
   name: "fake",
   config: z.strictObject({
     resources: z.strictObject({ vcpus: z.number(), memoryMiB: z.number() }).optional(),
+    region: z.string().optional(),
+    partition: z.record(z.string(), z.string()).optional(),
   }),
   credentials: z.strictObject({}),
-  async connect() {
+  async connect({ config }) {
     let next = 0;
-    const scope = { authority: { kind: "account", id: "one" }, partition: { region: "eu-1" } };
+
+    const scope = {
+      authority: { kind: "account", id: "one" },
+      partition: config.partition ?? { region: "eu-1" },
+    };
 
     return {
       scope,
@@ -235,7 +241,11 @@ function connect(
   cloud: false | { url?: string; token?: string; org?: string; githubActionsOidc?: boolean } = {
     token: apiToken,
   },
-  config: { resources?: { vcpus: number; memoryMiB: number } } = {},
+  config: {
+    resources?: { vcpus: number; memoryMiB: number };
+    region?: string;
+    partition?: Record<string, string>;
+  } = {},
 ) {
   return Beachside.connect({
     adapter,
@@ -373,6 +383,54 @@ test("the requested size is sent when the sandbox's own is unknown or cannot be 
 
   expect(records[1]?.status).toBe("created");
   expect(records[1]?.resources).toBeUndefined();
+});
+
+test("the region comes from the reference, boxd's zone, the create request, then the config", async () => {
+  const cases = [
+    { config: { partition: { zone: "fra1" } }, input: {}, region: "fra1" },
+    { config: { partition: { region: "" }, region: "cfg-1" }, input: {}, region: "cfg-1" },
+    { config: { partition: {}, region: "cfg-1" }, input: { region: "req-1" }, region: "req-1" },
+  ];
+
+  for (const { config, input, region } of cases) {
+    records = [];
+    const client = await connect(undefined, config);
+    await client.sandboxes.create({ ...base, ...input });
+    await client.close();
+
+    expect(records[1]).toMatchObject({ status: "created", region });
+  }
+});
+
+test("a requested size with extra keys still counts; sizes beyond the cloud's limits do not", async () => {
+  const loose = defineAdapter({ ...adapter, config: z.looseObject({}) });
+  const bound = bindAdapter(loose, { resources: { vcpus: 1, memoryMiB: 2048, diskMiB: 10 } }, {});
+
+  expect(bound.resources).toEqual({ vcpus: 1, memoryMiB: 2048 });
+  expect(sandboxUsage({ requested: { vcpus: 8192, memoryMiB: 1024 } })).toEqual({});
+  expect(sandboxUsage({ requested: { vcpus: 1, memoryMiB: 128 * 1024 * 1024 } })).toEqual({});
+  expect(fleetStatus("suspended")).toBe("sleeping");
+});
+
+test("a cloud outage during suspend or resume is held as pending, and the provider call succeeds", async () => {
+  const client = await connect();
+  const box = await client.sandboxes.create(base);
+  failing = "all";
+  pending = [];
+
+  await box.suspend();
+  await box.resume();
+
+  expect(log.filter((entry) => entry.startsWith("provider ")).slice(-2)).toEqual([
+    "provider suspend",
+    "provider resume",
+  ]);
+  expect(pending.length).toBeGreaterThan(0);
+  expect(pending[0]).toMatchObject({ op: "put", status: "suspended" });
+  expect(pending.at(-1)).toMatchObject({ op: "put", status: "created" });
+
+  failing = "none";
+  await client.close();
 });
 
 test("a cloud that cannot be reached fails the create before the provider, with retries", async () => {

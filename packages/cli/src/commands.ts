@@ -2141,6 +2141,11 @@ export function lifecycleCommand(action: "suspend" | "resume") {
   return async (session: Session, flags: Flags): Promise<number> => {
     // Never a cached copy: the stored status decides whether the mutation may run.
     const target = await findTarget(session, onePositional(flags, "sandbox"));
+
+    if (target.fromFile)
+      throw usage(
+        `${action === "suspend" ? "Suspend" : "Resume"} a sandbox from the store, not a reference file`,
+      );
     const { record, ref = record.name } = target;
     const status = action === "suspend" ? "suspended" : "created";
     const past = action === "suspend" ? "Suspended" : "Resumed";
@@ -2148,7 +2153,7 @@ export function lifecycleCommand(action: "suspend" | "resume") {
     if (record.status !== (action === "suspend" ? "created" : "suspended") || !record.reference)
       throw new CliError(
         "CONFLICT",
-        `Sandbox ${record.name} is ${record.status}, so it cannot be ${action}d`,
+        `Sandbox ${record.name} is ${record.status}, so it cannot be ${past.toLowerCase()}`,
         action === "suspend" ? undefined : "only a suspended sandbox resumes",
       );
 
@@ -2174,10 +2179,19 @@ export function lifecycleCommand(action: "suspend" | "resume") {
       }
     });
 
-    const updated: SandboxRecord = { ...record, status, reference: reference ?? record.reference };
+    let updated: SandboxRecord = { ...record, status, reference: reference ?? record.reference };
+    let gone = false;
 
     try {
-      await saveRecord(session, updated, ref);
+      const store = await session.store();
+      const current = await store.get("sandbox", ref);
+
+      gone = !current || !sameSandbox(current.record, record);
+
+      if (current && !gone) {
+        updated = { ...current.record, status, reference: reference ?? current.record.reference };
+        await store.update("sandbox", ref, updated, current.version);
+      }
     } catch (cause) {
       throw new CliError(
         "STORE_WRITE_FAILED",
@@ -2187,6 +2201,15 @@ export function lifecycleCommand(action: "suspend" | "resume") {
         "partial",
       );
     }
+
+    if (gone)
+      throw new CliError(
+        "CONFLICT",
+        `${past} ${record.name}, but its record was removed or replaced meanwhile, so nothing was recorded`,
+        undefined,
+        { sandbox: record.name, reference: updated.reference },
+        "partial",
+      );
 
     session.ctx.out.success(sandboxSummary(updated), `${past} ${record.name}`);
 

@@ -153,6 +153,29 @@ export const suspending = defineAdapter({
   },
 });
 
+/** The suspending fake whose sandboxes are already asleep: suspend answers CONFLICT, inspect says suspended. */
+export const alreadySuspended = defineAdapter({
+  ...suspending,
+  async connect(input) {
+    const session = await suspending.connect(input);
+
+    return {
+      ...session,
+      suspend: {
+        ...session.suspend!,
+        async prepare() {
+          throw new AdapterError("CONFLICT", "The sandbox is already suspended");
+        },
+      },
+      async inspect(box, ctx) {
+        const info = await session.inspect!(box, ctx);
+
+        return info && { ...info, state: "suspended" as const };
+      },
+    };
+  },
+});
+
 /** The fake adapter without image inspection, inventory or deletion, like boxd or Vercel. */
 export const plain = bindAdapter(
   defineAdapter({
