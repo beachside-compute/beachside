@@ -41,7 +41,7 @@ The log is not the only way out: Pi could also be talked into writing the token 
 
 ## Model gateway
 
-The default is Kilo AI Gateway with `deepseek/deepseek-v4.1-flash-1017`. Set the repository variable `PR_REVIEW_GATEWAY` to `openrouter` to use OpenRouter instead, and `PR_REVIEW_MODEL` to pick another model ID. Both gateways are broker integrations: the grant sets `KILO_BASE_URL` and `KILO_API_KEY`, or `OPENROUTER_BASE_URL` and `OPENROUTER_API_KEY`, in every command. `REVIEW_GATEWAY_INTEGRATION` and `REVIEW_GITHUB_INTEGRATION` override the integration IDs, which default to `kilo` (or `openrouter`) and `github-review`.
+The default is Kilo AI Gateway with `deepseek/deepseek-v4.1-flash-1017`. Set the repository variable `PR_REVIEW_GATEWAY` to `openrouter` to use OpenRouter instead, and `PR_REVIEW_MODEL` to pick another model ID. Both gateways are broker integrations: the grant sets `KILO_BASE_URL` and `KILO_API_KEY`, or `OPENROUTER_BASE_URL` and `OPENROUTER_API_KEY`, in every command. The repository variables `PR_REVIEW_GATEWAY_INTEGRATION` and `PR_REVIEW_GITHUB_INTEGRATION` override the integration IDs, which default to `kilo` (or `openrouter`) and `github-review`. A gateway that is an HTTP endpoint sets variables named after its ID, so `kilo-gateway` sets `KILO_GATEWAY_BASE_URL`.
 
 ## Leaks
 
@@ -104,6 +104,8 @@ Run `beachside broker issuer allow github-review kilo openrouter` if the issuer 
 | Variable | `PR_REVIEW_GATEWAY` | Optional: `kilo` (default) or `openrouter`. |
 | Variable | `PR_REVIEW_MODEL` | Optional: a model ID; defaults to `deepseek/deepseek-v4.1-flash-1017`. |
 | Variable | `PR_REVIEW_DEBUG` | Optional: `true` to print Pi's full output in the job log. |
+| Variable | `PR_REVIEW_GITHUB_INTEGRATION` | Optional: the GitHub integration's ID; defaults to `github-review`. |
+| Variable | `PR_REVIEW_GATEWAY_INTEGRATION` | Optional: the gateway integration's ID; defaults to `kilo` or `openrouter`. |
 
 On a public repository, GitHub also blocks `pull_request_target` until an Actions policy allows it; without one the review fails before its first step. Under the organization's **Actions** > **Policies**, create an active policy that targets this repository and the workflow pattern `.github/workflows/pr-review.yml`, with **Restrict events** allowing `pull_request_target`. See the [recipe](https://beachside.run/docs/recipes/pr-review/#5-allow-pull_request_target-on-a-public-repository).
 
