@@ -743,6 +743,20 @@ export class StateClient {
       );
   }
 
+  /** Best-effort setup cache hit touch (`POST /state/snapshot/:ref/use`). */
+  async touchSnapshotUse(ref: string, options?: CallOptions): Promise<void> {
+    const validRef = RecordRef.parse(ref);
+
+    await this.call(
+      (signal) => this.orgPath(`/state/snapshot/${encodeURIComponent(validRef)}/use`, signal),
+      { method: "POST" },
+      async (response) => {
+        await response.body?.cancel();
+      },
+      options,
+    );
+  }
+
   /** One page of the org's fleet; archived rows only with `archived`. */
   fleet(
     query: { cursor?: string; limit?: number; name?: string; archived?: boolean } = {},

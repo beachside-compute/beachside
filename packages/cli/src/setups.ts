@@ -106,7 +106,7 @@ export type CliSetup = {
   /** Sandbox environment from named setups, still unresolved (env: and vault references). */
   env: Record<string, string>;
   /** The first cache setting among the named setups. */
-  cache?: { config: CacheConfig; from: string; dir: string };
+  cache?: { config: CacheConfig; from: string; dir: string; source?: "org" | "local" | "project" };
   digest: string | null;
   /** The request with file paths made absolute, so `beachside setup <sandbox>` can replay it. */
   request: SetupRequest;
@@ -176,6 +176,15 @@ export const ProjectSetupFile = z.strictObject({
 
 export const PROJECT_SETUP_FILE = join(".beachside", "setup.json");
 
+/** The nearest git repository root looking up from `cwd`, or null outside a git checkout. */
+export async function findGitRoot(cwd: string): Promise<string | null> {
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (await exists(join(dir, ".git"))) return dir;
+
+    if (dirname(dir) === dir) return null;
+  }
+}
+
 /** The nearest `.beachside/setup.json`, looking up from `cwd` to the repository root. */
 async function findProjectFile(cwd: string): Promise<string | null> {
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
@@ -207,10 +216,12 @@ export async function catalog(
   const orgUnavailable = orgConfig?.status === "unavailable" ? orgConfig.reason : undefined;
 
   if (orgConfig?.status === "loaded") {
+    const orgDir = (await findGitRoot(cwd)) ?? resolve(cwd);
+
     for (const [name, entry] of Object.entries(orgConfig.bundle.setups))
       entries.set(name, {
         config: entry.body,
-        dir: cwd,
+        dir: orgDir,
         origin: "org",
         source: "org",
         version: entry.version,
@@ -474,7 +485,12 @@ export async function resolveSetupRequest(
       if (!(key in result.env)) result.env[key] = value;
 
     if (entry.config.cache !== undefined && entry.config.cache !== false && !result.cache)
-      result.cache = { config: entry.config.cache, from: name, dir: entry.dir };
+      result.cache = {
+        config: entry.config.cache,
+        from: name,
+        dir: entry.dir,
+        source: entry.source,
+      };
   };
 
   for (const name of request.defaults) {
