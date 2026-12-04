@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, join, posix, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   AdapterSandbox,
   Image,
@@ -23,7 +24,7 @@ import {
   type SetupStep,
   type SetupStepOptions,
 } from "beachside";
-import { RecordRef } from "beachside/reporting";
+import { RecordRef, sandboxUsage } from "beachside/reporting";
 import { z } from "zod";
 import { valueAvailable, type Env, type LoadedConfig } from "./config";
 import {
@@ -522,6 +523,36 @@ async function createSandbox(session: Session, request: CreateRequest): Promise<
   }
 }
 
+const RequestedUsage = z.looseObject({
+  resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
+  region: z.string().optional(),
+});
+
+/** The size and region the profile and create request ask for. */
+function requestedUsage(box: SandboxHandle<true>, profile: ResolvedProfile, region?: string) {
+  const requested = RequestedUsage.safeParse(profile.config).data;
+
+  return sandboxUsage({
+    requested: requested?.resources,
+    reference: box.reference,
+    region: region ?? requested?.region,
+  });
+}
+
+/** The size the provider reports, read best-effort and bounded; null when it cannot be read. */
+async function observedSize(session: Session, box: SandboxHandle<true>) {
+  const info = await box
+    .inspect({ signal: AbortSignal.any([session.ctx.signal, AbortSignal.timeout(5000)]) })
+    .catch(() => null);
+
+  return sandboxUsage({ observed: info?.resources }).resources ?? null;
+}
+
+/** Sandboxes that exist at the provider, running or suspended. */
+function isLive(status: SandboxRecord["status"]): boolean {
+  return status === "created" || status === "suspended";
+}
+
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
@@ -535,7 +566,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
   if (request.name && request.ifNotExists) {
     const current = await store.get("sandbox", checkName(request.name));
 
-    if (current?.record.status === "created" && current.record.reference) {
+    if (current && isLive(current.record.status) && current.record.reference) {
       const client = await session.connect(
         await session.profileNamed(current.record.profile, current.record.provider),
       );
@@ -742,19 +773,40 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     );
   }
 
-  const record: SandboxRecord = { ...claimed.record, status: "created", reference: box.reference };
+  // Read in the background: the record is written with the requested size first, never held up.
+  const observing = observedSize(session, box);
+
+  let record: SandboxRecord = {
+    ...claimed.record,
+    ...requestedUsage(box, profile, input.region),
+    status: "created",
+    reference: box.reference,
+  };
 
   if (!box.reference)
     session.ctx.out.note(
       `warning: ${profile.provider} returned no reopenable reference; later commands cannot reach ${record.name}`,
     );
 
+  let version: string;
+
   try {
-    await store.update("sandbox", record.name, record, claimed.version);
+    ({ version } = await store.update("sandbox", record.name, record, claimed.version));
   } catch (cause) {
     const unrecorded = cause instanceof Error ? cause : new Error(String(cause));
 
     return { client, box, record, existing: false, unrecorded };
+  }
+
+  const resources = await observing;
+
+  if (resources && !isDeepStrictEqual(resources, record.resources)) {
+    const sized = { ...record, resources };
+
+    record = await store.update("sandbox", record.name, sized, version).then(
+      () => sized,
+      () => record,
+    );
   }
 
   return { client, box, record, existing: false };
@@ -824,7 +876,8 @@ export async function findTarget(
 
   // An older copy is never used, not even while Beachside Cloud is unreachable.
   if (
-    copy?.record.status === "created" &&
+    copy &&
+    isLive(copy.record.status) &&
     copy.record.reference &&
     Date.now() - copy.cachedAt < FRESH_MS
   )
@@ -1717,7 +1770,7 @@ async function stateOf(
   client: BeachsideClient<true> | null,
 ) {
   if (!record.reference || !client)
-    return { state: record.status === "created" ? "unreachable" : record.status, observed: false };
+    return { state: isLive(record.status) ? "unreachable" : record.status, observed: false };
 
   try {
     const box = await session.reopen(record, client);
@@ -2078,6 +2131,90 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
   );
 
   return 0;
+}
+
+/**
+ * `beachside suspend` and `beachside resume`: the provider's native suspension. The record says
+ * `suspended` while it sleeps, so Beachside Cloud counts only the time it ran.
+ */
+export function lifecycleCommand(action: "suspend" | "resume") {
+  return async (session: Session, flags: Flags): Promise<number> => {
+    // Never a cached copy: the stored status decides whether the mutation may run.
+    const target = await findTarget(session, onePositional(flags, "sandbox"));
+
+    if (target.fromFile)
+      throw usage(
+        `${action === "suspend" ? "Suspend" : "Resume"} a sandbox from the store, not a reference file`,
+      );
+    const { record, ref = record.name } = target;
+    const status = action === "suspend" ? "suspended" : "created";
+    const past = action === "suspend" ? "Suspended" : "Resumed";
+
+    if (record.status !== (action === "suspend" ? "created" : "suspended") || !record.reference)
+      throw new CliError(
+        "CONFLICT",
+        `Sandbox ${record.name} is ${record.status}, so it cannot be ${past.toLowerCase()}`,
+        action === "suspend" ? undefined : "only a suspended sandbox resumes",
+      );
+
+    const reached = (state: string) =>
+      action === "suspend" ? state === "suspended" || state === "stopped" : state === "running";
+
+    const { state, reference } = await onSandbox(session, target, async (box) => {
+      const { signal } = session.ctx;
+
+      try {
+        const result =
+          action === "suspend" ? await box.suspend({ signal }) : await box.resume({ signal });
+
+        return { state: result.observation.state, reference: box.reference };
+      } catch (cause) {
+        // Already there, as after a run whose record could not be saved: record it now.
+        if (!(cause instanceof BeachsideError) || cause.code !== "CONFLICT") throw cause;
+        const observed = await box.inspect({ signal });
+
+        if (!reached(observed.state)) throw cause;
+
+        return { state: observed.state, reference: box.reference };
+      }
+    });
+
+    let updated: SandboxRecord = { ...record, status, reference: reference ?? record.reference };
+    let gone = false;
+
+    try {
+      const store = await session.store();
+      const current = await store.get("sandbox", ref);
+
+      gone = !current || !sameSandbox(current.record, record);
+
+      if (current && !gone) {
+        updated = { ...current.record, status, reference: reference ?? current.record.reference };
+        await store.update("sandbox", ref, updated, current.version);
+      }
+    } catch (cause) {
+      throw new CliError(
+        "STORE_WRITE_FAILED",
+        `${past} ${record.name}, but could not record it: ${describeError(cause).message}`,
+        `${record.provider} reports ${record.name} as ${state} while its record still says ${record.status}; run \`beachside ${action} ${record.name}\` again once the store is reachable to record it`,
+        { sandbox: record.name, reference: updated.reference },
+        "partial",
+      );
+    }
+
+    if (gone)
+      throw new CliError(
+        "CONFLICT",
+        `${past} ${record.name}, but its record was removed or replaced meanwhile, so nothing was recorded`,
+        undefined,
+        { sandbox: record.name, reference: updated.reference },
+        "partial",
+      );
+
+    session.ctx.out.success(sandboxSummary(updated), `${past} ${record.name}`);
+
+    return 0;
+  };
 }
 
 /** The recorded grant: what it reaches, its variables and when it lapses. Never the token. */

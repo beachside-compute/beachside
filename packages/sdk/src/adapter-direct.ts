@@ -71,6 +71,8 @@ import {
 import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
+  RequestedConfig,
+  sandboxLifecycle,
   syncedCreate,
   untrackSandbox,
   type CloudSync,
@@ -1192,11 +1194,15 @@ export class AdapterSandbox {
     );
   }
   async suspend(options: WaitOptions = {}): Promise<SuspendResult> {
-    return waitFor(
+    const result = await waitFor(
       this.client.telemetry,
       await internalMethod(this.submitSuspend)(options),
       options,
     );
+
+    await sandboxLifecycle(this, "suspended");
+
+    return result;
   }
   async submitResume(
     options: WaitOptions = {},
@@ -1232,6 +1238,8 @@ export class AdapterSandbox {
       await internalMethod(this.submitResume)(wait),
       wait,
     );
+
+    await sandboxLifecycle(this, "created");
 
     if (result.execution === "fresh" && recordedStartup !== "skip" && this.client.session.exec)
       await startupAfterResume(this, this.setupHost(), setupOptions, wait.signal);
@@ -1413,7 +1421,7 @@ export class AdapterSandbox {
     );
   }
   async fork(request: ForkRequest = {}, options: WaitOptions = {}): Promise<SandboxHandle<true>> {
-    return syncedCreate(this.client.cloudSync, request.labels, options.signal, async () =>
+    return syncedCreate(this.client.cloudSync, request, options.signal, async () =>
       waitFor(
         this.client.telemetry,
         await internalMethod(this.submitFork)(request, options),
@@ -2931,7 +2939,7 @@ export class AdapterDirectClient {
           throw new BeachsideError("UNSUPPORTED", "Setup needs exec, which this adapter lacks");
         const resolved = await prepareSetup(setupOptions);
 
-        const box = await syncedCreate(this.cloudSync, request?.labels, options.signal, async () =>
+        const box = await syncedCreate(this.cloudSync, request, options.signal, async () =>
           waitFor(
             this.telemetry,
             await internalMethod(this.submitCreate)(request, options),
@@ -4005,6 +4013,12 @@ export async function connectDirect<
     ("bound" in options ? observability : options).cloud,
     "bound" in options ? options.name : options.adapter.name,
   );
+
+  if (sync) {
+    const requested = "bound" in options ? options : RequestedConfig.safeParse(options.config).data;
+
+    sync.requested = { resources: requested?.resources, region: requested?.region };
+  }
 
   const budget = connectionBudget("bound" in options ? observability : options, "connect");
 

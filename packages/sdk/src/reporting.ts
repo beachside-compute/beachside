@@ -12,8 +12,11 @@ export const ObservedSandboxRecord = z.strictObject({
   format: z.literal(1),
   kind: z.literal("sandbox"),
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-  /** `failed` means the provider refused the create after the record was registered. */
-  status: z.enum(["creating", "created", "failed", "unknown"]),
+  /**
+   * `failed` means the provider refused the create after the record was registered; `suspended`
+   * means it sleeps after a confirmed suspend, and a resume sets `created` again.
+   */
+  status: z.enum(["creating", "created", "suspended", "failed", "unknown"]),
   provider: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
   createdAt: z.iso.datetime({ offset: true }),
   labels: z
@@ -37,6 +40,19 @@ export const ObservedSandboxRecord = z.strictObject({
     })
     .nullable(),
   adopted: z.literal(true).optional(),
+  /** The sandbox's size: observed when the adapter reads it, else as requested; absent if neither. */
+  resources: z
+    .strictObject({
+      vcpus: z.number().positive().max(4096),
+      memoryMiB: z
+        .number()
+        .int()
+        .positive()
+        .max(64 * 1024 * 1024),
+    })
+    .optional(),
+  /** The provider's own label for the sandbox's region, when known. */
+  region: z.string().min(1).max(128).optional(),
 });
 
 export type ObservedSandboxRecord = z.infer<typeof ObservedSandboxRecord>;
@@ -101,9 +117,48 @@ export function observedReference(
   return ObservedSandboxRecord.shape.reference.safeParse(projected).data ?? null;
 }
 
+export type SandboxUsage = Pick<ObservedSandboxRecord, "resources" | "region">;
+
+/**
+ * What Beachside Cloud needs to estimate a sandbox's cost: its size, observed (`observed`, from
+ * `SandboxInfo.resources`) or else requested, and the provider's region label from its reference
+ * (`partition.region`, or boxd's `partition.zone`) or else the requested one. Values outside the
+ * cloud's limits, and empty ones, are left out.
+ */
+export function sandboxUsage(input: {
+  observed?: { status: string; value?: { vcpus: number; memoryMiB: number } } | null;
+  requested?: { vcpus?: number; memoryMiB?: number } | null;
+  reference?: { scope?: { partition?: Record<string, string> } } | null;
+  region?: string | null;
+}): SandboxUsage {
+  const fields = ObservedSandboxRecord.shape;
+  const observed = input.observed?.status === "known" ? input.observed.value : undefined;
+
+  const resources =
+    fields.resources.safeParse(observed).data ??
+    fields.resources.safeParse(
+      input.requested && {
+        vcpus: input.requested.vcpus,
+        memoryMiB: input.requested.memoryMiB,
+      },
+    ).data;
+
+  const partition = input.reference?.scope?.partition;
+
+  const region = [partition?.region, partition?.zone, input.region]
+    .map((candidate) => fields.region.safeParse(candidate).data)
+    .find(Boolean);
+
+  return { ...(resources && { resources }), ...(region && { region }) };
+}
+
 /** How the fleet shows a record's status. */
 export function fleetStatus(status: ObservedSandboxRecord["status"]): string {
-  return status === "created" ? "running" : status;
+  if (status === "created") return "running";
+
+  if (status === "suspended") return "sleeping";
+
+  return status;
 }
 
 /**

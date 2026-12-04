@@ -72,7 +72,16 @@ Signed in with an org chosen, the CLI stores sandbox, image and snapshot records
 - **Org-wide namespace.** Every member of the org sees the org's sandboxes, images and snapshots in `beachside ls`, `beachside snapshot ls`, `beachside image ls` and `beachside inspect`. Developers and owners can create, update, `exec`, `ssh` and `rm` org sandboxes across laptops and CI; viewers can read and list but cannot mutate.
 - **Cross-machine profiles.** If another machine created a sandbox with a local profile name you don't have in `beachside.json`, the CLI automatically falls back to a single local profile for the same provider or to environment-only provider credentials. If you have multiple local profiles for that provider, pass `--profile <name>`.
 - **Create, then confirm.** `beachside create` (and `run`) claims the name in Beachside Cloud **before** calling the provider, then confirms once the provider answers. If the provider refuses, the record settles to `failed` (visible in the Fleet) and immediately frees the name for reuse.
+- **Usage.** The confirm also carries the sandbox's size (`resources`: vCPUs and memory, as the provider reports it, else as the profile requests it) and the provider's region label when known, so the dashboard can estimate cost from list prices. `beachside suspend <name>` and `beachside resume <name>` record `suspended` and `created`, so time asleep is not counted. If the provider confirms but Beachside Cloud cannot record the change, the command fails naming the sandbox and its provider state; run the same command again once Cloud is reachable to record it. The SDK reports the same fields (the size from `SandboxInfo.resources`, else the adapter config's `resources`; the region from the provider reference, else the create request's or the adapter config's `region`), and a confirmed `box.suspend()` or `box.resume()` on a sandbox it created.
 - **Outage behavior.** If Beachside Cloud is unreachable, `ls`, creates and lookups without a [recent cached copy](#cached-lookups) fail cleanly after retries and tell you how to use local state (`--state-dir` or `"state": { "kind": "fs" }`). `beachside rm` destroys the sandbox at the provider first and then deletes the Cloud record; if the Cloud delete fails after the provider destroy succeeds, it reports that the sandbox was destroyed and tells you to retry `beachside rm --force <name>` or `beachside archive <name>` once Cloud is reachable.
+
+### Cost estimates
+
+The dashboard's Usage page multiplies each sandbox's running hours by its size and the provider's list price. That only works for providers that bill on the size a running sandbox is allocated: Archil, Daytona, E2B and Freestyle.
+
+Providers that bill on what a sandbox actually uses (boxd, Upstash Box, Vercel Sandbox, Modal and Runloop) or on a flat plan (exe.dev) show `n/a`. Two sandboxes of the same size can cost very different amounts there, so Beachside counts their hours but does not estimate their cost. Their invoice is the only reliable number.
+
+Estimates cover compute only: storage, snapshots, egress, free tiers, credits and plan minimums are not included.
 
 ### Cached lookups
 

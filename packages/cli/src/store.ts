@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ResourceReference, type RecoveryReference } from "beachside";
+import { ObservedSandboxRecord } from "beachside/reporting";
 import { z } from "zod";
 import { AddonRecord } from "./addons";
 import { SetupRecord } from "./setups";
@@ -72,8 +73,11 @@ export const SandboxRecord = z.strictObject({
     .regex(/^sbx_[0-9A-Za-z]{20}$/)
     .optional(),
   name: RecordName,
-  /** `creating` claims the name before the provider call; `unknown` keeps an uncertain create for gc. */
-  status: z.enum(["creating", "created", "unknown"]),
+  /**
+   * `creating` claims the name before the provider call; `unknown` keeps an uncertain create for gc;
+   * `suspended` follows a confirmed `beachside suspend`, and `beachside resume` sets `created` again.
+   */
+  status: z.enum(["creating", "created", "suspended", "unknown"]),
   profile: z.string().min(1),
   provider: z.string().min(1),
   createdAt: z.iso.datetime({ offset: true }),
@@ -99,6 +103,9 @@ export const SandboxRecord = z.strictObject({
   grant: SandboxGrantRecord.optional(),
   /** The beachbar token `create --board` put in the sandbox env; never the token itself. */
   board: SandboxBoardRecord.optional(),
+  /** Size and region, for Beachside Cloud's cost estimates; absent when neither is known. */
+  resources: ObservedSandboxRecord.shape.resources,
+  region: ObservedSandboxRecord.shape.region,
 });
 
 export type SandboxRecord = z.infer<typeof SandboxRecord>;

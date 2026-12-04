@@ -54,6 +54,8 @@ const commandNames = [
   "ls",
   "adopt",
   "inspect",
+  "suspend",
+  "resume",
   "rm",
   "exec",
   "run",
