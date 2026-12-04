@@ -10,7 +10,13 @@ const apiToken = `bst_${"a".repeat(40)}`;
 let log: string[] = [];
 
 /** Records sent to the cloud, in order. */
-let records: { status: string; name: string; labels: Record<string, string> }[] = [];
+let records: {
+  status: string;
+  name: string;
+  labels: Record<string, string>;
+  resources?: { vcpus: number; memoryMiB: number };
+  region?: string;
+}[] = [];
 
 /** How the fake cloud fails: every call, only confirms, only deletes, or a refused token. */
 let failing: "none" | "all" | "confirm" | "delete" | "token" = "none";
@@ -25,7 +31,7 @@ const adapter = defineAdapter({
   credentials: z.strictObject({}),
   async connect() {
     let next = 0;
-    const scope = { authority: { kind: "account", id: "one" }, partition: {} };
+    const scope = { authority: { kind: "account", id: "one" }, partition: { region: "eu-1" } };
 
     return {
       scope,
@@ -53,6 +59,13 @@ const adapter = defineAdapter({
           execution: { status: "unknown" as const, reason: "fixture" },
         };
       },
+      async inspect(box) {
+        return {
+          id: box.id,
+          state: "running" as const,
+          resources: { status: "known" as const, value: { vcpus: 2, memoryMiB: 4096 } },
+        };
+      },
       async destroy() {
         log.push("provider destroy");
 
@@ -67,6 +80,8 @@ const Sent = z.object({
     status: z.string(),
     name: z.string(),
     labels: z.record(z.string(), z.string()),
+    resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).optional(),
+    region: z.string().optional(),
   }),
 });
 
@@ -240,8 +255,9 @@ test("register first, then create, confirm, and delete after the destroy", async
   ]);
   expect(records).toMatchObject([
     { status: "creating", labels: { team: "a" } },
-    { status: "created" },
+    { status: "created", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
   ]);
+  expect(records[0]?.resources).toBeUndefined();
   expect(records[0]?.name).toMatch(/^sdk-[0-9a-z]{8}$/);
 });
 

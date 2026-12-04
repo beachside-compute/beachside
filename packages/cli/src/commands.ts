@@ -23,7 +23,7 @@ import {
   type SetupStep,
   type SetupStepOptions,
 } from "beachside";
-import { RecordRef } from "beachside/reporting";
+import { RecordRef, sandboxUsage } from "beachside/reporting";
 import { z } from "zod";
 import { valueAvailable, type Env, type LoadedConfig } from "./config";
 import {
@@ -522,6 +522,28 @@ async function createSandbox(session: Session, request: CreateRequest): Promise<
   }
 }
 
+const RequestedUsage = z.looseObject({
+  resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
+  region: z.string().optional(),
+});
+
+/** The new sandbox's size, observed if the adapter reads it, else as the profile requests it. */
+async function usageOf(box: SandboxHandle<true>, profile: ResolvedProfile, region?: string) {
+  const observed = await box
+    .inspect({ signal: AbortSignal.timeout(5000) })
+    .then((info) => info.resources)
+    .catch(() => null);
+
+  const requested = RequestedUsage.safeParse(profile.config).data;
+
+  return sandboxUsage({
+    observed,
+    requested: requested?.resources,
+    reference: box.reference,
+    region: region ?? requested?.region,
+  });
+}
+
 function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
@@ -742,7 +764,12 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     );
   }
 
-  const record: SandboxRecord = { ...claimed.record, status: "created", reference: box.reference };
+  const record: SandboxRecord = {
+    ...claimed.record,
+    ...(await usageOf(box, profile, input.region)),
+    status: "created",
+    reference: box.reference,
+  };
 
   if (!box.reference)
     session.ctx.out.note(
@@ -2078,6 +2105,38 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
   );
 
   return 0;
+}
+
+/**
+ * `beachside suspend` and `beachside resume`: the provider's native suspension. The record says
+ * `suspended` while it sleeps, so Beachside Cloud counts only the time it ran.
+ */
+export function lifecycleCommand(action: "suspend" | "resume") {
+  return async (session: Session, flags: Flags): Promise<number> => {
+    const target = await findTarget(session, onePositional(flags, "sandbox"));
+    const { record, ref = record.name } = target;
+    const status = action === "suspend" ? "suspended" : "created";
+
+    if (record.status !== (action === "suspend" ? "created" : "suspended") || !record.reference)
+      throw new CliError(
+        "CONFLICT",
+        `Sandbox ${record.name} is ${record.status}, so it cannot be ${action}d`,
+        action === "suspend" ? undefined : "only a suspended sandbox resumes",
+      );
+
+    await onSandbox(session, target, async (box) => {
+      if (action === "suspend") await box.suspend({ signal: session.ctx.signal });
+      else await box.resume({ signal: session.ctx.signal });
+    });
+    await saveRecord(session, { ...record, status }, ref);
+
+    session.ctx.out.success(
+      sandboxSummary({ ...record, status }),
+      `${action === "suspend" ? "Suspended" : "Resumed"} ${record.name}`,
+    );
+
+    return 0;
+  };
 }
 
 /** The recorded grant: what it reaches, its variables and when it lapses. Never the token. */

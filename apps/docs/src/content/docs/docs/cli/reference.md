@@ -202,6 +202,34 @@ Examples:
 beachside inspect web --json
 ```
 
+## suspend
+
+Suspend a sandbox on a provider that supports it; it keeps its state.
+
+```sh
+beachside suspend <sandbox>
+```
+
+Examples:
+
+```sh
+beachside suspend web
+```
+
+## resume
+
+Resume a suspended sandbox.
+
+```sh
+beachside resume <sandbox>
+```
+
+Examples:
+
+```sh
+beachside resume web
+```
+
 ## rm
 
 Destroy sandboxes and remove their records.

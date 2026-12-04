@@ -71,6 +71,7 @@ import {
 import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
+  sandboxLifecycle,
   syncedCreate,
   untrackSandbox,
   type CloudSync,
@@ -1192,11 +1193,15 @@ export class AdapterSandbox {
     );
   }
   async suspend(options: WaitOptions = {}): Promise<SuspendResult> {
-    return waitFor(
+    const result = await waitFor(
       this.client.telemetry,
       await internalMethod(this.submitSuspend)(options),
       options,
     );
+
+    await sandboxLifecycle(this, "suspended");
+
+    return result;
   }
   async submitResume(
     options: WaitOptions = {},
@@ -1232,6 +1237,8 @@ export class AdapterSandbox {
       await internalMethod(this.submitResume)(wait),
       wait,
     );
+
+    await sandboxLifecycle(this, "created");
 
     if (result.execution === "fresh" && recordedStartup !== "skip" && this.client.session.exec)
       await startupAfterResume(this, this.setupHost(), setupOptions, wait.signal);

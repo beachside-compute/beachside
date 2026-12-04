@@ -9,6 +9,7 @@ import {
   Flags,
   adoptCommand,
   inspectCommand,
+  lifecycleCommand,
   lsCommand,
   providersCommand,
   pushCommand,
@@ -425,6 +426,26 @@ export const commands: readonly CommandSpec[] = [
     remoteExit: false,
     examples: ["beachside inspect web --json"],
     run: inspectCommand,
+  },
+  {
+    name: "suspend",
+    summary: "Suspend a sandbox on a provider that supports it; it keeps its state",
+    usage: "beachside suspend <sandbox>",
+    flags: {},
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside suspend web"],
+    run: lifecycleCommand("suspend"),
+  },
+  {
+    name: "resume",
+    summary: "Resume a suspended sandbox",
+    usage: "beachside resume <sandbox>",
+    flags: {},
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside resume web"],
+    run: lifecycleCommand("resume"),
   },
   {
     name: "rm",
@@ -1143,7 +1164,19 @@ async function completeWords(words: readonly string[], io: Io): Promise<number> 
 }
 
 /** Commands that create, change or wait on sandboxes report tab status; quick reads stay quiet. */
-const statusCommands = new Set(["create", "adopt", "rm", "gc", "exec", "sh", "run", "cp", "push"]);
+const statusCommands = new Set([
+  "create",
+  "adopt",
+  "suspend",
+  "resume",
+  "rm",
+  "gc",
+  "exec",
+  "sh",
+  "run",
+  "cp",
+  "push",
+]);
 
 const statusSubcommands = new Set(["image build", "image rm", "snapshot create", "snapshot rm"]);
 
