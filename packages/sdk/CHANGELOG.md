@@ -1,5 +1,16 @@
 # beachside
 
+## 0.25.0
+
+### Minor Changes
+
+- [#316](https://github.com/beachside-compute/beachside/pull/316) [`f421f2f`](https://github.com/beachside-compute/beachside/commit/f421f2fe530ae08e6e601a50c119291c80e3a849) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Report each sandbox's size and region to Beachside Cloud for cost estimates. The CLI and the SDK's cloud sync send optional `resources` (`{ vcpus, memoryMiB }`, observed through `SandboxInfo.resources` when the adapter reads it, else as requested) and `region` (the provider's own label) when they confirm a create. New `beachside suspend` and `beachside resume` commands use the provider's native suspension and record the sandbox as `suspended` while it sleeps; the SDK reports a confirmed `suspend()` and `resume()` on sandboxes it created the same way. Bound adapters expose the `resources` and `region` their config asks for, so the SDK can fall back to them. `fleetStatus("suspended")` is `"sleeping"`, as in the fleet. Needs a Beachside Cloud that accepts these fields.
+
+### Patch Changes
+
+- Updated dependencies [[`f421f2f`](https://github.com/beachside-compute/beachside/commit/f421f2fe530ae08e6e601a50c119291c80e3a849)]:
+  - @beachside/adapter@0.25.0
+
 ## 0.24.0
 
 ### Minor Changes
