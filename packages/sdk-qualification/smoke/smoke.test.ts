@@ -35,7 +35,9 @@ const oddValue = `a b 'c' "d" $HOME \\x =e ü ${crypto.randomUUID().slice(0, 6)}
 describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
   const entry = smokeProviders[provider];
   const runId = process.env.SMOKE_RUN_ID ?? crypto.randomUUID().slice(0, 8);
-  const name = `smoke-${runId}`;
+  // Every provider of a run reports to the same Cloud state when BEACHSIDE_TOKEN is set, where
+  // sandbox names are unique per org, so the provider is part of the name.
+  const name = `smoke-${runId}-${provider}`;
 
   const reportDirectory = resolve(
     process.env.SMOKE_REPORT_DIR ?? join(tmpdir(), "beachside-smoke"),
