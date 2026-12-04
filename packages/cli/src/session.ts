@@ -1,6 +1,6 @@
 import type { BeachsideClient, SandboxHandle } from "beachside";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
-import { cloudStateClient, requireCloudStateClient } from "./cloud";
+import { cloudConfig, cloudStateClient, requireCloudStateClient } from "./cloud";
 import { CloudStateStore } from "./cloud-store";
 import { CliError, registerSecret, type Output } from "./output";
 import { RecordCache } from "./record-cache";
@@ -80,7 +80,7 @@ export class Session {
 
   /** The local copy of the current org's Beachside Cloud sandbox records, when signed in. */
   async recordCache(): Promise<RecordCache | undefined> {
-    const cloud = (await this.config()).value.cloud;
+    const cloud = await cloudConfig(this);
 
     return cloud?.org ? new RecordCache(this.ctx.env, cloud.url, cloud.org) : undefined;
   }

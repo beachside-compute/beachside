@@ -24,6 +24,9 @@ the names in [providers.json](providers.json). A provider without keys is report
 and not run. The grid prints at the end; scrubbed logs, JUnit and JSON go to `--report` (default a
 new directory under the system temp directory).
 
+With a Beachside Cloud org API token in `BEACHSIDE_TOKEN`, the CLI keeps its state in that org,
+so the smoke sandboxes show in its fleet. Without one, state stays in a temporary directory.
+
 One provider alone: `SMOKE_PROVIDER=e2b bun test packages/sdk-qualification/smoke/smoke.test.ts`.
 Ordinary `bun test` skips it.
 

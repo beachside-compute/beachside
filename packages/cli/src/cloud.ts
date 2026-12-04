@@ -147,6 +147,51 @@ async function parseBody<T>(response: Response, schema: z.ZodType<T>) {
   return schema.safeParse(await response.json().catch(() => undefined));
 }
 
+const tokenOrgs = new WeakMap<Session, Promise<string>>();
+
+/** The org an org API token belongs to, asked once per invocation. */
+async function tokenOrg(session: Session, url: string, token: string): Promise<string> {
+  const client = new StateClient({
+    url,
+    token: () => token,
+    userAgent,
+    signal: session.ctx.signal,
+  });
+
+  try {
+    return (await client.tokenInfo()).org.id;
+  } catch (cause) {
+    if (cause instanceof StateClientError && cause.code === "UNAUTHENTICATED")
+      throw new CliError(
+        "UNAUTHENTICATED",
+        "Beachside Cloud refused BEACHSIDE_TOKEN",
+        "create an org API token on the Credentials page, or unset BEACHSIDE_TOKEN to use `beachside login`",
+      );
+    throw cause instanceof StateClientError ? cloudError(cause, "BEACHSIDE_TOKEN") : cause;
+  }
+}
+
+/**
+ * The Beachside Cloud sign-in in use. An org API token in `BEACHSIDE_TOKEN`, as in CI, wins over
+ * the one `beachside login` stored, and picks its own org.
+ */
+export async function cloudConfig(session: Session): Promise<CloudConfig | undefined> {
+  const { env } = session.ctx;
+  const token = env.BEACHSIDE_TOKEN?.trim();
+
+  if (!token) return (await session.config()).value.cloud;
+  registerSecret(token);
+  const url = cloudUrl(env);
+  let org = tokenOrgs.get(session);
+
+  if (!org) {
+    org = tokenOrg(session, url, token);
+    tokenOrgs.set(session, org);
+  }
+
+  return { url, token: "env:BEACHSIDE_TOKEN", org: await org };
+}
+
 /** The stored session token, read from its reference if it is one; never printed. */
 async function readToken(
   session: Session,
@@ -168,8 +213,7 @@ type SignedIn = { url: string; token: string; config: CloudConfig };
 
 /** The stored sign-in, its token read; refuses when the address in use is not the one it is for. */
 async function signedIn(session: Session, signal?: AbortSignal): Promise<SignedIn> {
-  const { value } = await session.config();
-  const config = value.cloud;
+  const config = await cloudConfig(session);
   const url = cloudUrl(session.ctx.env);
 
   if (!config)
@@ -193,8 +237,7 @@ export type CloudBrokerState =
 
 /** Lightweight local check for whether Cloud sign-in and an active org are configured. */
 export async function configuredCloudBroker(session: Session): Promise<CloudBrokerState> {
-  const { value } = await session.config();
-  const config = value.cloud;
+  const config = await cloudConfig(session);
 
   if (!config) return { kind: "signed_out" };
   const requestedUrl = cloudUrl(session.ctx.env);
@@ -411,8 +454,7 @@ function reportingOff(env: Session["ctx"]["env"], config?: CloudConfig): boolean
  * `BEACHSIDE_CLOUD_URL` and not opted out via legacy reporting settings, else null.
  */
 export async function cloudStateClient(session: Session): Promise<StateClient | null> {
-  const loaded = await session.config();
-  const config = loaded.value.cloud;
+  const config = await cloudConfig(session);
   const org = config?.org;
 
   if (!config || !org || reportingOff(session.ctx.env, config)) return null;

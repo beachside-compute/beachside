@@ -42,9 +42,12 @@ const selected = flags.provider ? flags.provider.split(",") : Object.keys(smokeP
 for (const provider of selected)
   if (!smokeProviders[provider]) throw new Error(`Unknown provider ${provider}`);
 
-const allSecrets = selected.flatMap((provider) =>
-  secretValues(environment, smokeProviders[provider]?.secrets ?? []),
-);
+const allSecrets = [
+  ...selected.flatMap((provider) =>
+    secretValues(environment, smokeProviders[provider]?.secrets ?? []),
+  ),
+  ...secretValues(environment, ["BEACHSIDE_TOKEN"]),
+];
 
 const scrubber = new Scrubber(allSecrets);
 
