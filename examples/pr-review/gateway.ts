@@ -32,7 +32,6 @@ export function selectGateway(env: Record<string, string | undefined>) {
     id: value,
     ...gateway,
     integration,
-    prefix: prefixes[0] ?? gateway.prefix,
     prefixes,
     model: env.REVIEW_MODEL?.trim() || DEFAULT_MODEL,
   };
@@ -52,7 +51,7 @@ export function modelsScript(gateway: SelectedGateway, path: string) {
       [gateway.id]: {
         name: gateway.name,
         api: "openai-completions",
-        apiKey: "",
+        apiKey: `$${gateway.prefixes[0]}_API_KEY`,
         models: [
           {
             id: gateway.model,

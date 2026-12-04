@@ -91,7 +91,7 @@ Add the workflow to `githubActions` in the broker's `BROKER_CONFIG` and deploy t
 }
 ```
 
-Run `beachside broker issuer allow github-review kilo openrouter` if the issuer may not grant them yet, and `beachside broker config show` to check what the deployed broker trusts. See [GitHub Actions](https://beachside.run/docs/credential-broker/github/#github-actions).
+Run `beachside broker issuer allow github-review kilo openrouter` if the issuer may not grant them yet, and `beachside broker config show` to check what the deployed broker trusts. See [GitHub Actions](https://beachside.run/docs/credential-broker/github/#github-actions). Integrations under other IDs, such as the `github-<installation id>` a Beachside Cloud org gets from its GitHub App or a custom endpoint named `kilo-gateway`, go in `integrations` and `issuer allow` under those IDs, and in the `PR_REVIEW_GITHUB_INTEGRATION` and `PR_REVIEW_GATEWAY_INTEGRATION` variables below.
 
 ### 3. Repository settings
 
