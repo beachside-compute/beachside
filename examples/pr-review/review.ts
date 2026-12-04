@@ -48,7 +48,7 @@ export function reviewTarget(env: Record<string, string | undefined>): ReviewTar
 export function reviewPrompt(target: ReviewTarget) {
   const { repository, pr, base } = target;
 
-  return `You are reviewing pull request #${pr} in ${repository}. The repository is checked out in the current directory at the pull request's head commit. The base branch is origin/${base}.
+  return `You are reviewing pull request #${pr} in ${repository}. The repository is checked out at ${REPO_DIR} at the pull request's head commit. Use that path for reads and run Git commands from that directory. The base branch is origin/${base}.
 
 This is a STATIC review: read the code and reason about it. Do not build, install dependencies, run tests, or run any of the project's code or scripts. Inspect the checkout with git and read-only commands; the only things you write or run beyond that are the review file and the command that posts it.
 
@@ -124,10 +124,17 @@ export async function review(
           `${gateway.id}/${gateway.model}`,
           "--tools",
           "read,bash,grep,find,ls",
+          "--no-extensions",
+          "--no-mcp",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--no-themes",
+          "--no-context-files",
           reviewPrompt(target),
         ],
       },
-      cwd: REPO_DIR,
+      // Pi discovers project settings from its working directory, so it runs outside the checkout.
+      cwd: HOME,
       env: { PATH, PI_TELEMETRY: "0" },
       deadlineSeconds: 1_200,
       maxOutputBytes: 262_144,

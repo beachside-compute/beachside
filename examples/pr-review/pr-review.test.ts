@@ -215,7 +215,8 @@ test("a review runs Pi in the clone and fails when Pi fails", async () => {
     expect(quiet[0]).toHaveBeenCalledWith("Pi exited with 0 after printing 8 bytes.");
 
     const pi = posted.calls.find((call) => isPi(call.argv))!;
-    expect(pi.input?.cwd).toBe("/home/ubuntu/repo");
+    expect(pi.input?.cwd).toBe("/home/ubuntu");
+    expect(pi.argv).toContain("--no-context-files");
     expect(pi.argv).toContain("kilo/deepseek/deepseek-v4.1-flash-1017");
     expect(pi.argv).toContain("read,bash,grep,find,ls");
     expect(pi.argv.slice(0, 3)).toEqual(["/bin/sh", "-c", 'exec "$@" </dev/null']);

@@ -37,6 +37,7 @@ jobs:
       - run: bun examples/pr-review/sweep.ts
         env:
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
   image:
     if: >-
       vars.PR_REVIEW_ENABLED == 'true' &&
@@ -59,6 +60,7 @@ jobs:
         env:
           REVIEW_IMAGE_FILE: .pr-review/image-id
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
       # Review jobs restore the newest pr-review-image-* entry, so each build replaces the last.
       - uses: actions/cache/save@v4
         with:

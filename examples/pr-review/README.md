@@ -98,6 +98,7 @@ Run `beachside broker issuer allow github-review kilo openrouter` if the issuer 
 | Kind | Name | Value |
 | --- | --- | --- |
 | Secret | `FREESTYLE_API_KEY` | A Freestyle API key. |
+| Secret | `BEACHSIDE_TOKEN` | Optional: a Beachside Cloud org API token, so review sandboxes show in the org's fleet. |
 | Variable | `BEACHSIDE_BROKER_URL` | The broker's HTTPS origin. |
 | Variable | `BEACHSIDE_BROKER_AUDIENCE` | The `audience` from the policy above. |
 | Variable | `PR_REVIEW_ENABLED` | `true` to turn reviews, images and sweeps on. |
