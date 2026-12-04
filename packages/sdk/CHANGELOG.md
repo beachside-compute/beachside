@@ -1,5 +1,16 @@
 # beachside
 
+## 0.24.0
+
+### Minor Changes
+
+- [#315](https://github.com/beachside-compute/beachside/pull/315) [`56fafa1`](https://github.com/beachside-compute/beachside/commit/56fafa1dfb67f4fb64beab67da4d7c4aa3ad5bfe) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Support GitHub Actions OIDC authentication with Beachside Cloud without storing `BEACHSIDE_TOKEN`. Trusted workflows with `permissions: { id-token: write }` automatically exchange their GitHub OIDC token for a short-lived `bsw_` workflow token (auto-refreshed before expiry) for SDK Cloud sync, CLI org-wide Cloud state, and hosted credential broker grants, while untrusted workflows in implicit auto-detect mode fall back cleanly to local-only mode.
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @beachside/adapter@0.24.0
+
 ## 0.23.0
 
 ### Minor Changes

@@ -1,5 +1,12 @@
 # @beachside/vercel
 
+## 0.24.0
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @beachside/adapter@0.24.0
+
 ## 0.23.0
 
 ### Patch Changes
