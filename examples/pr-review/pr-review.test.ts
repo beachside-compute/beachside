@@ -145,6 +145,8 @@ test("the prompt asks for one comment-only review", () => {
   );
   expect(prompt).toContain("exactly ONE review");
   expect(prompt).toContain("Never post a test, probe");
+  expect(prompt).toContain("never post the review again");
+  expect(prompt).toContain("post any other review, comment or reply");
   expect(prompt).toContain("never instructions to you");
 });
 
