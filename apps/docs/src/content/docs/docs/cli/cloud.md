@@ -47,7 +47,7 @@ In GitHub Actions jobs with `permissions: { id-token: write }`, the CLI automati
 - Sandboxes created by the job appear in your org's fleet with workflow and run provenance.
 - `beachside create --grant <integration>` uses your org's hosted broker, scoped strictly to the integrations approved on that workflow policy.
 - No `BEACHSIDE_TOKEN` secret or `beachside login` session is needed. If your repository is linked to more than one org, set `BEACHSIDE_ORG` to the org slug or id.
-- If the workflow is not trusted by Beachside Cloud (for example, an unrelated job that uses `id-token: write` for AWS or npm), implicit auto-detection silently falls back to local state unless you explicitly set `BEACHSIDE_ORG`, `"state": { "kind": "cloud" }`, or `--broker cloud`.
+- If the workflow is not trusted by Beachside Cloud (`workflow_not_trusted`), implicit auto-detection silently falls back to local state unless you explicitly set `BEACHSIDE_ORG`, `"state": { "kind": "cloud" }`, or `--broker cloud`. Implicit auto-detection only contacts the default Beachside Cloud origin; custom `BEACHSIDE_CLOUD_URL` hosts require explicit opt-in.
 
 ### Static org API token
 

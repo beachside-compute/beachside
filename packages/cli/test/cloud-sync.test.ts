@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { ResourceReference } from "beachside";
 import { ObservedSandboxRecord } from "beachside/reporting";
+import { cloudStateClient, cloudStateTarget } from "../src/cloud";
+import { Output } from "../src/output";
+import { Session } from "../src/session";
 import { z } from "zod";
 
 // Failing cloud calls wait out the retry backoff in each CLI process.
@@ -673,7 +676,7 @@ test("logout removes cached records", async () => {
   expect(await readdir(cacheDir()).catch(() => null)).toBeNull();
 });
 
-test("GitHub Actions OIDC signs the CLI into Cloud state automatically and falls back when untrusted", async () => {
+test("GitHub Actions OIDC never auto-sends tokens to custom BEACHSIDE_CLOUD_URL, works explicitly, and honors BEACHSIDE_ORG when OIDC is missing", async () => {
   await writeConfig({ org: null });
 
   const oidcEnv = {
@@ -681,34 +684,34 @@ test("GitHub Actions OIDC signs the CLI into Cloud state automatically and falls
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidcRequestToken,
   };
 
-  // Trusted workflow uses Cloud state store without beachside login or BEACHSIDE_TOKEN.
-  const created = await cli(create, oidcEnv);
-  expect(created.code, created.stderr).toBe(0);
-  expect(activeRows.get("org_one/sandbox/web")?.record).toMatchObject({ status: "created" });
-  expect(seen.some((call) => call.path === "/api/auth/github-oidc")).toBe(true);
-  expect(await cachedFiles()).toEqual(["web.json"]);
-
-  const removed = await cli(["rm", "web"], oidcEnv);
-  expect(removed.code, removed.stderr).toBe(0);
-  expect(activeRows.size).toBe(0);
-
-  // Untrusted workflow in implicit mode silently falls back to local FsStateStore.
-  seen = [];
-  oidcExchangeResult = "not_trusted";
-
-  const localFallback = await cli(
+  // Custom BEACHSIDE_CLOUD_URL in implicit mode must NOT send GitHub OIDC tokens; falls back locally.
+  const customImplicit = await cli(
     ["create", "--name", "local-ci", "--prepared", "fake-starter"],
     oidcEnv,
   );
 
-  expect(localFallback.code, localFallback.stderr).toBe(0);
+  expect(customImplicit.code, customImplicit.stderr).toBe(0);
+  expect(seen).toEqual([]);
   expect(activeRows.size).toBe(0);
   expect(await readdir(join(dir, ".config", "beachside", "state", "sandboxes"))).toEqual([
     "local-ci.json",
   ]);
 
+  // Explicit BEACHSIDE_ORG exchanges OIDC against custom BEACHSIDE_CLOUD_URL and caches records.
+  const explicitEnv = { ...oidcEnv, BEACHSIDE_ORG: "one" };
+  const created = await cli(create, explicitEnv);
+  expect(created.code, created.stderr).toBe(0);
+  expect(activeRows.get("org_one/sandbox/web")?.record).toMatchObject({ status: "created" });
+  expect(seen.some((call) => call.path === "/api/auth/github-oidc")).toBe(true);
+  expect(await cachedFiles()).toEqual(["web.json"]);
+
+  const removed = await cli(["rm", "web"], explicitEnv);
+  expect(removed.code, removed.stderr).toBe(0);
+  expect(activeRows.size).toBe(0);
+
   // Explicit BEACHSIDE_ORG or state.kind: "cloud" fails loudly when untrusted.
-  const explicitOrg = await cli(["ls"], { ...oidcEnv, BEACHSIDE_ORG: "one" });
+  oidcExchangeResult = "not_trusted";
+  const explicitOrg = await cli(["ls"], explicitEnv);
   expect(explicitOrg.code).not.toBe(0);
   expect(explicitOrg.stderr).toContain("not trusted");
 
@@ -717,11 +720,67 @@ test("GitHub Actions OIDC signs the CLI into Cloud state automatically and falls
   expect(explicitState.code).not.toBe(0);
   expect(explicitState.stderr).toContain("not trusted");
 
-  // BEACHSIDE_CLOUD_REPORTING=0 skips OIDC completely.
+  // BEACHSIDE_ORG set without OIDC credentials or BEACHSIDE_TOKEN fails loudly instead of falling back locally.
   await writeConfig({ org: null });
+  const missingOidc = await cli(["ls"], { BEACHSIDE_ORG: "one" });
+  expect(missingOidc.code).not.toBe(0);
+  expect(missingOidc.stderr).toContain("BEACHSIDE_ORG");
+
+  // BEACHSIDE_CLOUD_REPORTING=0 skips OIDC completely.
   seen = [];
   oidcExchangeResult = "ok";
-  const optedOut = await cli(["ls"], { ...oidcEnv, BEACHSIDE_CLOUD_REPORTING: "0" });
+  const optedOut = await cli(["ls"], { ...explicitEnv, BEACHSIDE_CLOUD_REPORTING: "0" });
   expect(optedOut.code, optedOut.stderr).toBe(0);
   expect(seen).toEqual([]);
+});
+
+test("GitHub Actions OIDC auto-detects implicitly against default Beachside Cloud URL and populates cloudStateTarget", async () => {
+  await writeConfig({ org: null });
+  const realFetch = globalThis.fetch;
+
+  const makeSession = () =>
+    new Session({
+      env: {
+        HOME: dir,
+        BEACHSIDE_CONFIG: join(dir, "beachside.json"),
+        ACTIONS_ID_TOKEN_REQUEST_URL: `${githubOidc.url.origin}/oidc`,
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidcRequestToken,
+      },
+      cwd: dir,
+      out: new Output(false, { stdout: () => undefined, stderr: () => undefined }),
+      flags: { json: false },
+      signal: new AbortController().signal,
+      stdin: async function* () {},
+    });
+
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      const target = new URL(String(input));
+
+      if (target.origin === "https://cloud.beachsidecompute.com")
+        return realFetch(new URL(`${target.pathname}${target.search}`, cloud.url.origin), init);
+
+      return realFetch(input, init);
+    },
+    { preconnect: realFetch.preconnect },
+  );
+
+  try {
+    // Trusted workflow activates implicitly against default URL and sets cloudStateTarget.
+    const trusted = makeSession();
+    const client = await cloudStateClient(trusted);
+    expect(client).not.toBeNull();
+    expect(await cloudStateTarget(trusted)).toEqual({
+      url: "https://cloud.beachsidecompute.com",
+      org: "org_one",
+    });
+
+    // Untrusted workflow (403 workflow_not_trusted) silently falls back to null.
+    oidcExchangeResult = "not_trusted";
+    const untrusted = makeSession();
+    expect(await cloudStateClient(untrusted)).toBeNull();
+    expect(await cloudStateTarget(untrusted)).toBeUndefined();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

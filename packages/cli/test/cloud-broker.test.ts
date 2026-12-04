@@ -762,19 +762,30 @@ test("broker ls reflects BEACHSIDE_BROKER precedence over BEACHSIDE_BROKER_URL a
   ]);
 });
 
-test("GitHub Actions OIDC resolves the hosted cloud broker automatically and respects explicit errors and local precedence", async () => {
+test("GitHub Actions OIDC resolves the hosted cloud broker with explicit opt-in on custom URLs, never implicitly leaks to custom URLs, and respects local precedence", async () => {
   const oidcEnv = {
     ACTIONS_ID_TOKEN_REQUEST_URL: `${githubOidcServer.url.origin}/oidc`,
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidcRequestToken,
     BEACHSIDE_STATE_DIR: join(dir, "local-state"),
   };
 
-  // No beachside login, no BEACHSIDE_TOKEN, no local brokers: OIDC resolves hosted broker A.
+  // Custom BEACHSIDE_CLOUD_URL without explicit opt-in does NOT implicitly send OIDC tokens.
   await writeConfig({});
+
+  const implicitCustom = await cli(
+    ["create", "--name", "oidc-custom-blocked", "--prepared", "fake-starter", "--grant", "claude"],
+    oidcEnv,
+  );
+
+  expect(implicitCustom.code).not.toBe(0);
+  expect(calls.some((call) => call.server === "cloud")).toBe(false);
+
+  // Explicit BEACHSIDE_ORG (or --broker cloud) exchanges OIDC and resolves hosted broker A.
+  const explicitEnv = { ...oidcEnv, BEACHSIDE_ORG: "alpha-labs" };
 
   const created = await cli(
     ["create", "--name", "oidc-box", "--prepared", "fake-starter", "--grant", "claude"],
-    oidcEnv,
+    explicitEnv,
   );
 
   expect(created.code, created.stderr).toBe(0);
@@ -791,7 +802,7 @@ test("GitHub Actions OIDC resolves the hosted cloud broker automatically and res
   ).toBe(true);
   expect(calls.some((call) => call.server === "hosted-a" && call.path === "/v1/grants")).toBe(true);
 
-  const removed = await cli(["rm", "oidc-box"], oidcEnv);
+  const removed = await cli(["rm", "oidc-box"], explicitEnv);
   expect(removed.code, removed.stderr).toBe(0);
   expect(
     calls.some((call) => call.server === "hosted-a" && call.path === `/v1/grants/${grantId}`),
@@ -838,7 +849,7 @@ test("GitHub Actions OIDC resolves the hosted cloud broker automatically and res
   expect(ambiguous.code).not.toBe(0);
   expect(ambiguous.stderr).toContain("BEACHSIDE_ORG");
 
-  // Existing self-hosted broker still takes precedence over implicit OIDC cloud broker.
+  // Existing self-hosted broker still takes precedence over OIDC cloud broker.
   calls.length = 0;
   oidcStatus = "ok";
   await writeConfig({
@@ -847,7 +858,7 @@ test("GitHub Actions OIDC resolves the hosted cloud broker automatically and res
 
   const localBox = await cli(
     ["create", "--name", "local-broker-box", "--prepared", "fake-starter", "--grant", "claude"],
-    oidcEnv,
+    explicitEnv,
   );
 
   expect(localBox.code, localBox.stderr).toBe(0);

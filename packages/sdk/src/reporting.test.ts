@@ -358,7 +358,7 @@ test("GitHubOidcTokenProvider exchanges, caches, deduplicates, and proactively r
   expect(calls.at(-1)?.headers.get("authorization")).toBe("Bearer bsw_token_2");
 });
 
-test("GitHubOidcTokenProvider classifies workflow_not_trusted and 404 distinctly from other refusals", async () => {
+test("GitHubOidcTokenProvider classifies only workflow_not_trusted as not-trusted", async () => {
   const env = {
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.github.test/token",
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-req-token",
@@ -366,7 +366,7 @@ test("GitHubOidcTokenProvider classifies workflow_not_trusted and 404 distinctly
 
   for (const [status, code, expectedNotTrusted] of [
     [403, "workflow_not_trusted", true],
-    [404, "not_found", true],
+    [404, "not_found", false],
     [403, "org_disabled", false],
     [409, "ambiguous_org", false],
   ] as const) {
@@ -387,4 +387,121 @@ test("GitHubOidcTokenProvider classifies workflow_not_trusted and 404 distinctly
     expect(error.errorCode).toBe(code);
     expect(isGitHubOidcNotTrustedError(error)).toBe(expectedNotTrusted);
   }
+});
+
+test("GitHubOidcTokenProvider cancels underlying fetch when sole caller aborts, and isolates concurrent caller aborts", async () => {
+  const env = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.github.test/token",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-req-token",
+  };
+
+  // 1. Sole caller abort cancels underlying fetch and leaves cache empty.
+  let fetchAborted = false;
+  let markStarted!: () => void;
+
+  const fetchStarted = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+
+  const hangingFetch: typeof fetch = Object.assign(
+    (_input: RequestInfo | URL, init: RequestInit = {}) => {
+      markStarted();
+
+      return new Promise<Response>((_, reject) => {
+        if (init.signal?.aborted) {
+          fetchAborted = true;
+          reject(init.signal.reason ?? new Error("aborted"));
+
+          return;
+        }
+
+        init.signal?.addEventListener(
+          "abort",
+          () => {
+            fetchAborted = true;
+            reject(init.signal?.reason ?? new Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const sole = createGitHubOidcTokenProvider({
+    url: "https://cloud.example.com",
+    env,
+    fetch: hangingFetch,
+    retry: fast,
+  });
+
+  const c1 = new AbortController();
+  const solePromise = sole.exchange(c1.signal);
+  await fetchStarted;
+  c1.abort();
+  const soleError = await rejection(solePromise);
+  expect(soleError.code).toBe("INTERRUPTED");
+  expect(fetchAborted).toBe(true);
+  expect(sole.peek()).toBeUndefined();
+
+  // 2. Concurrent callers sharing exchange and StateClient.orgId: aborting caller 1 does not cancel caller 2.
+  let releaseOidc!: () => void;
+
+  const gate = new Promise<void>((resolve) => {
+    releaseOidc = resolve;
+  });
+
+  const gatedFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL) => {
+      const url = String(input);
+
+      if (url.startsWith("https://oidc.github.test/token")) {
+        await gate;
+
+        return Response.json({ value: "gh-oidc-jwt" });
+      }
+
+      return Response.json({
+        token: "bsw_shared",
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+        org: { id: "org_shared", slug: "shared", name: "Shared" },
+        role: "developer",
+        integrations: ["openrouter"],
+        workflow: {
+          repository: "acme/web",
+          workflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main",
+          workflowPath: ".github/workflows/ci.yml",
+          ref: "refs/heads/main",
+          event: "push",
+          runId: "42",
+        },
+      });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const shared = createGitHubOidcTokenProvider({
+    url: "https://cloud.example.com",
+    env,
+    fetch: gatedFetch,
+    retry: fast,
+  });
+
+  const state = new StateClient({
+    url: "https://cloud.example.com",
+    findOrg: (signal) => shared.orgId(signal),
+    token: (signal) => shared.token(signal),
+    cacheToken: false,
+    fetch: gatedFetch,
+    retry: fast,
+  });
+
+  const abortFirst = new AbortController();
+  const firstLookup = state.orgId(abortFirst.signal);
+  const secondLookup = state.orgId();
+  abortFirst.abort();
+  releaseOidc();
+
+  expect((await rejection(firstLookup)).code).toBe("INTERRUPTED");
+  expect(await secondLookup).toBe("org_shared");
 });

@@ -434,16 +434,21 @@ export class StateClient {
   /** The org's id; a failed lookup is asked again by the next call. */
   orgId(signal?: AbortSignal): Promise<string> {
     const { org, findOrg } = this.options;
+
+    // Run shared org lookup with the client-level signal so one caller's abort never cancels others.
     this.org ??= Promise.resolve()
       .then(
-        async () => org ?? (await findOrg?.(signal)) ?? Promise.reject(new Error("No org given")),
+        async () =>
+          org ??
+          (await findOrg?.(this.options.signal)) ??
+          Promise.reject(new Error("No org given")),
       )
       .catch((cause: unknown) => {
         this.org = undefined;
         throw cause;
       });
 
-    return this.org;
+    return raceSignal(this.org, signal);
   }
 
   private async orgPath(path: string, signal?: AbortSignal): Promise<string> {
@@ -461,13 +466,13 @@ export class StateClient {
     if (this.options.cacheToken === false) return this.options.token(signal);
 
     this.token ??= Promise.resolve()
-      .then(() => this.options.token(signal))
+      .then(() => this.options.token(this.options.signal))
       .catch((cause: unknown) => {
         this.token = undefined;
         throw cause;
       });
 
-    return this.token;
+    return raceSignal(this.token, signal);
   }
 
   /** One call under the retry policy; answers a response that is ok, or 404 when allowed. */
@@ -762,13 +767,14 @@ export function isGitHubActionsOidcAvailable(
 }
 
 /**
- * True when Beachside Cloud answered that this workflow is not trusted (`403 workflow_not_trusted`)
- * or does not exist (`404`), so implicit auto-detect mode can fall back cleanly to local-only mode.
+ * True when Beachside Cloud explicitly answered that this workflow is not trusted
+ * (`403 workflow_not_trusted`), so implicit auto-detect mode can fall back cleanly to local-only.
  */
 export function isGitHubOidcNotTrustedError(cause: unknown): boolean {
   return (
     cause instanceof StateClientError &&
-    (cause.status === 404 || (cause.status === 403 && cause.errorCode === "workflow_not_trusted"))
+    cause.status === 403 &&
+    cause.errorCode === "workflow_not_trusted"
   );
 }
 
@@ -838,13 +844,19 @@ function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
+type InflightExchange = {
+  promise: Promise<GitHubOidcExchangeResult>;
+  controller: AbortController;
+  waiters: number;
+};
+
 /**
  * Exchanges a GitHub Actions OIDC token for a short-lived Beachside Cloud `bsw_` workflow token,
  * caching the result, deduplicating concurrent exchanges, and proactively refreshing before expiry.
  */
 export class GitHubOidcTokenProvider {
   private cached?: GitHubOidcExchangeResult;
-  private inflight?: Promise<GitHubOidcExchangeResult>;
+  private inflight?: InflightExchange;
   private readonly origin: string;
   private readonly policy: RetryPolicy;
   private readonly refreshMarginMs: number;
@@ -864,18 +876,60 @@ export class GitHubOidcTokenProvider {
 
   /** Returns a valid workflow token exchange result, refreshing automatically when near expiry. */
   async exchange(signal?: AbortSignal): Promise<GitHubOidcExchangeResult> {
+    if (signal?.aborted || this.options.signal?.aborted)
+      throw new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted");
+
     if (this.cached && Date.parse(this.cached.expiresAt) - this.now() > this.refreshMarginMs)
       return this.cached;
 
-    if (!this.inflight) {
-      const pending = this.performExchange().finally(() => {
-        if (this.inflight === pending) this.inflight = undefined;
-      });
+    let current = this.inflight;
 
-      this.inflight = pending;
+    if (!current) {
+      const controller = new AbortController();
+
+      const exchangeSignal = this.options.signal
+        ? AbortSignal.any([this.options.signal, controller.signal])
+        : controller.signal;
+
+      const entry: InflightExchange = {
+        controller,
+        waiters: 0,
+        promise: this.performExchange(exchangeSignal).finally(() => {
+          if (this.inflight === entry) this.inflight = undefined;
+        }),
+      };
+
+      // Avoid unhandled rejection when the last waiter aborts before the fetch settles.
+      entry.promise.catch(() => undefined);
+      this.inflight = entry;
+      current = entry;
     }
 
-    return raceSignal(this.inflight, signal);
+    current.waiters++;
+
+    const release = () => {
+      current.waiters = Math.max(0, current.waiters - 1);
+
+      if (current.waiters === 0) current.controller.abort();
+    };
+
+    if (!signal) {
+      try {
+        return await current.promise;
+      } finally {
+        current.waiters = Math.max(0, current.waiters - 1);
+      }
+    }
+
+    signal.addEventListener("abort", release, { once: true });
+
+    try {
+      return await raceSignal(current.promise, signal);
+    } finally {
+      signal.removeEventListener("abort", release);
+
+      if (!signal.aborted) current.waiters = Math.max(0, current.waiters - 1);
+    }
   }
 
   /** Returns a valid `bsw_` workflow token. */
@@ -888,7 +942,10 @@ export class GitHubOidcTokenProvider {
     return (await this.exchange(signal)).org.id;
   }
 
-  private async requestGitHubOidcJwt(fetcher: typeof fetch): Promise<string> {
+  private async requestGitHubOidcJwt(
+    fetcher: typeof fetch,
+    exchangeSignal: AbortSignal,
+  ): Promise<string> {
     const env = this.options.env ?? defaultEnv();
     const rawUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL?.trim();
     const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN?.trim();
@@ -954,14 +1011,14 @@ export class GitHubOidcTokenProvider {
       },
       {
         onRetry: this.options.onRetry,
-        signal: this.options.signal,
+        signal: exchangeSignal,
       },
     );
   }
 
-  private async performExchange(): Promise<GitHubOidcExchangeResult> {
+  private async performExchange(exchangeSignal: AbortSignal): Promise<GitHubOidcExchangeResult> {
     const fetcher = this.options.fetch ?? fetch;
-    const oidcJwt = await this.requestGitHubOidcJwt(fetcher);
+    const oidcJwt = await this.requestGitHubOidcJwt(fetcher, exchangeSignal);
     const exchangeUrl = new URL("/api/auth/github-oidc", this.origin);
 
     const body = {
@@ -1000,11 +1057,11 @@ export class GitHubOidcTokenProvider {
       },
       {
         onRetry: this.options.onRetry,
-        signal: this.options.signal,
+        signal: exchangeSignal,
       },
     );
 
-    this.cached = result;
+    if (!exchangeSignal.aborted) this.cached = result;
 
     return result;
   }

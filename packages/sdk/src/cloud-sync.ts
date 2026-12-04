@@ -267,6 +267,14 @@ function registrationError(cause: unknown, usingOidc = false): BeachsideError {
       "This GitHub Actions workflow is not trusted by Beachside Cloud; add it on the Credentials page, set BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`",
     );
 
+  if (usingOidc && error.code === "NOT_FOUND")
+    return new BeachsideError(
+      "NOT_FOUND",
+      error.detail
+        ? `Beachside Cloud org or OIDC endpoint not found (${error.detail}); check BEACHSIDE_ORG, \`cloud.org\`, and BEACHSIDE_CLOUD_URL`
+        : "Beachside Cloud org or OIDC endpoint not found (404); check BEACHSIDE_ORG, `cloud.org`, and BEACHSIDE_CLOUD_URL",
+    );
+
   if (error.code === "UNAUTHENTICATED")
     return new BeachsideError(
       "UNAUTHENTICATED",
@@ -339,17 +347,23 @@ export function cloudSync(
   const explicit = Boolean(option?.githubActionsOidc === true || org);
 
   if (!isGitHubActionsOidcAvailable(env)) {
-    if (option?.githubActionsOidc === true)
+    if (explicit)
       throw new BeachsideError(
         "UNAUTHENTICATED",
-        "GitHub Actions OIDC is not available (ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN must be set with `permissions: { id-token: write }`)",
+        org
+          ? `Beachside Cloud org (${org}) is configured, but GitHub Actions OIDC is not available (set BEACHSIDE_TOKEN or add \`permissions: { id-token: write }\`)`
+          : "GitHub Actions OIDC is not available (ACTIONS_ID_TOKEN_REQUEST_URL and ACTIONS_ID_TOKEN_REQUEST_TOKEN must be set with `permissions: { id-token: write }`)",
       );
 
     return null;
   }
 
-  const { retries, timeoutMs } = validateRetryOptions();
   const url = cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
+
+  // Never implicitly send GitHub OIDC tokens to custom/non-default hosts without explicit opt-in.
+  if (!explicit && url !== new URL(DEFAULT_CLOUD_URL).origin) return null;
+
+  const { retries, timeoutMs } = validateRetryOptions();
 
   const oidc = createGitHubOidcTokenProvider({
     url,

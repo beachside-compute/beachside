@@ -16,7 +16,7 @@ let records: { status: string; name: string; labels: Record<string, string> }[] 
 let failing: "none" | "all" | "confirm" | "delete" | "token" = "none";
 
 /** How POST /api/auth/github-oidc answers during OIDC tests. */
-let oidcMode: "ok" | "not_trusted" | "not_found" | "ambiguous" = "ok";
+let oidcMode: "ok" | "not_trusted" | "not_found" | "ambiguous" | "hang" = "ok";
 let oidcExchanges = 0;
 
 const adapter = defineAdapter({
@@ -77,6 +77,11 @@ const cloudFetch: typeof fetch = Object.assign(
 
     if (url.origin === "https://oidc.github.test") {
       log.push(`github-oidc GET ${url.searchParams.get("audience")}`);
+
+      if (oidcMode === "hang")
+        return new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        });
 
       return Response.json({ value: "gh-oidc-jwt" });
     }
@@ -154,7 +159,7 @@ let retries: CloudRetryEvent[];
 let pending: CloudPendingEvent[];
 
 function connect(
-  cloud: false | { token?: string; org?: string; githubActionsOidc?: boolean } = {
+  cloud: false | { url?: string; token?: string; org?: string; githubActionsOidc?: boolean } = {
     token: apiToken,
   },
 ) {
@@ -387,7 +392,19 @@ test("explicit OIDC options fail loudly on refusal, and static token / opt-outs 
   expect(err.message).toContain("not trusted");
   expect(log.includes("provider create")).toBe(false);
   await explicitOrg.close();
+
+  // 404 is preserved as NOT_FOUND in explicit mode and not silently swallowed in implicit mode.
+  oidcMode = "not_found";
+  const explicit404 = await connect({});
+  const notFoundErr = await refusal(explicit404.sandboxes.create(base));
+  expect(notFoundErr.code).toBe("NOT_FOUND");
+  expect(notFoundErr.message).toContain("BEACHSIDE_ORG");
+  await explicit404.close();
   delete process.env.BEACHSIDE_ORG;
+
+  const implicit404 = await connect({});
+  expect((await refusal(implicit404.sandboxes.create(base))).code).toBe("NOT_FOUND");
+  await implicit404.close();
 
   // Ambiguous org surfaces actionable error even in implicit mode.
   log = [];
@@ -397,6 +414,37 @@ test("explicit OIDC options fail loudly on refusal, and static token / opt-outs 
   expect(ambigErr.code).toBe("CONFLICT");
   expect(ambigErr.message).toContain("BEACHSIDE_ORG");
   await ambiguous.close();
+
+  // Aborting a create while OIDC exchange is in flight surfaces WAIT_ABORTED with effect none.
+  log = [];
+  oidcMode = "hang";
+  const abortable = await connect({ githubActionsOidc: true });
+  const stopper = new AbortController();
+  const creating = abortable.sandboxes.create(base, { signal: stopper.signal });
+  setTimeout(() => stopper.abort(), 10);
+  const abortedErr = await refusal(creating);
+  expect(abortedErr).toMatchObject({ code: "WAIT_ABORTED", effect: "none" });
+  expect(log.includes("provider create")).toBe(false);
+  await abortable.close();
+
+  // Custom non-default cloud.url never implicitly sends GitHub OIDC tokens, but works when explicit.
+  log = [];
+  oidcMode = "ok";
+  const customImplicit = await connect({ url: "https://custom.example.com" });
+  await (await customImplicit.sandboxes.create(base)).destroy();
+  await customImplicit.close();
+  expect(log.some((entry) => entry.includes("github-oidc"))).toBe(false);
+
+  log = [];
+
+  const customExplicit = await connect({
+    url: "https://custom.example.com",
+    githubActionsOidc: true,
+  });
+
+  await (await customExplicit.sandboxes.create(base)).destroy();
+  await customExplicit.close();
+  expect(log[0]).toBe("github-oidc GET https://custom.example.com");
 
   // githubActionsOidc: false and cloud: false skip OIDC completely.
   log = [];
@@ -417,11 +465,20 @@ test("explicit OIDC options fail loudly on refusal, and static token / opt-outs 
   expect(log[0]).toBe("cloud GET /api/token");
   expect(log.some((entry) => entry.includes("github-oidc"))).toBe(false);
 
-  // Explicit githubActionsOidc: true without OIDC env fails immediately on connect.
+  // Explicit githubActionsOidc: true, cloud.org, or BEACHSIDE_ORG without OIDC env fails loudly on connect.
   delete process.env.BEACHSIDE_TOKEN;
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   const missingErr = await refusal(connect({ githubActionsOidc: true }));
   expect(missingErr.code).toBe("UNAUTHENTICATED");
   expect(missingErr.message).toContain("id-token: write");
+
+  const missingForOrgOption = await refusal(connect({ org: "one" }));
+  expect(missingForOrgOption.code).toBe("UNAUTHENTICATED");
+  expect(missingForOrgOption.message).toContain("one");
+
+  process.env.BEACHSIDE_ORG = "one";
+  const missingForOrgEnv = await refusal(connect({}));
+  expect(missingForOrgEnv.code).toBe("UNAUTHENTICATED");
+  expect(missingForOrgEnv.message).toContain("one");
 });

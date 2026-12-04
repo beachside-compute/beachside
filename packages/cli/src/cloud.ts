@@ -261,13 +261,26 @@ async function resolveCloudAuth(
     };
 
   const { env } = session.ctx;
+  const org = env.BEACHSIDE_ORG?.trim() || undefined;
+  const explicit = Boolean(options.explicit || org);
 
-  if (!isGitHubActionsOidcAvailable(env)) return null;
+  if (!isGitHubActionsOidcAvailable(env)) {
+    if (org)
+      throw new CliError(
+        "UNAUTHENTICATED",
+        `BEACHSIDE_ORG (${org}) is set, but no Beachside Cloud credentials or GitHub Actions OIDC variables are available`,
+        "set BEACHSIDE_TOKEN, run `beachside login`, or add `permissions: { id-token: write }` in GitHub Actions",
+      );
+
+    return null;
+  }
 
   if (env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) registerSecret(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
   const url = cloudUrl(env);
-  const org = env.BEACHSIDE_ORG?.trim() || undefined;
-  const explicit = Boolean(options.explicit || org);
+
+  // Never implicitly send GitHub OIDC tokens to custom/non-default hosts without explicit opt-in.
+  if (!explicit && url !== new URL(DEFAULT_CLOUD_URL).origin) return null;
+
   const entry = oidcSession(session, url, org);
 
   if (entry.notTrusted && !explicit) return null;
@@ -310,9 +323,10 @@ export async function cloudStateTarget(
   const config = await cloudConfig(session);
 
   if (config?.org) return { url: config.url, org: config.org };
-  const activeOidc = oidcSessions.get(session)?.provider.peek();
+  const active = oidcSessions.get(session);
+  const exchanged = active?.provider.peek();
 
-  if (activeOidc) return { url: oidcSessions.get(session)!.url, org: activeOidc.org.id };
+  if (active && exchanged) return { url: active.url, org: exchanged.org.id };
 
   return undefined;
 }
