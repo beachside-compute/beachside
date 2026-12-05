@@ -395,7 +395,7 @@ test("a refused grant names the fix and leaves nothing behind", async () => {
   expect(missing.stderr).toContain("beachside broker add");
 
   for (const [args, message] of [
-    [["create", "--grant", "claude", "--cache"], "--grant cannot be combined with --cache"],
+    [["create", "--grant", "claude", "--network", "blocked"], "--grant needs a network"],
     [["create", "--grant", `a${"b".repeat(32)}`], "Invalid --grant"],
     [
       ["broker", "add", "x", "--url", "http://example.com", "--issuer-key", "k", "--no-check"],

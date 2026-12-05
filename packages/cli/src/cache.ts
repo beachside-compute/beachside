@@ -65,7 +65,29 @@ export function cacheRecordName(key: string): string {
 }
 
 /** Values that come from the caller's environment or a password manager. */
-const secretReference = /^(env:|op:\/\/|bws:\/\/|pass:\/\/)/;
+const secretReference = /^(env:|op:\/\/|bws:\/\/|pass:\/\/|keychain:\/\/)/;
+
+/** Refuse caching a setup whose own `setup.env` holds a secret reference unless `cache.secrets: "allow"`. */
+export function checkSetupCacheSecrets(setup: CliSetup | null, flags: CacheFlags): void {
+  if (flags.skip) return;
+
+  const config = setup?.cache?.config ?? (flags.force || flags.refresh ? true : undefined);
+
+  if (config === undefined || config === false) return;
+
+  const from = setup?.cache?.from ?? "--cache";
+  const options = config === true ? {} : config;
+
+  if (options.secrets === "allow" || !setup) return;
+
+  const secret = Object.entries(setup.env).find(([, value]) => secretReference.test(value));
+
+  if (secret)
+    throw usage(
+      `Setup ${from} would be cached with ${secret[0]} from ${secret[1].split(":")[0]}; a step could write it to disk and the snapshot would keep it`,
+      `set "cache": { "secrets": "allow" } on setup ${from} if that is safe, or pass --no-cache`,
+    );
+}
 
 export type CachePlan = {
   key: string;
@@ -77,6 +99,8 @@ export type CachePlan = {
   labels: boolean;
   /** Capture support was `unknown` before the sandbox existed; check it again on the sandbox. */
   recheck: boolean;
+  /** True when the setup explicitly opted into `cache: { secrets: "allow" }`. */
+  secretsAllowed: boolean;
 };
 
 /**
@@ -119,15 +143,7 @@ export async function planCache(
   const from = setup.cache?.from ?? "--cache";
   const options = config === true ? {} : config;
 
-  if (options.secrets !== "allow") {
-    const secret = Object.entries(setup.env).find(([, value]) => secretReference.test(value));
-
-    if (secret)
-      throw usage(
-        `Setup ${from} would be cached with ${secret[0]} from ${secret[1].split(":")[0]}; a step could write it to disk and the snapshot would keep it`,
-        `set "cache": { "secrets": "allow" } on setup ${from} if that is safe, or pass --no-cache`,
-      );
-  }
+  checkSetupCacheSecrets(setup, flags);
 
   const capabilities = await client.capabilities();
   const { capture, restore } = capabilities.snapshots;
@@ -197,6 +213,7 @@ export async function planCache(
     refresh: flags.refresh,
     labels: capture.status === "supported" && capture.value.labels === true,
     recheck: capture.status !== "supported",
+    secretsAllowed: options.secrets === "allow",
   };
 }
 

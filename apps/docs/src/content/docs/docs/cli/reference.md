@@ -110,6 +110,7 @@ beachside create [--name <name>] [--image <oci-ref> | --prepared <id> | --snapsh
 | `--label <k=v>`              | Label to set (repeatable)                                                                                                                                                |
 | `--env <K=V>`                | Environment variable for every command in the sandbox (repeatable; K alone copies it from here)                                                                          |
 | `--env-file <path>`          | Read K=V lines into the sandbox environment (repeatable; --env wins)                                                                                                     |
+| `--env-set <name>`           | Attach a named env set (variables and broker grants) from org config or beachside.json (repeatable)                                                                      |
 | `--build`                    | Build --image now if this provider needs a build and none is recorded                                                                                                    |
 | `--ttl <duration>`           | Destroy the sandbox after this long even if nothing removes it, e.g. 30m or 2h; default is the profile's lifetime                                                        |
 | `--snapshot <name>`          | Restore a snapshot recorded by `beachside snapshot create` instead of an image                                                                                           |
@@ -347,6 +348,7 @@ beachside run [create flags] [exec flags] [--keep] [--push <path>] -- <command> 
 | `--label <k=v>`              | Label to set (repeatable)                                                                                                                                                |
 | `--env <K=V>`                | Environment variable for this command (repeatable; K alone copies it from here)                                                                                          |
 | `--env-file <path>`          | Read K=V lines into this command's environment (repeatable; --env wins)                                                                                                  |
+| `--env-set <name>`           | Attach a named env set (variables and broker grants) from org config or beachside.json (repeatable)                                                                      |
 | `--build`                    | Build --image now if this provider needs a build and none is recorded                                                                                                    |
 | `--ttl <duration>`           | Destroy the sandbox after this long even if nothing removes it, e.g. 30m or 2h; default is the profile's lifetime                                                        |
 | `--snapshot <name>`          | Restore a snapshot recorded by `beachside snapshot create` instead of an image                                                                                           |
