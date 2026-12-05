@@ -211,7 +211,7 @@ const OrgParallelStep = z.strictObject({
 
 const OrgStep = z.union([OrgLeafStep, OrgParallelStep]);
 
-const OrgCacheFile = z
+export const OrgCacheFile = z
   .string()
   .min(1)
   .max(512)

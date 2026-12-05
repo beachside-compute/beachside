@@ -1490,15 +1490,24 @@ async function setUp(
 
   if (cwd) run.cwd = cwd;
 
-  if (caching?.lookup.kind === "hit")
+  let cacheTouch: Promise<void> | undefined;
+
+  if (caching?.lookup.kind === "hit") {
     session.ctx.out.note(
       hitLine(caching.plan, caching.lookup.entry.record, (Date.now() - caching.startedAt) / 1000),
     );
+    const store = await session.store();
+
+    if (store instanceof CloudStateStore)
+      cacheTouch = store.touchCacheUse(caching.lookup.entry.record.name);
+  }
 
   if (caching?.lookup.kind === "build")
     run.beforeStartup = cacheCapture(session, created, request, caching);
 
   const failure = await runSetupSteps(session, created.box, created.record, run);
+
+  if (cacheTouch) await cacheTouch;
 
   if (caching?.outcome && created.record.setup) {
     created.record.setup.cache = caching.outcome;

@@ -336,4 +336,15 @@ export class CloudStateStore implements StateStore {
     if (!refs.length) return;
     await this.client.seen(refs, { retry: { attempts: 1 }, quiet: true }).catch(() => undefined);
   }
+
+  /** Best-effort setup cache hit touch; ignores transient failures so hits never fail create. */
+  async touchCacheUse(name: string): Promise<void> {
+    await this.client
+      .touchSnapshotUse(name, {
+        retry: { attempts: 1 },
+        quiet: true,
+        signal: AbortSignal.timeout(3_000),
+      })
+      .catch(() => undefined);
+  }
 }
