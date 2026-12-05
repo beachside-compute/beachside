@@ -75,10 +75,10 @@ export const providers: readonly OfficialProvider[] = [
     "DAYTONA_API_KEY",
   ),
   official("e2b", "e2bAdapter", false, "fast microVM sandboxes", "E2B_API_KEY"),
-  official("vercel", "vercelAdapter", false, "Vercel Sandbox microVMs", "VERCEL_TOKEN"),
+  official("vercel", "vercelAdapter", true, "Vercel Sandbox microVMs", "VERCEL_TOKEN"),
   official("boat", "boatAdapter", true, "Boat sandboxes", "BOAT_API_KEY"),
   official("runloop", "runloopAdapter", true, "Runloop devboxes", "RUNLOOP_API_KEY"),
-  official("archil", "archilAdapter", true, "Archil disks with sandboxes", "ARCHIL_API_KEY"),
+  official("archil", "archilAdapter", false, "Archil disks with sandboxes", "ARCHIL_API_KEY"),
   official("exe-dev", "exeDevAdapter", true, "exe.dev VMs", "EXE_API_KEY"),
   official(
     "upstash-box",
