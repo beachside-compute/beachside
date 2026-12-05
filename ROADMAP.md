@@ -34,7 +34,7 @@ Supported, and live-tested, on the [support matrix](apps/docs/src/content/docs/d
 - **Upstash Box** (`@beachside/upstash-box`) shipped in 0.19.0 (#253). The matrix records it supported, 12 features, last run November 19, 2026, including ephemeral and regular boxes. Strict blocked egress is unavailable.
 - **exe.dev** (`@beachside/exe-dev`) shipped in 0.14.0 (#204) and is still experimental. It was checked by hand; the qualification suite passed streaming and termination and has not finished the sandbox workflow.
 
-Experimental, with no completed live qualification: Vercel Sandbox, Boat, Runloop and Modal. Runloop is experimental and winding down. Vercel Sandbox has not been tested against the live service.
+Experimental, with no completed live qualification: Vercel Sandbox, Boat, Runloop, exe.dev and Modal. Runloop is winding down. Vercel Sandbox, Boat and Modal have not been tested against the live service; exe.dev was checked by hand, and its qualification run has not finished the sandbox workflow.
 
 - **Setup is the same everywhere:** `Beachside.connect({ adapter, credentials, config })`, plus an optional factory per package (#159). From 0.19.0, `config` can be left out when every field is optional (#254).
 - **Portable options:** one network vocabulary (#109), `resources: { vcpus, memoryMiB }` (#122), one lifetime key and `--ttl` (#146), working defaults that match provider limits (#110), and clean create rejections with the provider's reason (#108).

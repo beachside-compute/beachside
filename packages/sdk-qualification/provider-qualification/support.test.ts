@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { providers } from "../../cli/src/official-providers";
+import { providers, statusMark } from "../../cli/src/official-providers";
 import { networkProbeId, networkSampleSchema } from "./network-probe";
 import {
   officialSupport,
@@ -313,7 +313,7 @@ test("overview provider rows count live-passed features and mark experimental pr
   ).toEqual(["boxd", "freestyle", "daytona", "e2b", "archil", "upstash-box"]);
 });
 
-test("CLI provider metadata matches providerStatus", () => {
+test("CLI provider marks follow providerStatus", () => {
   expect(providers.map((provider) => provider.id).sort()).toEqual(
     providerStatus.map((status) => status.id).sort(),
   );
@@ -321,9 +321,15 @@ test("CLI provider metadata matches providerStatus", () => {
   for (const status of providerStatus) {
     const provider = providers.find((item) => item.id === status.id);
 
-    expect(provider?.experimental).toBe(status.experimental);
+    let expected = "";
 
-    expect(provider?.note).toBe(/winding down/i.test(status.note) ? "winding down" : undefined);
+    if (status.experimental) expected = "experimental";
+
+    if (status.experimental && /winding down/i.test(status.note))
+      expected = "experimental; winding down";
+
+    expect(provider).toBeDefined();
+    expect(statusMark(provider!)).toBe(expected);
   }
 });
 

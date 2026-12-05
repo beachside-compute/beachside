@@ -1,11 +1,6 @@
 /**
  * An official adapter: its id, package and export. What it needs from the environment comes from
  * the adapter's own `setup` once it is installed.
- *
- * Release status (`experimental`, and a short `note` such as "winding down") is checked against
- * `providerStatus` in `packages/sdk-qualification/provider-qualification/support.ts`, which
- * generates the provider support matrix. Order matches the docs' Choose a provider table:
- * supported adapters, then experimental ones.
  */
 export type OfficialProvider = {
   id: string;
@@ -45,7 +40,11 @@ const official = (
   return provider;
 };
 
-/** Official providers, supported first, in the order the docs' Choose a provider table lists them. */
+/**
+ * Official providers, supported first, in the order the docs' Choose a provider table lists them.
+ * Release status is checked against `providerStatus` in
+ * `packages/sdk-qualification/provider-qualification/support.ts`, which generates the support matrix.
+ */
 export const providers: readonly OfficialProvider[] = [
   official("boxd", "boxdAdapter", false, "persistent VMs with memory snapshots", "BOXD_API_KEY"),
   official(
