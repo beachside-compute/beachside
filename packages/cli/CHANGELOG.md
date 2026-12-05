@@ -1,5 +1,14 @@
 # @beachside/cli
 
+## 0.25.1
+
+### Patch Changes
+
+- [#324](https://github.com/beachside-compute/beachside/pull/324) [`ed176a9`](https://github.com/beachside-compute/beachside/commit/ed176a9ffb0b74ab04dcdffa26387f8ff0b6fd3f) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Mark Archil supported and Vercel experimental in `beachside providers` and `init`, matching the provider support matrix.
+- Updated dependencies []:
+  - @beachside/adapter@0.25.1
+  - beachside@0.25.1
+
 ## 0.25.0
 
 ### Minor Changes
