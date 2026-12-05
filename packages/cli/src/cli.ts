@@ -33,6 +33,7 @@ import { snapshotCommand } from "./snapshots";
 import { skillCommand } from "./skill";
 import { adapterCommand } from "./adapters";
 import { profileCommand } from "./profiles";
+import { configActions, configCommand, envActions, envCommand } from "./org-config-commands";
 import { brokerActions, brokerCommand, managedGroups } from "./broker";
 import { boardCommand } from "./board";
 import {
@@ -100,6 +101,11 @@ const globalFlags = {
     type: "string",
     value: "dir",
     description: "State store folder (default ~/.config/beachside/state, also BEACHSIDE_STATE_DIR)",
+  },
+  offline: {
+    type: "boolean",
+    description:
+      "Resolve org config from the last `beachside config pull` snapshot without contacting Beachside Cloud",
   },
   help: { type: "boolean", short: "h", description: "Show help" },
   version: { type: "boolean", short: "V", description: "Print the CLI version" },
@@ -619,14 +625,15 @@ export const commands: readonly CommandSpec[] = [
   },
   {
     name: "setup",
-    summary: "Run setup in an existing sandbox, or list the named setups",
+    summary: "Run setup in an existing sandbox, list named setups, or fork an org setup locally",
     usage:
-      "beachside setup <sandbox> [--setup <name|path>]... [--setup-cmd <shell>]... [--force] | setup ls | setup cache ls|rm <setup>|prune [--dry-run]",
+      "beachside setup <sandbox> [--setup <name|path>]... [--setup-cmd <shell>]... [--force] | setup ls | setup fork <name> [--force] | setup cache ls|rm <setup>|prune [--dry-run]",
     flags: {
       ...setupFlags,
       force: {
         type: "boolean",
-        description: "Run every step, even ones the sandbox already has",
+        description:
+          "Run every step even if already recorded, or overwrite an existing local setup on `setup fork`",
       },
       "dry-run": {
         type: "boolean",
@@ -637,6 +644,7 @@ export const commands: readonly CommandSpec[] = [
     remoteExit: false,
     examples: [
       "beachside setup ls",
+      "beachside setup fork node-tools",
       "beachside setup web",
       "beachside setup web --setup playwright",
       "beachside setup web --setup node --force",
@@ -726,13 +734,14 @@ export const commands: readonly CommandSpec[] = [
   {
     name: "profile",
     summary:
-      "List profiles, show where a profile's settings come from, pick the default or remove one",
-    usage: "beachside profile ls | show [<name>] | use <name> | rm <name> [--force]",
+      "List profiles, show where a profile's settings come from, pick the default, fork an org profile or remove one",
+    usage:
+      "beachside profile ls | show [<name>] | use <name> | fork <name> [--force] | rm <name> [--force]",
     flags: {
       force: {
         type: "boolean",
         description:
-          "rm: remove the profile even though stored sandboxes, snapshots or images use it",
+          "rm: remove even when stored records use it; fork: overwrite an existing local profile",
       },
     },
     passthrough: false,
@@ -741,9 +750,61 @@ export const commands: readonly CommandSpec[] = [
       "beachside profile ls",
       "beachside profile show e2b --json",
       "beachside profile use boxd",
+      "beachside profile fork dev-boxd",
       "beachside profile rm old-daytona",
     ],
     run: profileCommand,
+  },
+  {
+    name: "env",
+    summary:
+      "List org and local env sets, inspect variables and grants, or fork an org env set locally",
+    usage: "beachside env ls | show <name> | fork <name> [--force]",
+    flags: {
+      force: {
+        type: "boolean",
+        description: "fork: overwrite an existing local env set",
+      },
+    },
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside env ls", "beachside env show staging", "beachside env fork staging"],
+    run: envCommand,
+  },
+  {
+    name: "config",
+    summary:
+      "Pull org config for offline use, or push local profiles, setups and env sets to your org",
+    usage:
+      "beachside config pull | push [<kind/name>...] [--inline-files] [--drop-local] [--note <text>] [--dry-run]",
+    flags: {
+      "inline-files": {
+        type: "boolean",
+        description:
+          "push: inline local setup script files (`file:` and `./` steps) into `script:` steps",
+      },
+      "drop-local": {
+        type: "boolean",
+        description: "push: remove pushed local shadows from beachside.json after upload",
+      },
+      note: {
+        type: "string",
+        value: "text",
+        description: "push: version note recorded in org config history",
+      },
+      "dry-run": {
+        type: "boolean",
+        description: "push: print what would change without uploading anything",
+      },
+    },
+    passthrough: false,
+    remoteExit: false,
+    examples: [
+      "beachside config pull",
+      "beachside config push --dry-run",
+      "beachside config push profile/dev-boxd setup/node-tools --inline-files --drop-local",
+    ],
+    run: configCommand,
   },
   {
     name: "broker",
@@ -1335,17 +1396,20 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       signal: io.signal,
       stdin: io.stdin,
       terminal: io.stdinTerminal === true && io.stderrTerminal === true,
-      // `init`, `login` and `broker add` write the file, so a --config path that doesn't exist yet is fine.
+      // `init`, `login`, `broker add`, and `fork` write the file, so a --config path that doesn't exist yet is fine.
       createsConfig:
         command.name === "init" ||
         command.name === "login" ||
-        (command.name === "broker" && parsed.positionals[0] === "add"),
+        (command.name === "broker" && parsed.positionals[0] === "add") ||
+        ((command.name === "profile" || command.name === "setup" || command.name === "env") &&
+          parsed.positionals[0] === "fork"),
       flags: {
         json: out.json,
         profile: flags.string("profile"),
         provider: flags.string("provider"),
         config: flags.string("config"),
         stateDir: flags.string("state-dir"),
+        offline: flags.bool("offline"),
       },
     };
 
@@ -1390,6 +1454,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           skill: ["show", "setup", "status", "remove"],
           broker: [...brokerActions, ...managedGroups],
           org: orgActions,
+          config: configActions,
+          env: envActions,
         } satisfies Record<string, readonly string[]>;
 
         const first = flags.positionals[0];

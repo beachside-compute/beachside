@@ -60,6 +60,14 @@
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
             }
+          },
+          "envSets": {
+            "description": "Named env sets every create with this profile attaches",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+            }
           }
         },
         "additionalProperties": false,
@@ -80,6 +88,22 @@
       "type": "object",
       "propertyNames": {
         "type": "string"
+      }
+    },
+    "profileCredentials": {
+      "description": "Personal local credential bindings for org profiles (written by `beachside init --for <org-profile>`)",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "type": "string"
+        },
+        "additionalProperties": {
+          "type": "string"
+        }
       }
     },
     "state": {
@@ -570,6 +594,100 @@
             ]
           }
         },
+        "additionalProperties": false
+      }
+    },
+    "env": {
+      "description": "Named environment variable sets and broker grants",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "values": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+            },
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "plain"
+                    },
+                    "value": {
+                      "type": "string",
+                      "maxLength": 8192
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "ref"
+                    },
+                    "ref": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "ref"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "grants": {
+            "maxItems": 32,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "integration": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9-]{0,31}$"
+                },
+                "baseUrlEnv": {
+                  "type": "string",
+                  "pattern": "^[A-Z_][A-Z0-9_]{0,63}$"
+                },
+                "apiKeyEnv": {
+                  "type": "string",
+                  "pattern": "^[A-Z_][A-Z0-9_]{0,63}$"
+                }
+              },
+              "required": [
+                "integration"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "values"
+        ],
         "additionalProperties": false
       }
     },

@@ -14,6 +14,7 @@ import { CliError, usage } from "./output";
 import {
   adapterSetup,
   descriptor,
+  layeredProfiles,
   resolveProfileName,
   unmetSettings,
   type ProfileSelection,
@@ -22,7 +23,7 @@ import { secretManager } from "./secrets";
 import type { Session } from "./session";
 import { listAll } from "./store";
 
-export const profileActions = ["ls", "show", "use", "rm"] as const;
+export const profileActions = ["ls", "show", "use", "rm", "fork"] as const;
 
 /** Where one profile value comes from, never the value of a credential. */
 export type ValueSource =
@@ -78,8 +79,11 @@ type ProfileRow = {
   name: string;
   provider: string | null;
   module: string | null;
-  /** Configured in beachside.json, or an official provider used from the environment alone. */
-  source: "config" | "env";
+  /** Local beachside.json (`config`), org config (`org`), or environment-only (`env`). */
+  source: "config" | "org" | "env";
+  version?: number;
+  overrides?: "org";
+  localCredentials?: boolean;
   default: boolean;
   selected: boolean;
   setup: string[];
@@ -87,21 +91,38 @@ type ProfileRow = {
 
 /** The selected profile, or null when nothing selects one; broken selections still fail. */
 async function selection(session: Session): Promise<ProfileSelection | null> {
-  return resolveProfileName(session.ctx.flags, await session.config(), session.ctx.env);
+  return resolveProfileName(
+    session.ctx.flags,
+    await session.config(),
+    session.ctx.env,
+    await session.orgConfig(),
+  );
 }
 
 async function listProfiles(session: Session): Promise<number> {
   const loaded = await session.config();
+  const org = await session.orgConfig();
   const selected = await selection(session);
 
-  const rows: ProfileRow[] = Object.entries(loaded.value.profiles ?? {}).map(([name, profile]) => ({
-    name,
-    provider: profile.provider ?? null,
-    module: profile.module ?? null,
-    source: "config",
-    default: loaded.value.default === name,
-    selected: selected?.source === "config" && selected.name === name,
-    setup: profile.setup ?? [],
+  const effectiveDefault =
+    loaded.value.default ??
+    (org.status === "loaded" ? (org.bundle.settings.body.defaultProfile ?? null) : null);
+
+  if (org.status === "unavailable") session.ctx.out.note(`org profiles unavailable: ${org.reason}`);
+
+  const layered = layeredProfiles(loaded, org);
+
+  const rows: ProfileRow[] = [...layered.values()].map((entry) => ({
+    name: entry.name,
+    provider: entry.profile.provider ?? null,
+    module: entry.profile.module ?? null,
+    source: entry.source,
+    ...(entry.version !== undefined && { version: entry.version }),
+    ...(entry.shadowsOrg !== undefined && { overrides: "org" as const }),
+    ...(entry.hasLocalCredentials && { localCredentials: true }),
+    default: effectiveDefault === entry.name,
+    selected: selected?.source === entry.source && selected.name === entry.name,
+    setup: entry.profile.setup ?? [],
   }));
 
   // --provider or BEACHSIDE_PROVIDER picks the provider's environment-only setup, even when a
@@ -117,13 +138,25 @@ async function listProfiles(session: Session): Promise<number> {
       setup: [],
     });
 
+  const fromLabel = (row: ProfileRow) => {
+    if (row.source === "env") return "environment";
+
+    if (row.source === "org") {
+      const base = row.version !== undefined ? `org v${row.version}` : "org";
+
+      return row.localCredentials ? `${base} (local creds)` : base;
+    }
+
+    return row.overrides ? "local (overrides org)" : "local";
+  };
+
   const table = [
     ["", "NAME", "PROVIDER", "FROM", "SETUP"],
     ...rows.map((row) => [
       row.selected ? "*" : "",
       `${row.name}${row.default ? " (default)" : ""}`,
       row.provider ?? row.module ?? "-",
-      row.source === "config" ? "beachside.json" : "environment",
+      fromLabel(row),
       row.setup.join(",") || "-",
     ]),
   ];
@@ -131,7 +164,7 @@ async function listProfiles(session: Session): Promise<number> {
   session.ctx.out.success(
     {
       config: { path: loaded.path, exists: loaded.exists },
-      default: loaded.value.default ?? null,
+      default: effectiveDefault,
       selected: selected?.name ?? null,
       profiles: rows,
     },
@@ -157,21 +190,46 @@ export function renderRows(rows: string[][]): string {
 }
 
 /** A profile and where it is defined. */
-type NamedProfile = { profile: ProfileConfig; source: ProfileRow["source"] };
+type NamedProfile = {
+  profile: ProfileConfig;
+  source: ProfileRow["source"];
+  version?: number;
+  hasLocalCredentials?: boolean;
+};
 
-/** A configured profile by name, else an official provider used from the environment. */
-function namedProfile(loaded: LoadedConfig, name: string): NamedProfile {
-  const configured = loaded.value.profiles?.[name];
+/** A layered profile by name, else an official provider used from the environment. */
+async function namedProfile(
+  session: Session,
+  loaded: LoadedConfig,
+  name: string,
+): Promise<NamedProfile> {
+  const org = await session.orgConfig();
+  const layered = layeredProfiles(loaded, org);
+  const entry = layered.get(name);
 
-  if (configured) return { profile: configured, source: "config" };
+  if (entry)
+    return {
+      profile: entry.profile,
+      source: entry.source,
+      ...(entry.version !== undefined && { version: entry.version }),
+      ...(entry.hasLocalCredentials && { hasLocalCredentials: true }),
+    };
 
   if (descriptor(name)) return { profile: { provider: name }, source: "env" };
+
+  if (org.status === "unavailable")
+    throw new CliError(
+      "UNAVAILABLE",
+      `Profile ${name} is not defined locally and org config could not be loaded: ${org.reason}`,
+    );
+
+  const known = [...layered.keys()];
 
   throw new CliError(
     "NOT_FOUND",
     `Profile ${name} is not defined in ${loaded.path}`,
-    Object.keys(loaded.value.profiles ?? {}).length
-      ? `known profiles: ${Object.keys(loaded.value.profiles ?? {}).join(", ")}`
+    known.length
+      ? `known profiles: ${known.join(", ")}`
       : "`beachside profile ls` lists profiles; an official provider id also works",
   );
 }
@@ -180,9 +238,14 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
   if (names.length > 1) throw usage("profile show takes at most one profile name");
   const { env, cwd } = session.ctx;
   const loaded = await session.config();
+  const org = await session.orgConfig();
+
+  const effectiveDefault =
+    loaded.value.default ??
+    (org.status === "loaded" ? (org.bundle.settings.body.defaultProfile ?? null) : null);
 
   const chosen: (NamedProfile & { name: string }) | null = names[0]
-    ? { name: names[0], ...namedProfile(loaded, names[0]) }
+    ? { name: names[0], ...(await namedProfile(session, loaded, names[0])) }
     : await selection(session);
 
   if (!chosen)
@@ -190,7 +253,7 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
       "No profile selected",
       "pass a profile name, --profile, or set BEACHSIDE_PROVIDER; `beachside profile ls` lists them",
     );
-  const { name, profile, source } = chosen;
+  const { name, profile, source, version, hasLocalCredentials } = chosen;
   const known = profile.provider ? descriptor(profile.provider) : undefined;
   const module = profile.module ?? known?.module;
 
@@ -264,9 +327,16 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
   // Without a declared setup the CLI cannot tell what the adapter needs.
   const ready = unmet ? !unmet.length && !unset : unset ? false : null;
 
+  let fromLine: string;
+
+  if (source === "org")
+    fromLine = `org${version !== undefined ? ` v${version}` : ""}${hasLocalCredentials ? " (with local credential binding)" : ""}`;
+  else if (source === "config") fromLine = loaded.path;
+  else fromLine = "environment variables";
+
   const lines = [
-    `profile   ${name}${loaded.value.default === name ? " (default)" : ""}`,
-    `from      ${source === "config" ? loaded.path : "environment variables"}`,
+    `profile   ${name}${effectiveDefault === name ? " (default)" : ""}`,
+    `from      ${fromLine}`,
     `adapter   ${profile.provider ?? profile.module ?? "-"}${setup || !module ? "" : " (not installed, failed to load, or declares no setup: required settings unknown)"}`,
     ...Object.entries(credentials).map(
       ([key, item]) => `  ${`credentials.${key}`.padEnd(24)} ${describeSource(item)}`,
@@ -278,6 +348,7 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
       .filter((item) => item.label.includes(" or "))
       .map((item) => `  ${"needs".padEnd(24)} ${item.label}`),
     ...(profile.setup?.length ? [`setup     ${profile.setup.join(", ")}`] : []),
+    ...(profile.envSets?.length ? [`envSets   ${profile.envSets.join(", ")}`] : []),
     `ready     ${ready === null ? "unknown" : ready ? "yes" : "no"}`,
     ...(setup?.docs ? [`docs      ${setup.docs}`] : []),
   ];
@@ -286,7 +357,9 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
     {
       name,
       source,
-      default: loaded.value.default === name,
+      ...(version !== undefined && { version }),
+      ...(hasLocalCredentials && { localCredentials: true }),
+      default: effectiveDefault === name,
       provider: profile.provider ?? null,
       module: module ?? null,
       export: profile.export ?? known?.export ?? null,
@@ -294,6 +367,7 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
       config,
       needs: unmet?.map((item) => item.label) ?? null,
       setup: profile.setup ?? [],
+      envSets: profile.envSets ?? [],
       ready,
       docs: setup?.docs ?? null,
     },
@@ -410,8 +484,11 @@ async function useProfile(session: Session, names: string[]): Promise<number> {
   if (names.length !== 1) throw usage("profile use takes one profile name");
   const name = names[0]!;
   const loaded = await session.config();
+  const org = await session.orgConfig();
+  const layered = layeredProfiles(loaded, org);
+  const isOrgProfile = org.status === "loaded" && Boolean(org.bundle.profiles[name]);
 
-  if (!loaded.value.profiles?.[name])
+  if (!layered.has(name))
     throw new CliError(
       "NOT_FOUND",
       `Profile ${name} is not defined in ${loaded.path}`,
@@ -423,7 +500,7 @@ async function useProfile(session: Session, names: string[]): Promise<number> {
   let previous: string | null = null;
 
   await updateConfig(loaded.path, (raw) => {
-    if (!profileNames(raw).includes(name))
+    if (!isOrgProfile && !profileNames(raw).includes(name))
       throw new CliError("NOT_FOUND", `Profile ${name} is not defined in ${loaded.path}`);
     previous = z
       .string()
@@ -513,10 +590,58 @@ async function removeProfile(session: Session, flags: Flags, names: string[]): P
   return 0;
 }
 
+async function forkProfile(session: Session, flags: Flags, names: string[]): Promise<number> {
+  if (names.length !== 1) throw usage("profile fork takes one org profile name");
+  const name = names[0]!;
+  const loaded = await session.config();
+  const org = await session.orgConfig();
+
+  if (org.status === "unavailable")
+    throw new CliError("UNAVAILABLE", `Cannot load org profiles: ${org.reason}`);
+
+  if (org.status !== "loaded")
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "Not signed in to Beachside Cloud with an active org",
+      "run `beachside login` and `beachside org use <slug>`",
+    );
+
+  const entry = org.bundle.profiles[name];
+
+  if (!entry)
+    throw new CliError(
+      "NOT_FOUND",
+      `Org profile ${name} does not exist`,
+      Object.keys(org.bundle.profiles).length
+        ? `org profiles: ${Object.keys(org.bundle.profiles).join(", ")}`
+        : "no org profiles are defined yet",
+    );
+
+  if (loaded.value.profiles?.[name] && !flags.bool("force"))
+    throw usage(
+      `Local profile ${name} already exists in ${loaded.path}`,
+      "pass --force to overwrite it with the org version",
+    );
+
+  await updateConfig(loaded.path, (raw) => {
+    const existing = RawProfiles.parse(raw.profiles ?? {});
+
+    return { ...raw, profiles: { ...existing, [name]: entry.body } };
+  });
+
+  session.ctx.out.success(
+    { forked: name, kind: "profile", version: entry.version, config: loaded.path },
+    `forked org profile ${name} (v${entry.version}) into ${loaded.path}`,
+  );
+
+  return 0;
+}
+
 export async function profileCommand(session: Session, flags: Flags): Promise<number> {
   const [action, ...args] = flags.positionals;
 
-  if (action !== "rm" && flags.bool("force")) throw usage("--force applies only to profile rm");
+  if (action !== "rm" && action !== "fork" && flags.bool("force"))
+    throw usage("--force applies only to profile rm and profile fork");
 
   switch (action) {
     case "ls":
@@ -529,6 +654,8 @@ export async function profileCommand(session: Session, flags: Flags): Promise<nu
       return useProfile(session, args);
     case "rm":
       return removeProfile(session, flags, args);
+    case "fork":
+      return forkProfile(session, flags, args);
     default:
       throw usage(
         action ? `Unknown profile command ${action}` : "Expected a profile command",

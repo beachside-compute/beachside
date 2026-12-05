@@ -27,6 +27,13 @@ const localStateHint =
 export function cloudError(error: StateClientError, name: string): CliError {
   if (error.code === "INTERRUPTED") return new CliError("INTERRUPTED", "Interrupted");
 
+  if (error.errorCode === "sandbox_limit")
+    return new CliError(
+      "LIMIT_REACHED",
+      error.detail ?? "Org sandbox limit reached (limits.maxSandboxes)",
+      "remove some sandboxes with `beachside rm`, or raise limits.maxSandboxes in org settings",
+    );
+
   if (error.retryable)
     return new CliError(
       "UNAVAILABLE",

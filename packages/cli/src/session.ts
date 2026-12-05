@@ -2,9 +2,16 @@ import type { BeachsideClient, SandboxHandle } from "beachside";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
 import { cloudStateClient, cloudStateTarget, requireCloudStateClient } from "./cloud";
 import { CloudStateStore } from "./cloud-store";
+import { loadOrgConfig, readCachedOrgConfigState, type OrgConfigState } from "./org-config";
 import { CliError, registerSecret, type Output } from "./output";
 import { RecordCache } from "./record-cache";
-import { connect, descriptor, resolveProfile, type ResolvedProfile } from "./providers";
+import {
+  connect,
+  descriptor,
+  layeredProfiles,
+  resolveProfile,
+  type ResolvedProfile,
+} from "./providers";
 import { SecretReader } from "./secrets";
 import { FsStateStore, type SandboxRecord, type StateStore } from "./store";
 
@@ -14,6 +21,7 @@ export type GlobalFlags = {
   provider?: string;
   config?: string;
   stateDir?: string;
+  offline?: boolean;
 };
 
 export type Context = {
@@ -37,9 +45,25 @@ export class Session {
   private opened: BeachsideClient<true>[] = [];
   private readonly secrets: SecretReader;
   private stateStore?: Promise<StateStore>;
+  private orgConfigState?: Promise<OrgConfigState>;
+  private readonly noted = new Set<string>();
 
   constructor(readonly ctx: Context) {
     this.secrets = new SecretReader(ctx.env, ctx.signal);
+  }
+
+  /** Print a one-line notice at most once per invocation (e.g. local override of an org entry). */
+  noteOnce(key: string, message: string): void {
+    if (this.noted.has(key)) return;
+    this.noted.add(key);
+    this.ctx.out.note(message);
+  }
+
+  /** Org config loaded once per invocation (from cache, Beachside Cloud, or `--offline` pull). */
+  async orgConfig(): Promise<OrgConfigState> {
+    this.orgConfigState ??= loadOrgConfig(this);
+
+    return this.orgConfigState;
   }
 
   async config(): Promise<LoadedConfig> {
@@ -85,21 +109,47 @@ export class Session {
     return cloud ? new RecordCache(this.ctx.env, cloud.url, cloud.org) : undefined;
   }
 
+  /** Effective sandbox cap: `min(org, local)` when both are set, never raising the org cap locally. */
   async limit(): Promise<number | null> {
-    return maxSandboxes(await this.config(), this.ctx.env);
+    const localLimit = maxSandboxes(await this.config(), this.ctx.env);
+    const org = await this.orgConfig();
+
+    const orgLimit =
+      org.status === "loaded" ? (org.bundle.settings.body.maxSandboxes ?? null) : null;
+
+    if (orgLimit !== null && localLimit !== null) return Math.min(orgLimit, localLimit);
+
+    return orgLimit ?? localLimit;
   }
 
-  /** The profile selected by flags, environment or the config default. */
+  /** The profile selected by flags, environment, local default, or org default. */
   async profile(): Promise<ResolvedProfile> {
-    return resolveProfile(this.ctx.flags, await this.config(), this.ctx.env, this.ctx.cwd);
+    const loaded = await this.config();
+    const { flags, env, cwd } = this.ctx;
+    const onShadow = (key: string, message: string) => this.noteOnce(key, message);
+    const localProfiles = loaded.value.profiles ?? {};
+    const requested = flags.profile ?? env.BEACHSIDE_PROFILE?.trim();
+
+    const localHit =
+      flags.provider !== undefined ||
+      (requested !== undefined && Object.hasOwn(localProfiles, requested)) ||
+      (requested === undefined &&
+        loaded.value.default !== undefined &&
+        Object.hasOwn(localProfiles, loaded.value.default));
+
+    // When a local profile already answers the request, check only the on-disk cache (no network)
+    // so Cloud opt-outs and outages never stall local commands.
+    const org = localHit ? await readCachedOrgConfigState(this) : await this.orgConfig();
+
+    return resolveProfile(flags, loaded, env, cwd, org, onShadow);
   }
 
   /**
    * The profile for an existing record, supporting cross-machine state:
    * 1. Explicit `--profile` or `--provider` flag (checking provider compatibility when known).
-   * 2. Local profile with the recorded name.
-   * 3. If `provider` is known: a unique local profile using that provider, else an official
-   *    env-only provider fallback; multiple matching local profiles ask for `--profile`.
+   * 2. Layered (local or org) profile with the recorded name.
+   * 3. If `provider` is known: a unique layered profile using that provider, else an official
+   *    env-only provider fallback; multiple matching profiles ask for `--profile`.
    */
   async profileNamed(name: string, provider?: string): Promise<ResolvedProfile> {
     const { flags, env, cwd } = this.ctx;
@@ -118,31 +168,54 @@ export class Session {
     }
 
     const loaded = await this.config();
+    const onShadow = (key: string, message: string) => this.noteOnce(key, message);
+    const localProfiles = loaded.value.profiles ?? {};
 
-    if (loaded.value.profiles?.[name]) {
-      const resolved = await resolveProfile({ profile: name }, loaded, env, cwd);
+    if (Object.hasOwn(localProfiles, name)) {
+      const cachedOrg = await readCachedOrgConfigState(this);
+
+      const resolved = await resolveProfile(
+        { profile: name },
+        loaded,
+        env,
+        cwd,
+        cachedOrg,
+        onShadow,
+      );
+
+      if (!provider || !descriptor(provider) || resolved.provider === provider) return resolved;
+    }
+
+    const org = await this.orgConfig();
+    const profiles = layeredProfiles(loaded, org);
+
+    if (profiles.has(name)) {
+      const resolved = await resolveProfile({ profile: name }, loaded, env, cwd, org, onShadow);
 
       if (!provider || !descriptor(provider) || resolved.provider === provider) return resolved;
     }
 
     if (provider) {
-      const matching = Object.entries(loaded.value.profiles ?? {})
-        .filter(([, entry]) => entry.provider === provider)
-        .map(([profileName]) => profileName);
+      const matching = [...profiles.values()].flatMap((entry) =>
+        entry.profile.provider === provider ? [entry.name] : [],
+      );
 
-      if (matching.length === 1) return resolveProfile({ profile: matching[0] }, loaded, env, cwd);
+      if (matching.length === 1)
+        return resolveProfile({ profile: matching[0] }, loaded, env, cwd, org, onShadow);
 
       if (matching.length > 1)
         throw new CliError(
           "USAGE",
-          `Profile ${name} is not defined here, and multiple local profiles use ${provider}: ${matching.join(", ")}`,
+          `Profile ${name} is not defined here, and multiple profiles use ${provider}: ${matching.join(", ")}`,
           "pass --profile <name> to pick one",
         );
 
-      if (descriptor(provider)) return resolveProfile({ provider }, loaded, env, cwd);
+      if (descriptor(provider))
+        return resolveProfile({ provider }, loaded, env, cwd, org, onShadow);
     }
 
-    if (descriptor(name)) return resolveProfile({ provider: name }, loaded, env, cwd);
+    if (descriptor(name))
+      return resolveProfile({ provider: name }, loaded, env, cwd, org, onShadow);
 
     throw new CliError(
       "USAGE",

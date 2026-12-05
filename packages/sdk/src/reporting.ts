@@ -387,7 +387,7 @@ async function failure(response: Response): Promise<StateClientError> {
           ? "FORBIDDEN"
           : status === 404
             ? "NOT_FOUND"
-            : status >= 500 || status === 429
+            : status >= 500 || (status === 429 && errorCode !== "sandbox_limit")
               ? "UNAVAILABLE"
               : "REFUSED";
 

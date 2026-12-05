@@ -9,14 +9,15 @@ description: Every beachside command, flag and exit code, generated from the CLI
 
 These work with every command.
 
-| Flag                | Description                                                                      |
-| ------------------- | -------------------------------------------------------------------------------- |
-| `--json`            | Print one JSON document on stdout (also BEACHSIDE_JSON=1)                        |
-| `--profile <name>`  | Profile from beachside.json (also BEACHSIDE_PROFILE)                             |
-| `--provider <id>`   | Official provider from environment credentials (also BEACHSIDE_PROVIDER)         |
-| `--config <path>`   | Config file (default ~/.config/beachside/beachside.json, also BEACHSIDE_CONFIG)  |
-| `--state-dir <dir>` | State store folder (default ~/.config/beachside/state, also BEACHSIDE_STATE_DIR) |
-| `-V, --version`     | Print the CLI version                                                            |
+| Flag                | Description                                                                                          |
+| ------------------- | ---------------------------------------------------------------------------------------------------- |
+| `--json`            | Print one JSON document on stdout (also BEACHSIDE_JSON=1)                                            |
+| `--profile <name>`  | Profile from beachside.json (also BEACHSIDE_PROFILE)                                                 |
+| `--provider <id>`   | Official provider from environment credentials (also BEACHSIDE_PROVIDER)                             |
+| `--config <path>`   | Config file (default ~/.config/beachside/beachside.json, also BEACHSIDE_CONFIG)                      |
+| `--state-dir <dir>` | State store folder (default ~/.config/beachside/state, also BEACHSIDE_STATE_DIR)                     |
+| `--offline`         | Resolve org config from the last `beachside config pull` snapshot without contacting Beachside Cloud |
+| `-V, --version`     | Print the CLI version                                                                                |
 
 ## Output
 
@@ -51,6 +52,7 @@ beachside init [<provider>] [--profile <name>] [--api-key <key|ref>] [--set k=v]
 
 | Flag                         | Description                                                                                                         |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `--for <org-profile>`        | Bind personal local credentials (keychain://, op://, env:...) to an org profile without shadowing its settings      |
 | `--profile <name>`           | The profile to write (default: the provider id; needed with --module)                                               |
 | `--api-key <key\|ref>`       | The provider key: a value, - to read it from stdin, env:NAME, or an op://, bws://, pass:// or keychain:// reference |
 | `--credential <key=value>`   | Any other credential, with the same value forms (repeatable)                                                        |
@@ -442,10 +444,10 @@ beachside snapshot rm deps
 
 ## setup
 
-Run setup in an existing sandbox, or list the named setups.
+Run setup in an existing sandbox, list named setups, or fork an org setup locally.
 
 ```sh
-beachside setup <sandbox> [--setup <name|path>]... [--setup-cmd <shell>]... [--force] | setup ls | setup cache ls|rm <setup>|prune [--dry-run]
+beachside setup <sandbox> [--setup <name|path>]... [--setup-cmd <shell>]... [--force] | setup ls | setup fork <name> [--force] | setup cache ls|rm <setup>|prune [--dry-run]
 ```
 
 | Flag                         | Description                                                                                                    |
@@ -457,13 +459,14 @@ beachside setup <sandbox> [--setup <name|path>]... [--setup-cmd <shell>]... [--f
 | `--no-default-setup`         | Skip the setups the profile lists by default                                                                   |
 | `--quiet-setup`              | Show setup step names and failures, not their output                                                           |
 | `--setup-timeout <duration>` | Overall limit for setup and startup, e.g. 45m (default 30m; each step 10m)                                     |
-| `--force`                    | Run every step, even ones the sandbox already has                                                              |
+| `--force`                    | Run every step even if already recorded, or overwrite an existing local setup on `setup fork`                  |
 | `--dry-run`                  | setup cache rm and prune: list what would be deleted and change nothing                                        |
 
 Examples:
 
 ```sh
 beachside setup ls
+beachside setup fork node-tools
 beachside setup web
 beachside setup web --setup playwright
 beachside setup web --setup node --force
@@ -564,15 +567,15 @@ beachside adapter rm e2b
 
 ## profile
 
-List profiles, show where a profile's settings come from, pick the default or remove one.
+List profiles, show where a profile's settings come from, pick the default, fork an org profile or remove one.
 
 ```sh
-beachside profile ls | show [<name>] | use <name> | rm <name> [--force]
+beachside profile ls | show [<name>] | use <name> | fork <name> [--force] | rm <name> [--force]
 ```
 
-| Flag      | Description                                                                     |
-| --------- | ------------------------------------------------------------------------------- |
-| `--force` | rm: remove the profile even though stored sandboxes, snapshots or images use it |
+| Flag      | Description                                                                           |
+| --------- | ------------------------------------------------------------------------------------- |
+| `--force` | rm: remove even when stored records use it; fork: overwrite an existing local profile |
 
 Examples:
 
@@ -580,7 +583,51 @@ Examples:
 beachside profile ls
 beachside profile show e2b --json
 beachside profile use boxd
+beachside profile fork dev-boxd
 beachside profile rm old-daytona
+```
+
+## env
+
+List org and local env sets, inspect variables and grants, or fork an org env set locally.
+
+```sh
+beachside env ls | show <name> | fork <name> [--force]
+```
+
+| Flag      | Description                               |
+| --------- | ----------------------------------------- |
+| `--force` | fork: overwrite an existing local env set |
+
+Examples:
+
+```sh
+beachside env ls
+beachside env show staging
+beachside env fork staging
+```
+
+## config
+
+Pull org config for offline use, or push local profiles, setups and env sets to your org.
+
+```sh
+beachside config pull | push [<kind/name>...] [--inline-files] [--drop-local] [--note <text>] [--dry-run]
+```
+
+| Flag             | Description                                                                         |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `--inline-files` | push: inline local setup script files (`file:` and `./` steps) into `script:` steps |
+| `--drop-local`   | push: remove pushed local shadows from beachside.json after upload                  |
+| `--note <text>`  | push: version note recorded in org config history                                   |
+| `--dry-run`      | push: print what would change without uploading anything                            |
+
+Examples:
+
+```sh
+beachside config pull
+beachside config push --dry-run
+beachside config push profile/dev-boxd setup/node-tools --inline-files --drop-local
 ```
 
 ## broker

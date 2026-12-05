@@ -816,6 +816,12 @@ export function draftFromFlags(
 }
 
 export const initFlagSpecs = {
+  for: {
+    type: "string",
+    value: "org-profile",
+    description:
+      "Bind personal local credentials (keychain://, op://, env:...) to an org profile without shadowing its settings",
+  },
   profile: {
     type: "string",
     value: "name",
@@ -1045,8 +1051,214 @@ export async function initFromFlags(session: Session, flags: Flags): Promise<num
   return tried?.status === "failed" ? 1 : 0;
 }
 
+async function writeProfileCredentials(
+  session: Session,
+  draft: Draft,
+  storage: Storage,
+  previousCredentials: Record<string, string> | undefined,
+): Promise<Record<string, string>> {
+  const { env, signal } = session.ctx;
+
+  if (signal.aborted) throw new CliError("INTERRUPTED", "Interrupted; nothing was saved");
+  const loaded = await session.config();
+  const stored: string[] = [];
+  const cleanup = () => AbortSignal.timeout(30_000);
+
+  const rollBack = async () => {
+    for (const reference of stored) await removeFromKeychain(reference, env, cleanup());
+  };
+
+  const nextCreds = { ...draft.credentials };
+
+  try {
+    if (storage === "keychain")
+      for (const [key, value] of Object.entries(draft.secrets)) {
+        const reference = keychainRef(draft, key);
+        stored.push(reference);
+        await storeInKeychain(reference, value, env, signal);
+        nextCreds[key] = reference;
+      }
+    else for (const [key, value] of Object.entries(draft.secrets)) nextCreds[key] = value;
+
+    if (signal.aborted) throw new CliError("INTERRUPTED", "Interrupted; nothing was saved");
+
+    const plain = Object.values(nextCreds).some((value) => !isReference(value));
+
+    if (plain && loaded.exists) await chmod(loaded.path, 0o600);
+
+    await updateConfig(loaded.path, (raw) => {
+      const existing = z.record(z.string(), z.json()).parse(raw.profileCredentials ?? {});
+
+      return {
+        $schema: raw.$schema ?? CONFIG_SCHEMA_URL,
+        ...raw,
+        profileCredentials: { ...existing, [draft.name]: nextCreds },
+      };
+    });
+  } catch (cause) {
+    await rollBack();
+    throw cause;
+  }
+
+  const kept = new Set(Object.values(nextCreds));
+
+  for (const old of Object.values(previousCredentials ?? {}))
+    if (ownKeychainReference(old) && !kept.has(old))
+      await removeFromKeychain(old, env, cleanup()).catch(() => undefined);
+
+  return nextCreds;
+}
+
+/** `beachside init --for <org-profile>`: bind personal credentials to an org profile locally. */
+async function initForOrgProfile(
+  session: Session,
+  flags: Flags,
+  orgProfileName: string,
+): Promise<number> {
+  readPipedKey(session, flags);
+  checkFlagCombinations(flags);
+  storeFlag(flags);
+
+  if (flags.positionals.length)
+    throw usage("init --for takes no provider argument; the provider comes from the org profile");
+
+  for (const forbidden of ["profile", "module", "export", "set", "network", "default"] as const)
+    if (flags.has(forbidden))
+      throw usage(
+        `--${forbidden} cannot be combined with --for`,
+        "use `beachside profile fork` if you want a local copy with different settings",
+      );
+
+  const { out, env } = session.ctx;
+  const loaded = await session.config();
+  const org = await session.orgConfig();
+
+  if (org.status === "unavailable")
+    throw new CliError("UNAVAILABLE", `Cannot load org profiles: ${org.reason}`);
+
+  if (org.status !== "loaded")
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "Not signed in to Beachside Cloud with an active org",
+      "run `beachside login` and `beachside org use <slug>`",
+    );
+
+  const orgEntry = org.bundle.profiles[orgProfileName];
+
+  if (!orgEntry)
+    throw new CliError(
+      "NOT_FOUND",
+      `Org profile ${orgProfileName} does not exist`,
+      Object.keys(org.bundle.profiles).length
+        ? `org profiles: ${Object.keys(org.bundle.profiles).join(", ")}`
+        : "no org profiles are defined yet",
+    );
+
+  const official = orgEntry.body.provider ? descriptor(orgEntry.body.provider) : undefined;
+
+  if (orgEntry.body.provider && !official && !orgEntry.body.module)
+    throw usage(`Org profile ${orgProfileName} uses unknown provider ${orgEntry.body.provider}`);
+
+  const target: InitTarget = official
+    ? officialTarget(official)
+    : {
+        id: orgProfileName,
+        official: null,
+        module: orgEntry.body.module!,
+        export: orgEntry.body.export ?? "default",
+        label: orgProfileName,
+      };
+
+  const installed = await installMissing(session, [target], out.json);
+  const setup = await adapterSetup(location(target, loaded, session), session.ctx.cwd, env);
+  const given = await givenValues(session, flags, setup);
+  const previousCredentials = loaded.value.profileCredentials?.[orgProfileName];
+
+  const previousProfile: ProfileConfig = {
+    ...orgEntry.body,
+    ...(previousCredentials && { credentials: previousCredentials }),
+  };
+
+  const { draft, missing } = draftFromFlags(
+    orgProfileName,
+    target,
+    setup,
+    given,
+    previousProfile,
+    env,
+  );
+
+  // Keep the org profile's adapter config when testing credentials with checkDraft.
+  draft.config = { ...orgEntry.body.config };
+
+  const missingCreds = missing.filter(
+    (item) => item.startsWith("--api-key") || item.startsWith("--credential"),
+  );
+
+  await keepSameKeys(session, draft);
+
+  if (missingCreds.length)
+    throw new CliError(
+      "USAGE",
+      `init --for ${orgProfileName} needs ${missingCreds.join(", ")}`,
+      "pass --api-key or --credential, or set the provider's environment variable",
+      { missing: missingCreds },
+    );
+
+  if (!Object.keys(draft.credentials).length && !Object.keys(draft.secrets).length)
+    throw usage(
+      `init --for ${orgProfileName} needs at least one credential`,
+      "pass --api-key <key|ref> or --credential key=<key|ref>",
+    );
+
+  const storage = await storageFor(session, flags, Object.keys(draft.secrets).length > 0);
+  const check = flags.bool("no-check") ? null : await checkDraft(session, draft);
+
+  if (check?.status === "failed")
+    throw new CliError(
+      check.code,
+      `Credentials for ${orgProfileName} were not saved: ${check.reason}`,
+      check.hint,
+    );
+
+  const tried =
+    flags.bool("try") && check?.status === "ok" ? await trySandbox(session, check.client) : null;
+
+  await writeProfileCredentials(session, draft, storage, previousCredentials);
+
+  out.success(
+    {
+      config: loaded.path,
+      profile: orgProfileName,
+      orgVersion: orgEntry.version,
+      binding: true,
+      installed,
+      credentials: credentialSources(draft, storage),
+      check: check ? check.check : { status: "skipped" },
+      try: tried,
+    },
+    [
+      `bound local credentials for org profile ${orgProfileName} (v${orgEntry.version}) in ${loaded.path}`,
+      ...Object.entries(credentialSources(draft, storage)).map(
+        ([key, source]) =>
+          `  credentials.${key.padEnd(14)} ${source === "beachside.json" ? "stored in beachside.json" : source}`,
+      ),
+      check
+        ? `key          ${check.check.status === "ok" ? "accepted" : `not checked: ${check.check.status === "unchecked" ? check.check.reason : ""}`}`
+        : "key          not checked (--no-check)",
+      `next: beachside create --name web --profile ${orgProfileName}`,
+    ].join("\n"),
+  );
+
+  return tried?.status === "failed" ? 1 : 0;
+}
+
 /** `beachside init`: the guided setup in a terminal, the flag form everywhere else. */
 export async function initCommand(session: Session, flags: Flags): Promise<number> {
+  const forOrgProfile = flags.string("for");
+
+  if (forOrgProfile !== undefined) return initForOrgProfile(session, flags, forOrgProfile);
+
   if (!interactive(session, flags)) return initFromFlags(session, flags);
 
   // The prompt library is loaded only here, after deciding a person is at a terminal. It is a

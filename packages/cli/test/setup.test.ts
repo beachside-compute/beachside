@@ -516,14 +516,15 @@ describe("project setups and parallel steps", () => {
     });
   });
 
-  test("a project setup cannot shadow one from beachside.json", async () => {
-    await projectFile({ setups: { base: { setup: ["true"] } } });
+  test("a project setup overrides one from beachside.json with a one-line notice", async () => {
+    await projectFile({ setups: { base: { setup: ["echo project-override >> log"] } } });
     await writeConfig({ projectSetups: true });
 
-    const clash = await cli(["create", "--setup", "base", "--json"]);
+    const created = await cli(["create", "--name", "override", "--setup", "base", "--json"]);
 
-    expect(clash.code).toBe(2);
-    expect(envelope(clash).error.message).toContain("is defined in both");
+    expect(created.code).toBe(0);
+    expect(await homeFile("log")).toBe("project-override\n");
+    expect(created.stderr).toContain("overrides local setup base");
   });
 
   test("parallel steps in beachside.json run as one recorded step", async () => {
