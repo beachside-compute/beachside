@@ -505,3 +505,39 @@ test("GitHubOidcTokenProvider cancels underlying fetch when sole caller aborts, 
   expect((await rejection(firstLookup)).code).toBe("INTERRUPTED");
   expect(await secondLookup).toBe("org_shared");
 });
+
+test("StateClient.touchSnapshotUse posts to /state/snapshot/:ref/use and drains the response body", async () => {
+  let drained = false;
+
+  const response = new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("ok"));
+        controller.close();
+      },
+      cancel() {
+        drained = true;
+      },
+    }),
+    { status: 204 },
+  );
+
+  const fake = fakeFetch([response]);
+
+  const state = new StateClient({
+    url: "https://cloud.example.com",
+    org: "org_one",
+    token: () => "bst_test",
+    fetch: fake.fetch,
+    retry: fast,
+  });
+
+  await state.touchSnapshotUse("cache-abc123");
+
+  expect(fake.calls).toHaveLength(1);
+  expect(fake.calls[0]?.method).toBe("POST");
+  expect(fake.calls[0]?.url).toBe(
+    "https://cloud.example.com/api/orgs/org_one/state/snapshot/cache-abc123/use",
+  );
+  expect(drained || response.bodyUsed).toBe(true);
+});

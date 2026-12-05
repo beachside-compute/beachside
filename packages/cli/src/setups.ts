@@ -106,7 +106,7 @@ export type CliSetup = {
   /** Sandbox environment from named setups, still unresolved (env: and vault references). */
   env: Record<string, string>;
   /** The first cache setting among the named setups. */
-  cache?: { config: CacheConfig; from: string; dir: string; source?: "org" | "local" | "project" };
+  cache?: { config: CacheConfig; from: string; dir: string; source: "org" | "local" | "project" };
   digest: string | null;
   /** The request with file paths made absolute, so `beachside setup <sandbox>` can replay it. */
   request: SetupRequest;

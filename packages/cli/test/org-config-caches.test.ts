@@ -364,6 +364,7 @@ describe("Slice 5: org setup cache portability (git root) and best-effort hit to
       outsideDir,
     );
 
-    expect(bad.code).not.toBe(0);
+    expect(bad.code).toBe(2);
+    expect(envelope(bad).error.message).toContain("Unknown setup repo-cached");
   });
 });

@@ -10,6 +10,7 @@ import {
 import { z } from "zod";
 import { awaitingRestart, continueCapture } from "./capture";
 import { expandHome } from "./config";
+import { OrgCacheFile } from "./org-config";
 import { CliError, describeError, usage } from "./output";
 import type { ResolvedProfile } from "./providers";
 import type { Session } from "./session";
@@ -181,14 +182,7 @@ export async function planCache(
   const isOrgSetup = setup.cache?.source === "org";
 
   for (const file of options.files ?? []) {
-    if (
-      isOrgSetup &&
-      (file.startsWith("/") ||
-        file.startsWith("~/") ||
-        file === "~" ||
-        file.includes("\\") ||
-        file.split("/").some((segment) => segment === ".."))
-    )
+    if (isOrgSetup && !OrgCacheFile.safeParse(file).success)
       throw usage(
         `Org setup ${from} cache.files entry "${file}" must be a relative path inside the repository`,
         "remove leading /, ~/ or .. traversal from cache.files",
