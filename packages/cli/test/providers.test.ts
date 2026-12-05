@@ -12,6 +12,7 @@ import {
   officialLocation,
   providers,
   resolveProfile,
+  statusMark,
 } from "../src/providers";
 import { SecretReader } from "../src/secrets";
 
@@ -47,10 +48,30 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-test("experimental marks follow the support matrix", () => {
+test("provider order and status marks follow the docs and the support matrix", () => {
+  expect(providers.map((provider) => provider.id)).toEqual([
+    "boxd",
+    "freestyle",
+    "daytona",
+    "e2b",
+    "archil",
+    "upstash-box",
+    "boat",
+    "runloop",
+    "exe-dev",
+    "vercel",
+    "modal",
+  ]);
   expect(
     providers.filter((provider) => provider.experimental).map((provider) => provider.id),
-  ).toEqual(["vercel", "boat", "runloop", "exe-dev", "modal"]);
+  ).toEqual(["boat", "runloop", "exe-dev", "vercel", "modal"]);
+  expect(statusMark(descriptor("archil")!)).toBe("");
+  expect(statusMark(descriptor("upstash-box")!)).toBe("");
+  expect(statusMark(descriptor("vercel")!)).toBe("experimental");
+  expect(statusMark(descriptor("boat")!)).toBe("experimental");
+  expect(statusMark(descriptor("runloop")!)).toBe("experimental; winding down");
+  expect(statusMark(descriptor("exe-dev")!)).toBe("experimental");
+  expect(statusMark(descriptor("modal")!)).toBe("experimental");
 });
 
 test("environment-only boxd setup needs only an org and binds optional network and region", async () => {

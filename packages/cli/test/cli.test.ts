@@ -1473,12 +1473,12 @@ describe("beachside CLI against the fake provider", () => {
         "freestyle",
         "daytona",
         "e2b",
-        "vercel",
+        "archil",
+        "upstash-box",
         "boat",
         "runloop",
-        "archil",
         "exe-dev",
-        "upstash-box",
+        "vercel",
         "modal",
       ]);
       expect((await values("--config", "")).directive).toBe(":2");
@@ -1536,6 +1536,38 @@ describe("beachside CLI against the fake provider", () => {
 
       expect(data.reference).toMatchObject({ kind: "sandbox" });
       expect(data.info.reference).toBeUndefined();
+    });
+
+    test("providers marks follow the support matrix", async () => {
+      const text = (await cli(["providers"])).stdout;
+
+      expect(text).not.toMatch(/^archil\s.*experimental/m);
+      expect(text).not.toMatch(/^upstash-box\s.*experimental/m);
+      expect(text).toMatch(/^vercel\s.*\(experimental\)$/m);
+      expect(text).toMatch(/^boat\s.*\(experimental\)$/m);
+      expect(text).toMatch(/^runloop\s.*\(experimental; winding down\)$/m);
+      expect(text).toMatch(/^exe-dev\s.*\(experimental\)$/m);
+      expect(text).toMatch(/^modal\s.*\(experimental\)$/m);
+
+      const rows = envelope(await cli(["providers", "--json"])).data.providers;
+
+      expect(rows.map((row: { id: string }) => row.id)).toEqual([
+        "boxd",
+        "freestyle",
+        "daytona",
+        "e2b",
+        "archil",
+        "upstash-box",
+        "boat",
+        "runloop",
+        "exe-dev",
+        "vercel",
+        "modal",
+      ]);
+      expect(rows.find((row: { id: string }) => row.id === "archil").experimental).toBe(false);
+      expect(rows.find((row: { id: string }) => row.id === "vercel").experimental).toBe(true);
+      expect(rows.find((row: { id: string }) => row.id === "runloop").note).toBe("winding down");
+      expect(rows.find((row: { id: string }) => row.id === "boxd").note).toBeNull();
     });
 
     test("providers does not ask for variables a profile already sets", async () => {
