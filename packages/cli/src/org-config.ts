@@ -423,6 +423,78 @@ const ErrorEnvelope = z.object({
   currentVersion: z.number().int().nonnegative().optional(),
 });
 
+const RawBundleShell = z.object({
+  orgId: z.string().min(1),
+  profiles: z.record(z.string(), z.unknown()).optional(),
+  setups: z.record(z.string(), z.unknown()).optional(),
+  env: z.record(z.string(), z.unknown()).optional(),
+  settings: z.unknown().optional(),
+});
+
+/**
+ * Parse an org config bundle entry-by-entry so an unknown field added by a newer server only
+ * skips that entry rather than breaking older CLIs across the whole bundle.
+ */
+function parseBundleLenient(shell: z.infer<typeof RawBundleShell>): OrgConfigBundle {
+  const profiles: OrgConfigBundle["profiles"] = {};
+
+  for (const [name, entry] of Object.entries(shell.profiles ?? {})) {
+    const parsed = OrgProfileEntry.safeParse(entry);
+
+    if (parsed.success) profiles[name] = parsed.data;
+  }
+
+  const setups: OrgConfigBundle["setups"] = {};
+
+  for (const [name, entry] of Object.entries(shell.setups ?? {})) {
+    const parsed = OrgSetupEntry.safeParse(entry);
+
+    if (parsed.success) setups[name] = parsed.data;
+  }
+
+  const env: OrgConfigBundle["env"] = {};
+
+  for (const [name, entry] of Object.entries(shell.env ?? {})) {
+    const parsed = OrgEnvEntry.safeParse(entry);
+
+    if (parsed.success) env[name] = parsed.data;
+  }
+
+  const settingsParsed = OrgSettingsView.safeParse(shell.settings);
+
+  const settings: OrgConfigBundle["settings"] = settingsParsed.success
+    ? settingsParsed.data
+    : {
+        version: 0,
+        body: { defaultProfile: null, maxSandboxes: null },
+        note: null,
+        createdBy: null,
+        createdAt: null,
+      };
+
+  return { orgId: shell.orgId, profiles, setups, env, settings };
+}
+
+/** Read the on-disk org config cache without hitting the network, for local-profile shadow hints. */
+export async function readCachedOrgConfigState(session: Session): Promise<OrgConfigState> {
+  const target = await offlineCloudOrgTarget(session);
+
+  if (!target) return { status: "none" };
+  const cached = await readOrgConfigCache(session.ctx.env, target.orgId);
+
+  if (!cached || cached.url !== target.url) return { status: "none" };
+
+  return {
+    status: "loaded",
+    bundle: cached.bundle,
+    source: "cache",
+    orgId: target.orgId,
+    url: target.url,
+    fetchedAt: cached.fetchedAt,
+    pulledAt: cached.pulledAt,
+  };
+}
+
 async function fetchRemoteBundle(
   session: Session,
   url: string,
@@ -466,12 +538,12 @@ async function fetchRemoteBundle(
     );
   }
 
-  const parsed = OrgConfigBundle.safeParse(await response.json().catch(() => undefined));
+  const shell = RawBundleShell.safeParse(await response.json().catch(() => undefined));
 
-  if (!parsed.success)
+  if (!shell.success)
     throw new CliError("INTERNAL", "Beachside Cloud returned an invalid org config response");
 
-  return parsed.data;
+  return parseBundleLenient(shell.data);
 }
 
 /**

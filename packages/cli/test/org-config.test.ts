@@ -26,6 +26,7 @@ type CloudMock = {
   url: string;
   orgId: string;
   bundle: OrgConfigBundle;
+  state: Map<string, { id: string; record: unknown; version: string }>;
   gets: number;
   puts: Array<{ path: string; ifMatch: string | undefined; body: unknown }>;
   failWith?: number | "close";
@@ -33,10 +34,12 @@ type CloudMock = {
 };
 
 const PutPayload = z.object({ body: z.json(), note: z.string().optional() });
+const StatePutPayload = z.object({ record: z.json() });
 const ServerAddress = z.object({ port: z.number() });
 
 async function startCloudMock(initial: Partial<OrgConfigBundle> = {}): Promise<CloudMock> {
   const orgId = "org_test0000000000000001";
+  let stateSeq = 0;
 
   const mock: CloudMock = {
     url: "",
@@ -54,6 +57,7 @@ async function startCloudMock(initial: Partial<OrgConfigBundle> = {}): Promise<C
         createdAt: null,
       },
     },
+    state: new Map(),
     gets: 0,
     puts: [],
     close: async () => undefined,
@@ -148,6 +152,78 @@ async function startCloudMock(initial: Partial<OrgConfigBundle> = {}): Promise<C
       return;
     }
 
+    if (req.method === "POST" && url.pathname === `/api/orgs/${orgId}/state/sandbox/seen`) {
+      res.writeHead(204);
+      res.end();
+
+      return;
+    }
+
+    const listStateMatch = new RegExp(`^/api/orgs/${orgId}/state/(sandbox|image|snapshot)$`).exec(
+      url.pathname,
+    );
+
+    if (req.method === "GET" && listStateMatch) {
+      const kind = listStateMatch[1]!;
+      const prefix = `${kind}/`;
+
+      const refs = [...mock.state.keys()]
+        .flatMap((k) => (k.startsWith(prefix) ? [k.slice(prefix.length)] : []))
+        .sort();
+
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ refs }));
+
+      return;
+    }
+
+    const itemStateMatch = new RegExp(
+      `^/api/orgs/${orgId}/state/(sandbox|image|snapshot)/([^/]+)$`,
+    ).exec(url.pathname);
+
+    if (itemStateMatch) {
+      const kind = itemStateMatch[1]!;
+      const ref = decodeURIComponent(itemStateMatch[2]!);
+      const key = `${kind}/${ref}`;
+      const existing = mock.state.get(key);
+
+      if (req.method === "GET") {
+        if (!existing) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { code: "not_found", message: "not found" } }));
+
+          return;
+        }
+
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(existing));
+
+        return;
+      }
+
+      if (req.method === "PUT") {
+        const payload = StatePutPayload.parse(await readJson(req));
+        const version = String(Number(existing?.version ?? "0") + 1);
+        const prefix = { sandbox: "sbx_", image: "img_", snapshot: "snp_" }[kind] ?? "snp_";
+        const id = existing?.id ?? `${prefix}${String(++stateSeq).padStart(20, "0")}`;
+        const row = { id, record: payload.record, version };
+
+        mock.state.set(key, row);
+        res.writeHead(existing ? 200 : 201, { "content-type": "application/json" });
+        res.end(JSON.stringify(row));
+
+        return;
+      }
+
+      if (req.method === "DELETE") {
+        mock.state.delete(key);
+        res.writeHead(204);
+        res.end();
+
+        return;
+      }
+    }
+
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: { code: "not_found", message: "not found" } }));
   });
@@ -227,7 +303,6 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
   let fakeServer: Awaited<ReturnType<typeof startFakeProviderServer>>;
   let dir: string;
   let home: string;
-  let stateDir: string;
   let cloud: CloudMock;
 
   beforeAll(async () => {
@@ -267,7 +342,6 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
     });
     dir = await mkdtemp(join(tmpdir(), "beachside-org-config-"));
     home = join(dir, "home");
-    stateDir = join(dir, "state");
     await mkdir(home, { recursive: true });
     await mkdir(join(dir, ".git"), { recursive: true });
 
@@ -349,7 +423,6 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
       configPath(),
       JSON.stringify(
         {
-          state: { kind: "fs", dir: stateDir },
           cloud: {
             url: cloud.url,
             token: "test-session-token",
@@ -367,7 +440,7 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
     let stdout = "";
     let stderr = "";
 
-    const code = await main(["--config", configPath(), "--state-dir", stateDir, ...args], {
+    const code = await main(["--config", configPath(), ...args], {
       cwd: dir,
       env: {
         PATH: process.env.PATH ?? "",
@@ -440,12 +513,29 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
     expect(cloud.gets).toBe(2);
     expect(await readFile(configPath(), "utf8")).toBe(beforeConfig);
 
-    // Age the cache to 10 days old and take Cloud offline.
+    // A later online refresh updates the cached bundle while preserving `pulledAt`.
     const cacheFile = orgConfigCachePath(
       { HOME: home, XDG_CACHE_HOME: join(home, ".cache") },
       cloud.orgId,
     );
 
+    const beforeRefresh = JSON.parse(await readFile(cacheFile, "utf8"));
+    const oneHourAgo = new Date(Date.now() - 3_600_000).toISOString();
+
+    beforeRefresh.fetchedAt = oneHourAgo;
+    await writeFile(cacheFile, JSON.stringify(beforeRefresh, null, 2));
+    cloud.bundle.profiles["org-box"] = {
+      ...cloud.bundle.profiles["org-box"]!,
+      version: 4,
+    };
+
+    const refreshed = await cli(["profile", "show", "org-box", "--json"]);
+
+    expect(refreshed.code).toBe(0);
+    expect(cloud.gets).toBe(3);
+    expect(envelope(refreshed).data.version).toBe(4);
+
+    // Age the cache to 10 days old and take Cloud offline.
     const cached = JSON.parse(await readFile(cacheFile, "utf8"));
     const tenDaysAgo = new Date(Date.now() - 10 * 86_400_000).toISOString();
 
@@ -468,14 +558,14 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
 
     expect(localRuns.code).toBe(0);
 
-    // With `--offline`, the 10-day-old `pulledAt` snapshot resolves with no expiry and no network!
+    // With `--offline`, the 10-day-old `pulledAt` snapshot resolves the newer online-refreshed bundle (v4) with no expiry and no network!
     const offlineOk = await cli(["profile", "show", "org-box", "--offline", "--json"]);
 
     expect(offlineOk.code).toBe(0);
     expect(envelope(offlineOk).data).toMatchObject({
       name: "org-box",
       source: "org",
-      version: 3,
+      version: 4,
     });
   });
 
@@ -568,7 +658,7 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
     expect(c1.stderr).toContain("overrides org setup org-extra (v2)");
 
     // Inspect stored SandboxRecord: config versions are pinned accurately!
-    const rawRecord = JSON.parse(await readFile(join(stateDir, "sandboxes", "box-1.json"), "utf8"));
+    const rawRecord = cloud.state.get("sandbox/box-1")?.record;
     const record = SandboxRecord.parse(rawRecord);
 
     expect(record.config).toEqual({
@@ -579,6 +669,50 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
         { name: "local-step", source: "local" },
       ],
       envSets: [{ name: "staging", source: "org", version: 5 }],
+    });
+
+    // When local maxSandboxes (1) is lower than org (2), min(org, local) = 1 blocks box-2.
+    await writeConfig({
+      adapters: { searchProject: true },
+      projectSetups: true,
+      profileCredentials: {
+        "org-guarded": { token: "env:PERSONAL_FAKE_TOKEN" },
+      },
+      limits: { maxSandboxes: 1 },
+      setups: {
+        "local-step": { setup: ["echo local-step >> log"] },
+      },
+    });
+
+    const blockedByLocal = await cli(
+      [
+        "create",
+        "--name",
+        "box-2",
+        "--profile",
+        "org-guarded",
+        "--prepared",
+        "fake-starter",
+        "--no-default-setup",
+        "--json",
+      ],
+      { PERSONAL_FAKE_TOKEN: fakeToken },
+    );
+
+    expect(blockedByLocal.code).toBe(4);
+    expect(envelope(blockedByLocal).error.code).toBe("LIMIT_REACHED");
+
+    // Raise local limit back to 5 -> effective limit is min(org 2, local 5) = 2, so box-2 succeeds.
+    await writeConfig({
+      adapters: { searchProject: true },
+      projectSetups: true,
+      profileCredentials: {
+        "org-guarded": { token: "env:PERSONAL_FAKE_TOKEN" },
+      },
+      limits: { maxSandboxes: 5 },
+      setups: {
+        "local-step": { setup: ["echo local-step >> log"] },
+      },
     });
 
     // Create sandbox #2 using org profile `org-guarded` + personal credential binding (`profileCredentials`) -> succeeds (count = 2 = min(org 2, local 5)).
@@ -599,9 +733,7 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
 
     expect(c2.code, c2.stdout).toBe(0);
 
-    const box2Record = SandboxRecord.parse(
-      JSON.parse(await readFile(join(stateDir, "sandboxes", "box-2.json"), "utf8")),
-    );
+    const box2Record = SandboxRecord.parse(cloud.state.get("sandbox/box-2")?.record);
 
     expect(box2Record.config).toEqual({
       profile: { name: "org-guarded", source: "org", version: 1 },

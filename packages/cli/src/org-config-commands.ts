@@ -10,6 +10,7 @@ import {
   prepareSetupForPush,
   pullOrgConfig,
   putOrgConfigDocument,
+  readOrgConfigCache,
   writeOrgConfigCache,
   type OrgConfigBundle,
   type OrgConfigDocumentBody,
@@ -222,7 +223,21 @@ async function configPushCommand(session: Session, flags: Flags): Promise<number
         inlined: item.inlined,
       });
   } else {
-    let anyWritten = false;
+    const existingCache = await readOrgConfigCache(env, remote.orgId);
+
+    const preservedPulledAt =
+      existingCache?.url === remote.url ? existingCache.pulledAt : undefined;
+
+    // Refresh the read cache with the just-fetched remote bundle even if everything is unchanged.
+    await writeOrgConfigCache(env, {
+      url: remote.url,
+      orgId: remote.orgId,
+      fetchedAt: new Date().toISOString(),
+      ...(preservedPulledAt && { pulledAt: preservedPulledAt }),
+      bundle: remote.bundle,
+    });
+
+    const uploaded: { kind: OrgConfigKind; name: string }[] = [];
 
     for (const item of items) {
       if (item.change === "unchanged") {
@@ -236,16 +251,33 @@ async function configPushCommand(session: Session, flags: Flags): Promise<number
         continue;
       }
 
-      const saved = await putOrgConfigDocument(
-        session,
-        remote,
-        { kind: item.kind, name: item.name },
-        item.body,
-        item.ifMatch,
-        note,
-      );
+      let saved: { version: number };
 
-      anyWritten = true;
+      try {
+        saved = await putOrgConfigDocument(
+          session,
+          remote,
+          { kind: item.kind, name: item.name },
+          item.body,
+          item.ifMatch,
+          note,
+        );
+      } catch (cause) {
+        if (uploaded.length) {
+          const prior = uploaded.map((u) => `${u.kind}/${u.name}`).join(", ");
+          const msg = cause instanceof Error ? cause.message : String(cause);
+
+          throw new CliError(
+            cause instanceof CliError ? cause.code : "UNAVAILABLE",
+            `${msg} (already uploaded: ${prior})`,
+            cause instanceof CliError ? cause.hint : undefined,
+          );
+        }
+
+        throw cause;
+      }
+
+      uploaded.push({ kind: item.kind, name: item.name });
       results.push({
         kind: item.kind,
         name: item.name,
@@ -255,23 +287,23 @@ async function configPushCommand(session: Session, flags: Flags): Promise<number
       });
     }
 
-    if (anyWritten) {
+    if (uploaded.length) {
       const refreshed = await fetchOrgConfigRemote(session);
-      const now = new Date().toISOString();
 
       await writeOrgConfigCache(env, {
         url: refreshed.url,
         orgId: refreshed.orgId,
-        fetchedAt: now,
+        fetchedAt: new Date().toISOString(),
+        ...(preservedPulledAt && { pulledAt: preservedPulledAt }),
         bundle: refreshed.bundle,
       });
     }
 
-    if (dropLocal) {
+    if (dropLocal && uploaded.length) {
       await updateConfig(loaded.path, (raw) => {
         const next = { ...raw };
 
-        for (const item of items) {
+        for (const item of uploaded) {
           let section: "profiles" | "setups" | "env";
 
           if (item.kind === "profile") section = "profiles";

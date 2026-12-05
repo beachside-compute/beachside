@@ -618,7 +618,11 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
   for (const name of profile.envSets ?? []) {
     const entry = envCatalog.get(name);
 
-    if (!entry) continue;
+    if (!entry)
+      throw usage(
+        `Profile ${profile.name} references unknown env set ${name}`,
+        "define it in org config or under env in beachside.json",
+      );
 
     if (entry.source === "org" && entry.version !== undefined)
       envSetPins.push({ name, source: "org", version: entry.version });

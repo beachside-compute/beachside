@@ -459,6 +459,18 @@ export async function resolveCloudOrgRequest(
   session: Session,
   options: { explicit?: boolean } = {},
 ): Promise<CloudOrgRequest | null> {
+  if (!options.explicit) {
+    const { env, flags } = session.ctx;
+
+    if (reportingOff(env)) return null;
+
+    const loaded = await session.config();
+
+    if (flags.stateDir || env.BEACHSIDE_STATE_DIR || loaded.value.state?.kind === "fs") return null;
+
+    if (!env.BEACHSIDE_TOKEN?.trim() && loaded.value.cloud?.reporting === false) return null;
+  }
+
   const auth = await resolveCloudAuth(session, { explicit: options.explicit });
 
   if (!auth) {

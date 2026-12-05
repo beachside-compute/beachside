@@ -2,7 +2,7 @@ import type { BeachsideClient, SandboxHandle } from "beachside";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
 import { cloudStateClient, cloudStateTarget, requireCloudStateClient } from "./cloud";
 import { CloudStateStore } from "./cloud-store";
-import { loadOrgConfig, type OrgConfigState } from "./org-config";
+import { loadOrgConfig, readCachedOrgConfigState, type OrgConfigState } from "./org-config";
 import { CliError, registerSecret, type Output } from "./output";
 import { RecordCache } from "./record-cache";
 import {
@@ -124,14 +124,24 @@ export class Session {
 
   /** The profile selected by flags, environment, local default, or org default. */
   async profile(): Promise<ResolvedProfile> {
-    return resolveProfile(
-      this.ctx.flags,
-      await this.config(),
-      this.ctx.env,
-      this.ctx.cwd,
-      await this.orgConfig(),
-      (key, message) => this.noteOnce(key, message),
-    );
+    const loaded = await this.config();
+    const { flags, env, cwd } = this.ctx;
+    const onShadow = (key: string, message: string) => this.noteOnce(key, message);
+    const localProfiles = loaded.value.profiles ?? {};
+    const requested = flags.profile ?? env.BEACHSIDE_PROFILE?.trim();
+
+    const localHit =
+      flags.provider !== undefined ||
+      (requested !== undefined && Object.hasOwn(localProfiles, requested)) ||
+      (requested === undefined &&
+        loaded.value.default !== undefined &&
+        Object.hasOwn(localProfiles, loaded.value.default));
+
+    // When a local profile already answers the request, check only the on-disk cache (no network)
+    // so Cloud opt-outs and outages never stall local commands.
+    const org = localHit ? await readCachedOrgConfigState(this) : await this.orgConfig();
+
+    return resolveProfile(flags, loaded, env, cwd, org, onShadow);
   }
 
   /**
@@ -158,9 +168,26 @@ export class Session {
     }
 
     const loaded = await this.config();
+    const onShadow = (key: string, message: string) => this.noteOnce(key, message);
+    const localProfiles = loaded.value.profiles ?? {};
+
+    if (Object.hasOwn(localProfiles, name)) {
+      const cachedOrg = await readCachedOrgConfigState(this);
+
+      const resolved = await resolveProfile(
+        { profile: name },
+        loaded,
+        env,
+        cwd,
+        cachedOrg,
+        onShadow,
+      );
+
+      if (!provider || !descriptor(provider) || resolved.provider === provider) return resolved;
+    }
+
     const org = await this.orgConfig();
     const profiles = layeredProfiles(loaded, org);
-    const onShadow = (key: string, message: string) => this.noteOnce(key, message);
 
     if (profiles.has(name)) {
       const resolved = await resolveProfile({ profile: name }, loaded, env, cwd, org, onShadow);
