@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { providers } from "../../cli/src/official-providers";
 import { networkProbeId, networkSampleSchema } from "./network-probe";
 import {
   officialSupport,
@@ -310,6 +311,20 @@ test("overview provider rows count live-passed features and mark experimental pr
   expect(
     providerStatus.filter((status) => !status.experimental).map((status) => status.id),
   ).toEqual(["boxd", "freestyle", "daytona", "e2b", "archil", "upstash-box"]);
+});
+
+test("CLI provider metadata matches providerStatus", () => {
+  expect(providers.map((provider) => provider.id).sort()).toEqual(
+    providerStatus.map((status) => status.id).sort(),
+  );
+
+  for (const status of providerStatus) {
+    const provider = providers.find((item) => item.id === status.id);
+
+    expect(provider?.experimental).toBe(status.experimental);
+
+    expect(provider?.note).toBe(/winding down/i.test(status.note) ? "winding down" : undefined);
+  }
 });
 
 test("official declarations and caveats move to the evidence page with stable anchors", () => {

@@ -32,7 +32,7 @@ import {
 } from "./init";
 import { describeError, exitCodeFor, usage } from "./output";
 import { updateConfig } from "./profiles";
-import { adapterSetup, providers, resolveProfile } from "./providers";
+import { adapterSetup, providers, resolveProfile, statusMark } from "./providers";
 import { keychainAvailable } from "./secrets";
 import type { Session } from "./session";
 
@@ -339,10 +339,12 @@ function found(
   env: Session["ctx"]["env"],
   profiles: string[],
 ): string | undefined {
+  const mark = statusMark(provider);
+
   const parts = [
     ...(env[provider.keyEnv] ? [`found ${provider.keyEnv}`] : []),
     ...(profiles.length ? [`profile ${profiles.join(", ")}`] : []),
-    ...(provider.experimental ? ["experimental"] : []),
+    ...(mark ? [mark] : []),
   ];
 
   return [provider.summary, ...parts].join(" · ");
