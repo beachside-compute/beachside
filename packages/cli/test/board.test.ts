@@ -164,6 +164,27 @@ test("board words go under `board`, even after beachbar's global flags", () => {
     "create",
     "status",
   ]);
+  expect(beachbarArguments(["tui", "fix-auth", "--theme", "mono"], false)).toEqual([
+    "watch",
+    "--board",
+    "fix-auth",
+    "--theme",
+    "mono",
+  ]);
+  expect(beachbarArguments(["tui", "--once"], true)).toEqual(["--json", "watch", "--once"]);
+});
+
+test("signed out, board tui is beachbar's watch on the saved board, and usage needs a sign-in", async () => {
+  const watched = await cli(["board", "tui", "fix-auth", "--once"]);
+
+  // The fake board answers no status call; what matters is which board and token beachbar used.
+  expect(board.calls[0]).toMatchObject({ method: "GET", auth: "Bearer bbr_owner_token" });
+
+  const usage = await cli(["board", "usage"]);
+
+  expect(watched.stderr).not.toContain("Beachside Cloud");
+  expect(usage.code).toBe(4);
+  expect(usage.stderr).toContain("beachside login");
 });
 
 test("create --board mints a token, puts it in the sandbox env, records it and revokes it on rm", async () => {
@@ -183,7 +204,7 @@ test("create --board mints a token, puts it in the sandbox env, records it and r
   ]);
 
   expect(created.code, created.stderr).toBe(0);
-  expect(board.calls[0]).toEqual({
+  expect(board.calls[0]).toMatchObject({
     method: "POST",
     path: "/tokens",
     body: { agent: "worker-1", role: "lead", ttlSeconds: 7200 },
