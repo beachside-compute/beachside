@@ -110,6 +110,7 @@ export default defineConfig({
             { slug: "docs/cli/ci" },
             { slug: "docs/cli/rex", badge: "exp" },
             { slug: "docs/cli/cloud" },
+            { slug: "docs/cli/boards" },
             { slug: "docs/cli/reference" },
           ],
         },

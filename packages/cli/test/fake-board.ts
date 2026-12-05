@@ -10,7 +10,7 @@ export type BoardMode = {
   revokeGone?: boolean;
 };
 
-export type BoardCall = { method: string; path: string; body: unknown };
+export type BoardCall = { method: string; path: string; body: unknown; auth: string | null };
 
 type BoardErrorBody = { code: string; reason: string; message: string; next: string[] };
 
@@ -33,7 +33,8 @@ export async function startFakeBoard() {
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
-      const match = /^\/v1\/b\/(b_[a-z0-9]+)(\/.*)$/.exec(url.pathname);
+      // Self-hosted boards live at /v1/b/<id>, Beachside Cloud org boards at /v1/t/<tenant>/b/<id>.
+      const match = /^\/v1\/(?:t\/[a-z0-9]+\/)?b\/(b_[a-z0-9]+)(\/.*)$/.exec(url.pathname);
       const path = match?.[2] ?? url.pathname;
 
       const text =
@@ -41,7 +42,12 @@ export async function startFakeBoard() {
 
       const body: unknown = text === "" ? null : JSON.parse(text);
 
-      calls.push({ method: request.method, path, body });
+      calls.push({
+        method: request.method,
+        path,
+        body,
+        auth: request.headers.get("authorization"),
+      });
 
       if (request.method === "POST" && path === "/tokens") {
         if (mode.rateLimited)
@@ -80,6 +86,8 @@ export async function startFakeBoard() {
 
       if (request.method === "GET" && path === "/tokens") return reply({ ok: true, data: [] });
 
+      if (request.method === "GET" && path === "/agents") return reply({ ok: true, data: [] });
+
       return failure(404, "NOT_FOUND", "no_route", `No route ${request.method} ${path}.`);
     },
   });
@@ -89,6 +97,8 @@ export async function startFakeBoard() {
   return {
     calls,
     url: (id: string) => `${origin}/v1/b/${id}`,
+    /** Where Beachside Cloud serves an org board. */
+    hostedUrl: (tenant: string, id: string) => `${origin}/v1/t/${tenant}/b/${id}`,
     set(next: BoardMode) {
       mode = next;
     },
