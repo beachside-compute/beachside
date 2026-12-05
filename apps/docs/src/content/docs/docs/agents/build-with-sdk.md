@@ -7,7 +7,8 @@ Replace the bracketed fields, then copy the prompt into your coding agent. Give 
 
 ```text wrap title="Application prompt"
 Build [describe the feature] in this project using the Beachside TypeScript SDK.
-Use [boxd, Freestyle, Daytona, E2B or Vercel] as the sandbox provider.
+Use [boxd, Freestyle, Daytona, E2B, Archil or Upstash Box] as the sandbox provider.
+Experimental adapters (Boat, Runloop, exe.dev, Vercel and Modal) are listed in the support matrix.
 Read that provider's setup guide and supported operations before choosing a workflow.
 
 Read these docs first:
@@ -25,7 +26,8 @@ versions, never a 0.0.0 placeholder.
 Use Beachside and Image from "beachside", and the adapter definition from
 the selected package: boxdAdapter from "@beachside/boxd", freestyleAdapter
 from "@beachside/freestyle", daytonaAdapter from "@beachside/daytona",
-e2bAdapter from "@beachside/e2b", or vercelAdapter from "@beachside/vercel". Connect with
+e2bAdapter from "@beachside/e2b", archilAdapter from "@beachside/archil",
+upstashBoxAdapter from "@beachside/upstash-box", or vercelAdapter from "@beachside/vercel". Connect with
 Beachside.connect({ adapter, credentials, config }) for every provider.
 Run the SDK on the server and read credentials from environment variables.
 

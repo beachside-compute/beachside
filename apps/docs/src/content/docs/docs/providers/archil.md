@@ -110,7 +110,7 @@ Beachside sends each mutation once and the adapter adds no retries; the SDK's ow
 
 ## Limits
 
-- Not yet run through the live provider qualification suite, so it stays experimental.
+- Live-qualified on the Free plan on November 19, 2026. See [Provider support](/docs/providers/support/) for what that run covered.
 - No labels, and restores cannot change resources, env, labels, lifetime or mounts.
 - Restores and forks depend on what they came from: a source with snapshots or forks cannot be deleted, and `snapshot.restore()` needs `requireIndependentLifecycle: false`.
 - Sandboxes with mounted disks cannot be snapshotted or forked.

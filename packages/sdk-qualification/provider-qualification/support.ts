@@ -586,7 +586,7 @@ export const providerStatus: ProviderStatus[] = [
     name: "Runloop",
     href: "/docs/providers/runloop/",
     experimental: true,
-    note: "Not yet tested against the live Runloop service; sign-ups are invitation only.",
+    note: "Not yet tested against the live Runloop service; Runloop is winding down.",
   },
   {
     id: "exe-dev",

@@ -10,6 +10,7 @@ import {
   missingEnv,
   missingSettings,
   officialLocation,
+  providers,
   resolveProfile,
 } from "../src/providers";
 import { SecretReader } from "../src/secrets";
@@ -44,6 +45,12 @@ async function setupOf(id: string) {
 
 afterEach(async () => {
   await rm(home, { recursive: true, force: true });
+});
+
+test("experimental marks follow the support matrix", () => {
+  expect(
+    providers.filter((provider) => provider.experimental).map((provider) => provider.id),
+  ).toEqual(["vercel", "boat", "runloop", "exe-dev", "modal"]);
 });
 
 test("environment-only boxd setup needs only an org and binds optional network and region", async () => {

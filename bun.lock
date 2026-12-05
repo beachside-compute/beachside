@@ -46,6 +46,7 @@
         "@beachside/freestyle": "workspace:*",
         "@beachside/modal": "workspace:*",
         "@beachside/runloop": "workspace:*",
+        "@beachside/upstash-box": "workspace:*",
         "@beachside/vercel": "workspace:*",
         "@playwright/test": "1.65.0",
         "beachside": "workspace:*",

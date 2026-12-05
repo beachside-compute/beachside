@@ -1,6 +1,6 @@
 # @beachside/runloop
 
-Experimental external Runloop adapter for Beachside. Runloop sign-ups are currently by invitation only. Implementation and offline fixtures are available; no live Runloop run has been made yet. Install with `npm install beachside @beachside/runloop`. Requires Node 20+ or Bun and a Runloop API key. Calls the Runloop REST API v1 directly, with no native SDK dependency.
+Experimental external Runloop adapter for Beachside. Runloop is winding down. Implementation and offline fixtures are available; no live Runloop run has been made yet. Install with `npm install beachside @beachside/runloop`. Requires Node 20+ or Bun and a Runloop API key. Calls the Runloop REST API v1 directly, with no native SDK dependency.
 
 ```ts
 import { Beachside } from "beachside";

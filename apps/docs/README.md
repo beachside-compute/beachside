@@ -45,8 +45,8 @@ in the footer when the desktop table of contents is hidden. The page metadata
 advertises the same `.md` URL and the `/llms.txt` index. MDX pages expose their
 source, including component markup.
 
-The getting started page imports `examples/getting-started-{daytona,e2b,modal}.ts`
-as its displayed code, so all three copyable examples are checked by the examples
+The getting started page imports `examples/getting-started-*.ts`
+as its displayed code, so the copyable examples are checked by the examples
 TypeScript project. Synchronized provider tabs switch install commands, credentials, code, and run commands together. The examples are not executed in offline checks because they
 create real sandboxes. Getting started installs from npm; the Modal tab runs from a checkout because Modal is unpublished.
 
