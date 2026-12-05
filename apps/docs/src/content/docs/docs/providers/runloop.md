@@ -3,7 +3,7 @@ title: Runloop
 description: Use the Runloop adapter for Devboxes with egress controls, disk snapshots, suspend/resume and previews.
 ---
 
-The `@beachside/runloop` package implements the public Beachside adapter interface for [Runloop](https://runloop.ai) Devboxes. Install it with `npm install beachside @beachside/runloop`; it is experimental, and Runloop sign-ups are currently by invitation only. Use Node 20+ or Bun. It calls the Runloop REST API v1 (`https://api.runloop.ai`) directly, with no native SDK dependency.
+The `@beachside/runloop` package implements the public Beachside adapter interface for [Runloop](https://runloop.ai) Devboxes. Install it with `npm install beachside @beachside/runloop`; it is experimental, and Runloop is winding down. Use Node 20+ or Bun. It calls the Runloop REST API v1 (`https://api.runloop.ai`) directly, with no native SDK dependency.
 
 ```ts
 import { Beachside } from "beachside";
@@ -81,7 +81,7 @@ Beachside sends each mutation once and the adapter adds no retries. Creates and 
 
 ## Limits
 
-- Not yet tested against the live Runloop service, and sign-ups are by invitation.
+- Not yet tested against the live Runloop service. Runloop is winding down.
 - No OCI images or image builds, volumes, mounts, renewal, piped input, byte streaming, terminals, directory operations or regions.
 - Command deadlines go up to an hour.
 - Files are limited to 64 MiB, and no-clobber writes are unsupported.
