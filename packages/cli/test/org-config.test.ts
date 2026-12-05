@@ -459,12 +459,11 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
     }
 
     const proc = Bun.spawn(["bun", mainEntry, "--config", configPath(), ...args], {
-        cwd: dir,
-        env: childEnv,
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
+      cwd: dir,
+      env: childEnv,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
 
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout).text(),

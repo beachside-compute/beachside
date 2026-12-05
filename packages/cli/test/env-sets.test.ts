@@ -37,6 +37,7 @@ const GrantRequestBody = z.object({
 });
 
 const brokerKinds = {
+  openai: "openai",
   openrouter: "openrouter",
   anthropic: "anthropic",
   "custom-api": "http",
@@ -297,7 +298,7 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
       env: {
         "profile-grants": {
           values: {},
-          grants: [{ integration: "openrouter" }],
+          grants: [{ integration: "openai" }, { integration: "openrouter" }],
         },
         "extra-grants": {
           values: {},
@@ -313,7 +314,6 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
       },
     });
 
-    // Conflicting custom variable names for the same integration are refused before any broker call.
     const conflict = await cli([
       "create",
       "--name",
@@ -331,7 +331,6 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
     expect(envelope(conflict).error.message).toContain("Conflicting variable names");
     expect(broker.issueCalls).toHaveLength(0);
 
-    // Valid combined grants issue ONE single broker grant call with deduplicated openrouter + anthropic + custom-api.
     const ok = await cli([
       "create",
       "--name",
@@ -350,6 +349,7 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
     expect([...(broker.issueCalls[0]?.integrations ?? [])].sort()).toEqual([
       "anthropic",
       "custom-api",
+      "openai",
       "openrouter",
     ]);
 
@@ -359,6 +359,7 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
 
     expect(mergedRecord.grant?.env).toContain("CUSTOM_URL");
     expect(mergedRecord.grant?.env).toContain("CUSTOM_KEY");
+    expect(mergedRecord.grant?.env).toContain("OPENAI_API_KEY");
     expect(mergedRecord.grant?.env).toContain("OPENROUTER_API_KEY");
     expect(mergedRecord.grant?.env).toContain("ANTHROPIC_API_KEY");
   });
@@ -436,6 +437,29 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
     expect((await readSandboxFile("box-hit", "startup-env.txt")).trim()).toBe(
       `plain=hello ref=vault-secret-value grant=bsg_${"2".repeat(64)}`,
     );
+
+    const clash = await cli(
+      [
+        "create",
+        "--name",
+        "box-clash",
+        "--prepared",
+        "fake-starter",
+        "--setup",
+        "cached",
+        "--refresh-cache",
+        "--env-set",
+        "staging",
+        "--env",
+        "OPENROUTER_API_KEY=clash",
+        "--json",
+      ],
+      { STAGING_SECRET: "vault-secret-value" },
+    );
+
+    expect(clash.code).toBe(2);
+    expect(envelope(clash).error.message).toContain("OPENROUTER_API_KEY");
+    await expect(readFile(join(stateDir, "sandboxes", "box-clash.json"), "utf8")).rejects.toThrow();
   });
 
   test("cache.secrets = allow injects refs and grants directly during build with a warning, and planCache rejects keychain:// in setup.env", async () => {

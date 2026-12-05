@@ -1190,6 +1190,14 @@ function useLookup(session: Session, request: CreateRequest, caching: Caching): 
         `warning: setup ${plan.setup} has cache.secrets = "allow"; secrets and grants will be present during the cache build (ensure setup steps do not persist them into the shared snapshot)`,
       );
     } else {
+      for (const endpoint of request.grant?.endpoints ?? [])
+        for (const name of [endpoint.baseURLEnv, endpoint.apiKeyEnv])
+          if (Object.hasOwn(request.env, name))
+            throw usage(
+              `env variable ${name} would replace the variable broker grant sets`,
+              `drop ${name} so the grant can supply it`,
+            );
+
       caching.deferred = { fullEnv: { ...request.env }, grant: request.grant };
 
       const cleanEnv: Record<string, string> = {};
@@ -1885,20 +1893,30 @@ function cacheCapture(
     const restoreInput = createInput(restoreRequest);
     let acquired: AcquiredGrant | undefined;
 
+    const cleanupDeferredScratch = async () => {
+      await box.destroy().catch(() => undefined);
+      await (await session.store()).remove("sandbox", created.record.name).catch(() => undefined);
+    };
+
     if (caching.deferred?.grant) {
       const taken = Object.keys(restoreInput.env ?? {});
 
-      acquired = await acquireGrant(
-        session,
-        caching.deferred.grant,
-        `beachside ${created.record.name}`,
-      );
+      try {
+        acquired = await acquireGrant(
+          session,
+          caching.deferred.grant,
+          `beachside ${created.record.name}`,
+        );
+      } catch (cause) {
+        await cleanupDeferredScratch();
+        throw cause;
+      }
 
       const clash = Object.keys(acquired.grant.env).find((name) => taken.includes(name));
 
       if (clash) {
         await acquired.grant.revoke(AbortSignal.timeout(15_000)).catch(() => undefined);
-        await box.destroy().catch(() => undefined);
+        await cleanupDeferredScratch();
 
         throw usage(
           `env variable ${clash} would replace the variable broker grant sets`,
@@ -1915,6 +1933,8 @@ function cacheCapture(
       fresh = await restoreSnapshot(session, created.client, captured.record, restoreInput);
     } catch (cause) {
       if (acquired) await acquired.grant.revoke(AbortSignal.timeout(15_000)).catch(() => undefined);
+
+      if (caching.deferred) await cleanupDeferredScratch();
       throw cause;
     }
 
