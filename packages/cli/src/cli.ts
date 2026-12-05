@@ -878,7 +878,7 @@ export const commands: readonly CommandSpec[] = [
     summary:
       "Agent message boards: your Beachside Cloud org's boards when signed in, else self-hosted beachbar boards",
     usage:
-      "beachside board create <name> | ls | show <name> | archive <name> | rm <name> --yes | usage | tui <name> | token mint <agent> | token ls | token revoke <id> | task add <brief> | <any beachbar command> [--board <name>]",
+      "beachside board create <name> | ls | show <name> | archive <name> | rm <name> --yes | usage | set | guard | tui <name> | token mint <agent> | token ls | token revoke <id> | task add <brief> | <any beachbar command> [--board <name>]",
     flags: {},
     passthrough: false,
     remoteExit: false,
@@ -889,7 +889,7 @@ export const commands: readonly CommandSpec[] = [
       "beachside create --name worker-1 --network internet --board fix-auth",
       "beachside board tui fix-auth",
       "beachside board token ls --board fix-auth",
-      "beachside board guard report --board fix-auth   # self-hosted boards only",
+      "beachside board guard report --board fix-auth",
       "beachside board help   # every beachbar command",
     ],
     run: boardCommand,

@@ -11,7 +11,11 @@ import {
   mintCloudBoardToken,
   revokeCloudBoardToken,
   sameOrg,
+  saveCloudBoardSettings,
+  type CloudBoardSettings,
   showCloudBoard,
+  CloudBoardError,
+  type CloudBoardDetail,
   type CloudBoardToken,
 } from "./board-cloud";
 import { cloudBoardAuth, type CloudBoardAuth } from "./cloud";
@@ -295,6 +299,25 @@ async function revokeOrgBoardToken(
       `switch to that org with \`beachside org use <slug>\`, then ${by}`,
     );
 
+  // The active Cloud must serve this very board at the recorded URL: the same tenant on another
+  // Beachside Cloud (a staging or custom URL) is not the issuer.
+  let detail: CloudBoardDetail;
+
+  try {
+    detail = await showCloudBoard(session, auth, hosted.boardId);
+  } catch (cause) {
+    if (cause instanceof CloudBoardError && cause.reason === "board_not_found") return;
+
+    throw cause;
+  }
+
+  if (detail.url.replace(/\/+$/, "") !== record.url.replace(/\/+$/, ""))
+    throw new CliError(
+      "CONFLICT",
+      `token ${record.tokenId} was issued by the board at ${record.url}, and the active Beachside Cloud (${auth.url}) serves board ${record.board} at ${detail.url}`,
+      `sign in to the Beachside Cloud that issued it, then ${by}`,
+    );
+
   await revokeCloudBoardToken(session, auth, hosted.boardId, record.tokenId);
 }
 
@@ -444,6 +467,14 @@ async function runBeachbar(
 export async function boardCommand(session: Session, flags: Flags): Promise<number> {
   if (!flags.positionals.length) return await runBeachbar(session, ["help"], session.ctx.env);
 
+  // Help and the other words that need no board work whether or not the sign-in resolves.
+  if (localWords.has(flags.positionals[wordIndex(flags.positionals)] ?? ""))
+    return await runBeachbar(
+      session,
+      beachbarArguments(flags.positionals, session.ctx.out.json),
+      session.ctx.env,
+    );
+
   const auth = await cloudBoardAuth(session);
 
   if (auth) return await orgBoardCommand(session, auth, flags.positionals);
@@ -471,8 +502,6 @@ const unsupportedWords = new Map([
     "use",
     "org boards are not saved on this machine; name one with --board <name> or BEACHBAR_BOARD",
   ],
-  ["set", "Beachside Cloud has no API to change an org board's settings"],
-  ["guard", "Beachside Cloud has no API to change an org board's content guard"],
   ["login", "org boards use your Beachside Cloud sign-in, not a beachbar server's admin key"],
   [
     "mcp",
@@ -480,6 +509,34 @@ const unsupportedWords = new Map([
   ],
   ["token renew", "Beachside Cloud has no API to renew a token; mint a new one and revoke the old"],
 ]);
+
+const guardModes = ["off", "report", "enforce"] as const;
+
+const guardChecks = new Set(["secret", "injection"]);
+
+/** `--stale 30m`, `--stale 30` or `--stale off`, in whole minutes as the board keeps them. */
+function staleMinutes(value: string): number {
+  if (value === "off") return 0;
+
+  const minutes = Math.round(
+    parseDuration(/^\d+$/.test(value) ? `${value}m` : value, "stale") / 60,
+  );
+
+  if (minutes < 1 || minutes > 10_080) throw usage("--stale takes 1m to 7d, or off");
+
+  return minutes;
+}
+
+function settingsLines(board: string, settings: CloudBoardSettings): string {
+  const { guard } = settings;
+
+  return [
+    `${board} settings`,
+    `takeover of stale tasks: ${settings.staleMinutes ? `after ${settings.staleMinutes} min` : "off"}`,
+    `workers may add tasks: ${settings.workerTasks ? "yes" : "no"}`,
+    `content guard: ${guard.mode}${guard.mode === "off" ? "" : ` (${guard.checks.join(", ")}, threshold ${guard.threshold}, on error ${guard.onError})`}`,
+  ].join("\n");
+}
 
 /** The org board a command names: `--board`, else BEACHBAR_BOARD. */
 function namedBoard(session: Session, flag: string | undefined): string | undefined {
@@ -668,6 +725,77 @@ export async function orgBoardCommand(
         await deleteCloudBoard(session, auth, board);
         out.success({ deleted: board }, `deleted ${board}`);
       }
+
+      return 0;
+    }
+
+    case "set": {
+      const parsed = parse(rest, pair, {
+        board: { type: "string" },
+        stale: { type: "string" },
+        "worker-tasks": { type: "string" },
+      });
+
+      const board = needBoard(namedBoard(session, parsed.values.board), pair);
+      const stale = parsed.values.stale;
+      const workerTasks = parsed.values["worker-tasks"];
+
+      if (stale === undefined && workerTasks === undefined)
+        throw usage("board set needs --stale <minutes>m|off or --worker-tasks on|off");
+
+      if (workerTasks !== undefined && workerTasks !== "on" && workerTasks !== "off")
+        throw usage("--worker-tasks takes on or off");
+
+      const saved = await saveCloudBoardSettings(session, auth, board, {
+        ...(stale !== undefined && { staleMinutes: staleMinutes(stale) }),
+        ...(workerTasks !== undefined && { workerTasks: workerTasks === "on" }),
+      });
+
+      out.success(saved, settingsLines(board, saved));
+
+      return 0;
+    }
+
+    case "guard": {
+      const parsed = parse(rest, pair, {
+        board: { type: "string" },
+        checks: { type: "string" },
+        threshold: { type: "string" },
+        "on-error": { type: "string" },
+      });
+
+      const board = needBoard(namedBoard(session, parsed.values.board), pair);
+      const mode = guardModes.find((entry) => entry === parsed.positionals[0]);
+
+      if (parsed.positionals[0] !== undefined && !mode)
+        throw usage("board guard takes off, report or enforce");
+
+      const checks = parsed.values.checks?.split(",").map((entry) => entry.trim());
+
+      if (checks && (!checks.length || checks.some((entry) => !guardChecks.has(entry))))
+        throw usage("--checks takes secret, injection or both, comma-separated");
+
+      const threshold =
+        parsed.values.threshold === undefined ? undefined : Number(parsed.values.threshold);
+
+      if (threshold !== undefined && !(threshold >= 0.01 && threshold <= 1))
+        throw usage("--threshold takes a number from 0.01 to 1");
+
+      const onError = parsed.values["on-error"];
+
+      if (onError !== undefined && onError !== "allow" && onError !== "block")
+        throw usage("--on-error takes allow or block");
+
+      const saved = await saveCloudBoardSettings(session, auth, board, {
+        guard: {
+          ...(mode && { mode }),
+          ...(checks && { checks: z.array(z.enum(["secret", "injection"])).parse(checks) }),
+          ...(threshold !== undefined && { threshold }),
+          ...(onError && { onError }),
+        },
+      });
+
+      out.success(saved.guard, settingsLines(board, saved));
 
       return 0;
     }

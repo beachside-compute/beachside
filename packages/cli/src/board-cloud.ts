@@ -213,6 +213,38 @@ export function showCloudBoard(
   return json(session, auth, boardPath(auth, board), Detail, `reading board ${board}`);
 }
 
+const Settings = z.object({
+  staleMinutes: z.number().int().nonnegative(),
+  workerTasks: z.boolean(),
+  guard: z.object({
+    mode: z.enum(["off", "report", "enforce"]),
+    checks: z.array(z.enum(["secret", "injection"])),
+    threshold: z.number(),
+    onError: z.enum(["allow", "block"]),
+  }),
+});
+
+export type CloudBoardSettings = z.infer<typeof Settings>;
+
+/** A change to an org board's settings; a field left out stays as it is. */
+export type CloudBoardSettingsPatch = {
+  staleMinutes?: number;
+  workerTasks?: boolean;
+  guard?: Partial<CloudBoardSettings["guard"]>;
+};
+
+export function saveCloudBoardSettings(
+  session: Session,
+  auth: CloudBoardAuth,
+  board: string,
+  patch: CloudBoardSettingsPatch,
+): Promise<CloudBoardSettings> {
+  return json(session, auth, boardPath(auth, board, "/settings"), Settings, `changing ${board}`, {
+    method: "PATCH",
+    body: patch,
+  });
+}
+
 export function archiveCloudBoard(
   session: Session,
   auth: CloudBoardAuth,
@@ -368,7 +400,7 @@ export function hostedBoardUrl(url: string): { tenant: string; boardId: string }
     return null;
   }
 
-  const match = /^\/v1\/t\/([a-z0-9]+)\/b\/(b_[a-z0-9]+)\/?$/.exec(pathname);
+  const match = /^\/v1\/t\/([a-z0-9_-]+)\/b\/(b_[a-z0-9]+)\/?$/.exec(pathname);
 
   return match ? { tenant: match[1]!, boardId: match[2]! } : null;
 }

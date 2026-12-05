@@ -27,6 +27,9 @@ let board: Awaited<ReturnType<typeof startFakeBoard>>;
 let cloud: ReturnType<typeof Bun.serve>;
 let revokeGone = false;
 
+/** Where the cloud says the board is served, when a test moves it. */
+let servedAt: string | null = null;
+
 type Call = { method: string; path: string; auth: string | null; body: unknown };
 
 const calls: Call[] = [];
@@ -128,8 +131,25 @@ beforeAll(async () => {
           board: info,
           me: { name: "u.riley", role: "owner" },
           people: [{ name: "u.riley", displayName: "Riley Chen" }],
-          url: board.hostedUrl("alpha", boardId),
+          url: servedAt ?? board.hostedUrl("alpha", boardId),
         });
+
+      if (request.method === "PATCH" && tail === "/settings") {
+        // SAFETY: the CLI sends a settings patch.
+        const patch = body as { staleMinutes?: number; workerTasks?: boolean; guard?: object };
+
+        return Response.json({
+          staleMinutes: patch.staleMinutes ?? 15,
+          workerTasks: patch.workerTasks ?? false,
+          guard: {
+            mode: "off",
+            checks: ["secret", "injection"],
+            threshold: 0.7,
+            onError: "allow",
+            ...patch.guard,
+          },
+        });
+      }
 
       if (request.method === "POST" && tail === "/archive")
         return Response.json({ ...info, archivedAt: 2 });
@@ -190,6 +210,7 @@ beforeEach(async () => {
   board.reset();
   calls.length = 0;
   revokeGone = false;
+  servedAt = null;
   dir = await mkdtemp(join(root, "case-"));
   await writeConfig("org_alpha");
 });
@@ -391,6 +412,39 @@ test("a recorded org board token is revoked only through the org that issued it"
   expect(gone.stderr).not.toContain("could not revoke");
 });
 
+test("a recorded org board token is not revoked through another Beachside Cloud", async () => {
+  expect(
+    (await cli(["create", "--name", "d", "--prepared", "fake-starter", "--board", "fix-auth"]))
+      .code,
+  ).toBe(0);
+  // The same org and board id, served by another Cloud's beachbar.
+  servedAt = `https://boards.staging.example/v1/t/alpha/b/${boardId}`;
+  calls.length = 0;
+
+  const moved = await cli(["rm", "d"]);
+
+  expect(moved.stderr).toContain("the active Beachside Cloud");
+  expect(moved.stderr).toContain("beachside board token revoke");
+  expect(cloudCalls()).toEqual([`GET /api/orgs/org_alpha/boards/${boardId}`]);
+});
+
+test("board help needs no org, and an agent command finds its board from BEACHBAR_BOARD", async () => {
+  await writeConfig(null);
+
+  const help = await cli(["board", "help"]);
+
+  expect(help.code, help.stderr).toBe(0);
+
+  await writeConfig("org_alpha");
+  calls.length = 0;
+
+  const agents = await cli(["board", "agents", "--json"], { BEACHBAR_BOARD: "fix-auth" });
+
+  expect(agents.code, agents.stderr).toBe(0);
+  expect(board.calls.at(-1)).toMatchObject({ path: "/agents", auth: `Bearer ${humanToken}` });
+  expect(cloudCalls()).toEqual([`POST ${tokens}`, `DELETE ${tokens}/${humanTokenId}`]);
+});
+
 test("board management words call the cloud API", async () => {
   const listed = await cli(["board", "ls"]);
 
@@ -528,11 +582,44 @@ test("an org API token manages boards but cannot act as a person", async () => {
   expect(cloudCalls()).toEqual(["GET /api/token"]);
 });
 
+test("board set and guard change the org board's settings through the cloud", async () => {
+  const set = await cli([
+    "board",
+    "set",
+    "--stale",
+    "30m",
+    "--worker-tasks",
+    "on",
+    "--board",
+    "fix-auth",
+  ]);
+
+  expect(set.code, set.stderr).toBe(0);
+  expect(set.stdout).toContain("after 30 min");
+  expect(calls.at(-1)).toMatchObject({
+    method: "PATCH",
+    path: "/api/orgs/org_alpha/boards/fix-auth/settings",
+    body: { staleMinutes: 30, workerTasks: true },
+  });
+
+  const guard = await cli(
+    ["board", "guard", "enforce", "--checks", "secret", "--on-error", "block"],
+    { BEACHBAR_BOARD: "fix-auth" },
+  );
+
+  expect(guard.code, guard.stderr).toBe(0);
+  expect(calls.at(-1)).toMatchObject({
+    body: { guard: { mode: "enforce", checks: ["secret"], onError: "block" } },
+  });
+
+  const bad = await cli(["board", "guard", "loud", "--board", "fix-auth"]);
+
+  expect(bad.code).toBe(2);
+});
+
 test("words with no org board equivalent fail and say so", async () => {
   for (const args of [
     ["board", "use", "fix-auth"],
-    ["board", "set", "--stale", "off", "--board", "fix-auth"],
-    ["board", "guard", "report", "--board", "fix-auth"],
     ["board", "token", "renew", agentTokenId, "--board", "fix-auth"],
     ["board", "mcp"],
   ]) {

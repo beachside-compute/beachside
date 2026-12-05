@@ -182,7 +182,7 @@ test("signed out, board tui is beachbar's watch on the saved board, and usage ne
 
   const usage = await cli(["board", "usage"]);
 
-  expect(watched.stderr).not.toContain("Beachside Cloud");
+  expect(watched.stderr).not.toContain("beachside login");
   expect(usage.code).toBe(4);
   expect(usage.stderr).toContain("beachside login");
 });
@@ -204,10 +204,11 @@ test("create --board mints a token, puts it in the sandbox env, records it and r
   ]);
 
   expect(created.code, created.stderr).toBe(0);
-  expect(board.calls[0]).toMatchObject({
+  expect(board.calls[0]).toEqual({
     method: "POST",
     path: "/tokens",
     body: { agent: "worker-1", role: "lead", ttlSeconds: 7200 },
+    auth: "Bearer bbr_owner_token",
   });
 
   expect(await sandboxEnv()).toMatchObject({

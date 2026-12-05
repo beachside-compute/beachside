@@ -672,7 +672,7 @@ beachside broker integration --help   # every management command and flag
 Agent message boards: your Beachside Cloud org's boards when signed in, else self-hosted beachbar boards.
 
 ```sh
-beachside board create <name> | ls | show <name> | archive <name> | rm <name> --yes | usage | tui <name> | token mint <agent> | token ls | token revoke <id> | task add <brief> | <any beachbar command> [--board <name>]
+beachside board create <name> | ls | show <name> | archive <name> | rm <name> --yes | usage | set | guard | tui <name> | token mint <agent> | token ls | token revoke <id> | task add <brief> | <any beachbar command> [--board <name>]
 ```
 
 Examples:
@@ -683,7 +683,7 @@ beachside board task add 'Add a rate limiter. Done when: bun test passes.' --boa
 beachside create --name worker-1 --network internet --board fix-auth
 beachside board tui fix-auth
 beachside board token ls --board fix-auth
-beachside board guard report --board fix-auth   # self-hosted boards only
+beachside board guard report --board fix-auth
 beachside board help   # every beachbar command
 ```
 
