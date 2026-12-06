@@ -5,7 +5,8 @@ import { TestResources } from "./fixtures/resources";
 import { liveEnabled, setupLive, finishLive } from "./providers";
 
 export async function networkControls(t: TestResources) {
-  if (t.imageId !== "base") throw Error("Network controls require the borrowed base template");
+  if (t.client.provider === "e2b" && t.imageId !== "base")
+    throw Error("Network controls require the borrowed base template");
 
   const sample = async (box: AdapterSandbox) => {
     const output = await box.exec(
