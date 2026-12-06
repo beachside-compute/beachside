@@ -16,6 +16,7 @@
 | Freestyle adapter (experimental) | `@beachside/freestyle` | `@beachside/freestyle` |
 | Archil adapter | `@beachside/archil` | `@beachside/archil` |
 | exe.dev adapter (experimental) | `@beachside/exe-dev` | `@beachside/exe-dev` |
+| Official Render adapter | `@beachside/render` | `@beachside/render` |
 | Official Vercel adapter | `@beachside/vercel` | `@beachside/vercel` |
 | Credential broker client and administration (`beachside-broker` binary) | `@beachside/credential-client` | `@beachside/credential-client` |
 | Command line (`beachside` binary) | `@beachside/cli` | none; run `beachside` |

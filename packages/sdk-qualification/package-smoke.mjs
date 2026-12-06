@@ -22,6 +22,7 @@ const packages = [
   ["@beachside/archil", "packages/providers/archil"],
   ["@beachside/exe-dev", "packages/providers/exe-dev"],
   ["@beachside/upstash-box", "packages/providers/upstash-box"],
+  ["@beachside/render", "packages/providers/render"],
   ["@beachside/vercel", "packages/providers/vercel"],
   ["@beachside/e2b", "packages/providers/e2b"],
   ["beachside", "packages/sdk"],
@@ -87,6 +88,7 @@ async function pack(directory) {
       "@beachside/archil",
       "@beachside/exe-dev",
       "@beachside/upstash-box",
+      "@beachside/render",
       "@beachside/cli",
     ].includes(manifest.name)
   ) {
@@ -396,6 +398,25 @@ async function flow() {
   await box.destroy();
   await client.close();
   return upstashBox({ apiKey: "fixture" });
+}
+void flow;
+`;
+  else if (mode === "render")
+    source = `
+import { Beachside } from "beachside";
+import { render, renderAdapter } from "@beachside/render";
+async function flow() {
+  const client = await Beachside.connect({
+    adapter: renderAdapter,
+    config: { workspaceId: "tea-fixture0000001", network: { allow: ["example.com"] }, resources: { vcpus: 2 } },
+    credentials: { apiKey: "fixture" },
+  });
+  const box = await client.sandboxes.create();
+  await box.writeFile("/tmp/file", new Uint8Array([0, 255]));
+  await box.readFile("/tmp/file");
+  await box.destroy();
+  await client.close();
+  return render({ apiKey: "fixture", workspaceId: "tea-fixture0000001" });
 }
 void flow;
 `;
@@ -1344,6 +1365,33 @@ console.log("Packed Upstash Box imports and local validation passed without prov
 
   for (const runtime of ["node", "bun"])
     console.log(`${runtime}: ${run(runtime, ["consumer.mjs"], upstash)}`);
+
+  const renderConsumer = join(temporary, "render-consumer");
+  await consumer(
+    renderConsumer,
+    { ...sdkDeps, "@beachside/render": archiveOverrides["@beachside/render"] },
+    archiveOverrides,
+    `
+import { Beachside } from "beachside";
+import { render, renderAdapter } from "@beachside/render";
+if (renderAdapter.name !== "render" || !render({ apiKey: "fixture", workspaceId: "tea-fixture0000001" }).bound)
+  throw Error("External adapter identity mismatch");
+try {
+  await Beachside.connect({
+    adapter: renderAdapter,
+    config: { workspaceId: "tea-fixture0000001", resources: { vcpus: 100 } },
+    credentials: { apiKey: "fixture" },
+  });
+  throw Error("Unsupported size accepted");
+} catch (error) { if (error.code !== "UNSUPPORTED") throw error; }
+console.log("Packed Render imports and local validation passed without provider IO");
+`,
+  );
+  await checkTypes(renderConsumer, "render");
+  inspectGraph(renderConsumer, ["beachside", "@beachside/render"]);
+
+  for (const runtime of ["node", "bun"])
+    console.log(`${runtime}: ${run(runtime, ["consumer.mjs"], renderConsumer)}`);
 
   // Exercise the separately maintained client with the packed SDK.
   const docs = join(root, "apps/docs");

@@ -155,6 +155,7 @@ export default defineConfig({
             { slug: "docs/providers/boat", label: "Boat", badge: "exp" },
             { slug: "docs/providers/runloop", label: "Runloop", badge: "exp" },
             { slug: "docs/providers/exe-dev", label: "exe.dev", badge: "exp" },
+            { slug: "docs/providers/render", label: "Render" },
             { slug: "docs/providers/upstash-box", label: "Upstash Box" },
             { slug: "docs/providers/vercel", badge: "exp" },
           ],

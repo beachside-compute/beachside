@@ -142,6 +142,85 @@ export const upstashBoxSupport: SupportMetadata = {
   },
 };
 
+export const renderSupport: SupportMetadata = {
+  id: "render",
+  name: "Render",
+  features: {
+    lifecycle: {
+      support: "supported",
+      note: "Create, inspect, list, and confirmed termination in a verified Render workspace and sandbox group with a 900-second default native timeout.",
+    },
+    execution: {
+      support: "supported",
+      note: "Finite argv and shell with cwd/env, separate binary streams, and a 1 MiB combined capture bound via a POSIX sh guest wrapper.",
+    },
+    finiteStdin: {
+      support: "supported",
+      note: "Bounded binary stdin staged to a private guest file and redirected with EOF before command execution.",
+    },
+    files: {
+      support: "supported",
+      note: "Native binary upload/download paired with an atomic Python 3 guest helper for exclusive no-clobber creation and atomic overwrite.",
+    },
+    reopening: {
+      support: "supported",
+      note: "Saved Beachside references reopen the exact Render sandbox ID and verify workspace/group scope with the current API key.",
+    },
+    network: {
+      support: "supported",
+      note: "Supports internet (allow-all), blocked (deny-all), and HTTPS hostname allowlists.",
+    },
+    termination: {
+      support: "supported",
+      note: "Detached guest processes support running status, SIGTERM/SIGKILL to the process group, output drain, and confirmed terminal exit.",
+    },
+    renewal: {
+      support: "unsupported",
+      note: "Render sandboxes set timeoutSeconds at create and do not expose a renewal endpoint.",
+    },
+    streaming: {
+      support: "supported",
+      note: "Detached guest processes support sustained text/binary output streaming, piped stdin/EOF, and reopening. Interactive PTYs are unsupported.",
+    },
+    directories: {
+      support: "supported",
+      note: "Directory listing, metadata, recursive mkdir/remove, copy, move, and streaming file transfers via the Python 3 guest helper.",
+    },
+    suspension: {
+      support: "supported",
+      note: "Native suspend preserves filesystem and memory state (running processes survive, open connections drop); explicit resume restores execution.",
+    },
+    previewProtected: {
+      support: "unsupported",
+      note: "Render sandbox previews are public HTTPS only.",
+    },
+    previewPublic: {
+      support: "conditional",
+      note: "Opt-in public HTTPS previews via preview: { access: 'public', ports? }; requires Render workspace sandbox ingress enablement.",
+    },
+    oci: {
+      support: "supported",
+      note: "Imports OCI images into the verified sandbox group via client.images.build() and creates sandboxes from the resulting prepared image ID.",
+    },
+    snapshots: {
+      support: "supported",
+      note: "Native filesystem (default) and runtime snapshots with inspect, list, restore, and delete within the verified sandbox group.",
+    },
+    volumes: {
+      support: "unsupported",
+      note: "Render Shared Filesystems are private alpha with no delete API.",
+    },
+    persistence: {
+      support: "unsupported",
+      note: "Render Shared Filesystems are private alpha with no delete API and auto-create on mount.",
+    },
+    storageComposition: {
+      support: "unsupported",
+      note: "Render Shared Filesystems are unsupported for snapshot composition.",
+    },
+  },
+};
+
 export const officialSupport: SupportMetadata[] = [
   {
     id: "daytona",
@@ -300,6 +379,7 @@ export const officialSupport: SupportMetadata[] = [
     },
   },
   upstashBoxSupport,
+  renderSupport,
 ];
 
 function validation(
@@ -601,6 +681,13 @@ export const providerStatus: ProviderStatus[] = [
     href: "/docs/providers/upstash-box/",
     experimental: false,
     note: "Live-tested on ephemeral and regular boxes, including Alpine files, process control, previews and snapshots. Supports custom egress allowlists. Strict blocked egress is unavailable.",
+  },
+  {
+    id: "render",
+    name: "Render",
+    href: "/docs/providers/render/",
+    experimental: false,
+    note: "Live-qualified on Render Sandboxes (default Debian image, 1c-2g): lifecycle, reopening, binary exec and finite stdin, atomic files and 32 MiB streaming directories, process streaming and termination, memory-preserving suspend/resume, filesystem snapshots, blocked egress and HTTPS host allowlists. Public previews require workspace ingress enablement.",
   },
   {
     id: "modal",

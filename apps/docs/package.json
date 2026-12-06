@@ -42,6 +42,7 @@
     "@beachside/freestyle": "workspace:*",
     "@beachside/archil": "workspace:*",
     "@beachside/exe-dev": "workspace:*",
+    "@beachside/render": "workspace:*",
     "@beachside/upstash-box": "workspace:*",
     "@beachside/vercel": "workspace:*",
     "@playwright/test": "1.65.0"

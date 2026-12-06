@@ -27,7 +27,7 @@ Use Beachside and Image from "beachside", and the adapter definition from
 the selected package: boxdAdapter from "@beachside/boxd", freestyleAdapter
 from "@beachside/freestyle", daytonaAdapter from "@beachside/daytona",
 e2bAdapter from "@beachside/e2b", archilAdapter from "@beachside/archil",
-upstashBoxAdapter from "@beachside/upstash-box", or vercelAdapter from "@beachside/vercel". Connect with
+upstashBoxAdapter from "@beachside/upstash-box", renderAdapter from "@beachside/render", or vercelAdapter from "@beachside/vercel". Connect with
 Beachside.connect({ adapter, credentials, config }) for every provider.
 Run the SDK on the server and read credentials from environment variables.
 

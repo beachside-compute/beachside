@@ -42,6 +42,7 @@ Set `BEACHSIDE_PROVIDER` (or pass `--provider`) and the provider's own variables
 | `e2b`         | `E2B_API_KEY`                                                                                                                                                        |
 | `archil`      | `ARCHIL_API_KEY`; optional `ARCHIL_REGION` (`aws-us-east-1` by default, `aws-us-west-2` or `aws-eu-west-1`) and `ARCHIL_NETWORK` (`archil-managed` on the Free plan) |
 | `exe-dev`     | `EXE_API_KEY` (experimental)                                                                                                                                         |
+| `render`      | `RENDER_API_KEY`, `RENDER_WORKSPACE_ID`; optional `RENDER_SANDBOX_GROUP_ID`                                                                                          |
 | `upstash-box` | `UPSTASH_BOX_API_KEY`; optional `UPSTASH_BOX_IMAGE`, `UPSTASH_BOX_KIND` and `UPSTASH_BOX_NETWORK`                                                                    |
 | `vercel`      | `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` (experimental)                                                                                                 |
 | `modal`       | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_APP_NAME`, `MODAL_ENVIRONMENT` (experimental)                                                                         |

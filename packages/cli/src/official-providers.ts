@@ -70,6 +70,7 @@ export const providers: readonly OfficialProvider[] = [
     "Upstash Box ephemeral and regular sandboxes",
     "UPSTASH_BOX_API_KEY",
   ),
+  official("render", "renderAdapter", false, "Render Sandboxes", "RENDER_API_KEY"),
   official("boat", "boatAdapter", true, "Boat sandboxes", "BOAT_API_KEY"),
   official(
     "runloop",

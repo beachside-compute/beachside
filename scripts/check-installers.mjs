@@ -38,6 +38,7 @@ for (const name of [
   "@beachside/archil",
   "@beachside/exe-dev",
   "@beachside/upstash-box",
+  "@beachside/render",
   "@beachside/modal",
   "@beachside/cli",
 ])
@@ -166,6 +167,14 @@ cases.push({
   overrides: [adapterName],
   runtime: `import { upstashBoxAdapter } from "@beachside/upstash-box"; if (upstashBoxAdapter.name !== "upstash-box") throw Error("Unexpected adapter");`,
   types: `import { upstashBox } from "@beachside/upstash-box"; const adapter = upstashBox({ apiKey: "fixture" }); void adapter;`,
+});
+
+cases.push({
+  name: "render",
+  packageName: "@beachside/render",
+  overrides: [adapterName],
+  runtime: `import { renderAdapter } from "@beachside/render"; if (renderAdapter.name !== "render") throw Error("Unexpected adapter");`,
+  types: `import { render } from "@beachside/render"; const adapter = render({ apiKey: "fixture", workspaceId: "tea-fixture0000001" }); void adapter;`,
 });
 
 cases.push({

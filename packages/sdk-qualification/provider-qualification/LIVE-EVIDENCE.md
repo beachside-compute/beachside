@@ -359,6 +359,92 @@ Only explicit network scenario evidence measures egress: the paired probe covers
 | file-no-clobber (file root not recorded) | blocked            | 2026-09-28 |
 | file-overwrite (file root not recorded)  | failed             | 2026-09-28 |
 
+## Render
+
+### allow-requested · oregon · /tmp
+
+- Image / authority: prepared; default; 1c-2g / api-key.
+- Runtime: Bun 1.4.2, darwin-arm64. Native interface: renderinc/sdk 1.13.0.
+- SDK: 0.26.0, commit `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Fresh-process reopen: not recorded.
+- Harness commit: `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Evidence: [reviewed record](pr-329-render-network-allow).
+
+| Scenario                                                 | Latest live result | Date       |
+| -------------------------------------------------------- | ------------------ | ---------- |
+| network-allowlist (allow-requested / probe not recorded) | passed             | 2026-12-06 |
+
+### paired-internet-blocked-requested · oregon · /tmp
+
+- Image / authority: prepared; default; 1c-2g / api-key.
+- Runtime: Bun 1.4.2, darwin-arm64. Native interface: renderinc/sdk 1.13.0.
+- SDK: 0.26.0, commit `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Fresh-process reopen: not recorded.
+- Harness commit: `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Evidence: [reviewed record](pr-329-render-network).
+
+| Scenario                                                                                  | Latest live result | Date       |
+| ----------------------------------------------------------------------------------------- | ------------------ | ---------- |
+| network-controls (paired-internet-blocked-requested / cloudflare-tcp443-hostname-ipv4-v1) | passed             | 2026-12-06 |
+
+### internet-requested · oregon · /tmp
+
+- Image / authority: prepared; default; 1c-2g / api-key.
+- Runtime: Bun 1.4.2, darwin-arm64. Native interface: renderinc/sdk 1.13.0.
+- SDK: 0.26.0, commit `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Fresh-process reopen: not recorded.
+- Harness commit: `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Evidence: [reviewed record](pr-329-render-termination).
+
+| Scenario              | Latest live result | Date       |
+| --------------------- | ------------------ | ---------- |
+| execution-termination | passed             | 2026-12-06 |
+
+### internet-requested · oregon · /tmp
+
+- Image / authority: prepared; default; 1c-2g / api-key.
+- Runtime: Bun 1.4.2, darwin-arm64. Native interface: renderinc/sdk 1.13.0.
+- SDK: 0.26.0, commit `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Fresh-process reopen: not recorded.
+- Harness commit: `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Evidence: [reviewed record](pr-329-render-streaming).
+
+| Scenario            | Latest live result | Date       |
+| ------------------- | ------------------ | ---------- |
+| execution-streaming | passed             | 2026-12-06 |
+
+### internet-requested · oregon · /tmp
+
+- Image / authority: prepared; default; 1c-2g / api-key.
+- Runtime: Bun 1.4.2, darwin-arm64. Native interface: renderinc/sdk 1.13.0.
+- SDK: 0.26.0, commit `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Fresh-process reopen: required.
+- Harness commit: `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Evidence: [reviewed record](pr-329-render-snapshots).
+
+| Scenario           | Latest live result | Date       |
+| ------------------ | ------------------ | ---------- |
+| snapshot-roundtrip | passed             | 2026-12-06 |
+
+### internet-requested · oregon · /tmp
+
+- Image / authority: prepared; default; 1c-2g / api-key.
+- Runtime: Bun 1.4.2, darwin-arm64. Native interface: renderinc/sdk 1.13.0.
+- SDK: 0.26.0, commit `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Fresh-process reopen: not recorded.
+- Harness commit: `ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd`.
+- Evidence: [reviewed record](pr-329-render-sandbox).
+
+| Scenario                 | Latest live result | Date       |
+| ------------------------ | ------------------ | ---------- |
+| execution-stdin          | passed             | 2026-12-06 |
+| execution                | passed             | 2026-12-06 |
+| file-directories (/tmp)  | passed             | 2026-12-06 |
+| files (/tmp)             | passed             | 2026-12-06 |
+| lifecycle-reopen         | passed             | 2026-12-06 |
+| lifecycle-suspend-resume | passed             | 2026-12-06 |
+| sandbox-lifecycle        | passed             | 2026-12-06 |
+
 ## Upstash Box
 
 ### internet-requested · us-east-1 · /tmp
@@ -535,26 +621,26 @@ Adapter support and live validation are separate facts. **Supported** means impl
 
 **E2B experimental-volume exception:** the Volume CRUD row's unsupported label excludes experimental native CRUD from maintained live qualification; SDK hooks exist. A live create was blocked by HTTP 403 for the tested account; original volume custody remains unresolved, so maintained qualification skips volume cases before setup. This is separate from mounts, which the adapter rejects before allocation. See the [volume caveat](#e2b-volumes) and [mounted-persistence caveat](#e2b-persistence).
 
-| Feature                             | Daytona                                                         | E2B                                                                               | Upstash Box                                                       |
-| ----------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Sandbox lifecycle                   | [Supported · passed at 8449def7](#daytona-lifecycle)            | [Supported · passed at 8449def7](#e2b-lifecycle)                                  | [Supported · passed at 9d0e7c32](#upstash-box-lifecycle)          |
-| Native sandbox suspend/resume       | [Conditional · passed at 6796b30b](#daytona-suspension)         | [Conditional · passed at 26f516d1](#e2b-suspension)                               | [Conditional · passed at 8b342692](#upstash-box-suspension)       |
-| Protected HTTP preview              | [Conditional · passed at 3188e333](#daytona-previewProtected)   | [Conditional · not-run](#e2b-previewProtected)                                    | [Conditional · passed at 8b342692](#upstash-box-previewProtected) |
-| Public HTTP preview                 | [Conditional · not-run](#daytona-previewPublic)                 | [Conditional · passed at 3188e333](#e2b-previewPublic)                            | [Conditional · passed at 8b342692](#upstash-box-previewPublic)    |
-| Local-handle process termination    | [Conditional · passed at aaba981e](#daytona-termination)        | [Conditional · passed at aaba981e](#e2b-termination)                              | [Conditional · passed at 8b342692](#upstash-box-termination)      |
-| Configured lifetime renewal         | [Conditional · passed at 3188e333](#daytona-renewal)            | [Conditional · passed at 3188e333](#e2b-renewal)                                  | [Unsupported · not-run](#upstash-box-renewal)                     |
-| Scoped sandbox reopening            | [Conditional · passed at 3188e333](#daytona-reopening)          | [Conditional · passed at 3188e333](#e2b-reopening)                                | [Conditional · passed at 9d0e7c32](#upstash-box-reopening)        |
-| Execution and captured output       | [Supported · passed at 8449def7](#daytona-execution)            | [Supported · passed at 8449def7](#e2b-execution)                                  | [Supported · passed at 9d0e7c32](#upstash-box-execution)          |
-| Process streaming                   | [Conditional · passed at aaba981e](#daytona-streaming)          | [Conditional · passed at aaba981e](#e2b-streaming)                                | [Conditional · passed at 648e7229](#upstash-box-streaming)        |
-| Finite execution input              | [Conditional · not-run](#daytona-finiteStdin)                   | [Conditional · not-run](#e2b-finiteStdin)                                         | [Supported · passed at 9d0e7c32](#upstash-box-finiteStdin)        |
-| Binary files and overwrite          | [Conditional · passed at 3188e333](#daytona-files)              | [Conditional · passed at 3188e333](#e2b-files)                                    | [Supported · passed at 648e7229](#upstash-box-files)              |
-| Directory primitives                | [Conditional · passed at e91f2d5f](#daytona-directories)        | [Conditional · passed at e91f2d5f](#e2b-directories)                              | [Conditional · passed at 648e7229](#upstash-box-directories)      |
-| OCI image builds                    | [Conditional · not-run](#daytona-oci)                           | [Conditional · not-run](#e2b-oci)                                                 | [Unsupported · not-run](#upstash-box-oci)                         |
-| Measured network controls           | [Conditional · not-run](#daytona-network)                       | [Supported · failed](#e2b-network)                                                | [Unsupported · failed](#upstash-box-network)                      |
-| Cold snapshot with selected storage | [Conditional · passed at 5911cccd](#daytona-storageComposition) | [Unsupported · not-run](#e2b-storageComposition)                                  | [Unsupported · not-run](#upstash-box-storageComposition)          |
-| Snapshot roundtrip                  | [Conditional · passed at 1505ee0d](#daytona-snapshots)          | [Conditional · passed at 8449def7](#e2b-snapshots)                                | [Conditional · passed at 648e7229](#upstash-box-snapshots)        |
-| Volume CRUD                         | [Supported · passed at 1505ee0d](#daytona-volumes)              | [Unsupported · blocked at working-tree-before-dfc34b6 (historical)](#e2b-volumes) | [Unsupported · not-run](#upstash-box-volumes)                     |
-| Mounted persistence                 | [Conditional · passed at 1505ee0d](#daytona-persistence)        | [Unsupported · not-run](#e2b-persistence)                                         | [Unsupported · not-run](#upstash-box-persistence)                 |
+| Feature                             | Daytona                                                         | E2B                                                                               | Upstash Box                                                       | Render                                                |
+| ----------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------------------------- |
+| Sandbox lifecycle                   | [Supported · passed at 8449def7](#daytona-lifecycle)            | [Supported · passed at 8449def7](#e2b-lifecycle)                                  | [Supported · passed at 9d0e7c32](#upstash-box-lifecycle)          | [Supported · passed at ecd13f21](#render-lifecycle)   |
+| Native sandbox suspend/resume       | [Conditional · passed at 6796b30b](#daytona-suspension)         | [Conditional · passed at 26f516d1](#e2b-suspension)                               | [Conditional · passed at 8b342692](#upstash-box-suspension)       | [Supported · passed at ecd13f21](#render-suspension)  |
+| Protected HTTP preview              | [Conditional · passed at 3188e333](#daytona-previewProtected)   | [Conditional · not-run](#e2b-previewProtected)                                    | [Conditional · passed at 8b342692](#upstash-box-previewProtected) | [Unsupported · not-run](#render-previewProtected)     |
+| Public HTTP preview                 | [Conditional · not-run](#daytona-previewPublic)                 | [Conditional · passed at 3188e333](#e2b-previewPublic)                            | [Conditional · passed at 8b342692](#upstash-box-previewPublic)    | [Conditional · not-run](#render-previewPublic)        |
+| Local-handle process termination    | [Conditional · passed at aaba981e](#daytona-termination)        | [Conditional · passed at aaba981e](#e2b-termination)                              | [Conditional · passed at 8b342692](#upstash-box-termination)      | [Supported · passed at ecd13f21](#render-termination) |
+| Configured lifetime renewal         | [Conditional · passed at 3188e333](#daytona-renewal)            | [Conditional · passed at 3188e333](#e2b-renewal)                                  | [Unsupported · not-run](#upstash-box-renewal)                     | [Unsupported · not-run](#render-renewal)              |
+| Scoped sandbox reopening            | [Conditional · passed at 3188e333](#daytona-reopening)          | [Conditional · passed at 3188e333](#e2b-reopening)                                | [Conditional · passed at 9d0e7c32](#upstash-box-reopening)        | [Supported · passed at ecd13f21](#render-reopening)   |
+| Execution and captured output       | [Supported · passed at 8449def7](#daytona-execution)            | [Supported · passed at 8449def7](#e2b-execution)                                  | [Supported · passed at 9d0e7c32](#upstash-box-execution)          | [Supported · passed at ecd13f21](#render-execution)   |
+| Process streaming                   | [Conditional · passed at aaba981e](#daytona-streaming)          | [Conditional · passed at aaba981e](#e2b-streaming)                                | [Conditional · passed at 648e7229](#upstash-box-streaming)        | [Supported · passed at ecd13f21](#render-streaming)   |
+| Finite execution input              | [Conditional · not-run](#daytona-finiteStdin)                   | [Conditional · not-run](#e2b-finiteStdin)                                         | [Supported · passed at 9d0e7c32](#upstash-box-finiteStdin)        | [Supported · passed at ecd13f21](#render-finiteStdin) |
+| Binary files and overwrite          | [Conditional · passed at 3188e333](#daytona-files)              | [Conditional · passed at 3188e333](#e2b-files)                                    | [Supported · passed at 648e7229](#upstash-box-files)              | [Supported · passed at ecd13f21](#render-files)       |
+| Directory primitives                | [Conditional · passed at e91f2d5f](#daytona-directories)        | [Conditional · passed at e91f2d5f](#e2b-directories)                              | [Conditional · passed at 648e7229](#upstash-box-directories)      | [Supported · passed at ecd13f21](#render-directories) |
+| OCI image builds                    | [Conditional · not-run](#daytona-oci)                           | [Conditional · not-run](#e2b-oci)                                                 | [Unsupported · not-run](#upstash-box-oci)                         | [Supported · not-run](#render-oci)                    |
+| Measured network controls           | [Conditional · not-run](#daytona-network)                       | [Supported · failed](#e2b-network)                                                | [Unsupported · failed](#upstash-box-network)                      | [Supported · passed at ecd13f21](#render-network)     |
+| Cold snapshot with selected storage | [Conditional · passed at 5911cccd](#daytona-storageComposition) | [Unsupported · not-run](#e2b-storageComposition)                                  | [Unsupported · not-run](#upstash-box-storageComposition)          | [Unsupported · not-run](#render-storageComposition)   |
+| Snapshot roundtrip                  | [Conditional · passed at 1505ee0d](#daytona-snapshots)          | [Conditional · passed at 8449def7](#e2b-snapshots)                                | [Conditional · passed at 648e7229](#upstash-box-snapshots)        | [Supported · passed at ecd13f21](#render-snapshots)   |
+| Volume CRUD                         | [Supported · passed at 1505ee0d](#daytona-volumes)              | [Unsupported · blocked at working-tree-before-dfc34b6 (historical)](#e2b-volumes) | [Unsupported · not-run](#upstash-box-volumes)                     | [Unsupported · not-run](#render-volumes)              |
+| Mounted persistence                 | [Conditional · passed at 1505ee0d](#daytona-persistence)        | [Unsupported · not-run](#e2b-persistence)                                         | [Unsupported · not-run](#upstash-box-persistence)                 | [Unsupported · not-run](#render-persistence)          |
 
 ### Daytona caveats
 
@@ -885,6 +971,116 @@ The adapter exposes no independent volume API.
 #### Mounted persistence
 
 The adapter exposes no volume mounts.
+
+### Render caveats
+
+<a id="render-lifecycle"></a>
+
+#### Sandbox lifecycle
+
+Create, inspect, list, and confirmed termination in a verified Render workspace and sandbox group with a 900-second default native timeout.
+
+<a id="render-suspension"></a>
+
+#### Native sandbox suspend/resume
+
+Native suspend preserves filesystem and memory state (running processes survive, open connections drop); explicit resume restores execution.
+
+<a id="render-previewProtected"></a>
+
+#### Protected HTTP preview
+
+Render sandbox previews are public HTTPS only.
+
+<a id="render-previewPublic"></a>
+
+#### Public HTTP preview
+
+Opt-in public HTTPS previews via preview: { access: 'public', ports? }; requires Render workspace sandbox ingress enablement.
+
+<a id="render-termination"></a>
+
+#### Local-handle process termination
+
+Detached guest processes support running status, SIGTERM/SIGKILL to the process group, output drain, and confirmed terminal exit.
+
+<a id="render-renewal"></a>
+
+#### Configured lifetime renewal
+
+Render sandboxes set timeoutSeconds at create and do not expose a renewal endpoint.
+
+<a id="render-reopening"></a>
+
+#### Scoped sandbox reopening
+
+Saved Beachside references reopen the exact Render sandbox ID and verify workspace/group scope with the current API key.
+
+<a id="render-execution"></a>
+
+#### Execution and captured output
+
+Finite argv and shell with cwd/env, separate binary streams, and a 1 MiB combined capture bound via a POSIX sh guest wrapper.
+
+<a id="render-streaming"></a>
+
+#### Process streaming
+
+Detached guest processes support sustained text/binary output streaming, piped stdin/EOF, and reopening. Interactive PTYs are unsupported.
+
+<a id="render-finiteStdin"></a>
+
+#### Finite execution input
+
+Bounded binary stdin staged to a private guest file and redirected with EOF before command execution.
+
+<a id="render-files"></a>
+
+#### Binary files and overwrite
+
+Native binary upload/download paired with an atomic Python 3 guest helper for exclusive no-clobber creation and atomic overwrite.
+
+<a id="render-directories"></a>
+
+#### Directory primitives
+
+Directory listing, metadata, recursive mkdir/remove, copy, move, and streaming file transfers via the Python 3 guest helper.
+
+<a id="render-oci"></a>
+
+#### OCI image builds
+
+Imports OCI images into the verified sandbox group via client.images.build() and creates sandboxes from the resulting prepared image ID.
+
+<a id="render-network"></a>
+
+#### Measured network controls
+
+Supports internet (allow-all), blocked (deny-all), and HTTPS hostname allowlists.
+
+<a id="render-storageComposition"></a>
+
+#### Cold snapshot with selected storage
+
+Render Shared Filesystems are unsupported for snapshot composition.
+
+<a id="render-snapshots"></a>
+
+#### Snapshot roundtrip
+
+Native filesystem (default) and runtime snapshots with inspect, list, restore, and delete within the verified sandbox group.
+
+<a id="render-volumes"></a>
+
+#### Volume CRUD
+
+Render Shared Filesystems are private alpha with no delete API.
+
+<a id="render-persistence"></a>
+
+#### Mounted persistence
+
+Render Shared Filesystems are private alpha with no delete API and auto-create on mount.
 
 ## Updating support
 

@@ -5,7 +5,8 @@ import { TestResources } from "./fixtures/resources";
 import { liveEnabled, setupLive, finishLive } from "./providers";
 
 export async function networkControls(t: TestResources) {
-  if (t.imageId !== "base") throw Error("Network controls require the borrowed base template");
+  if (t.client.provider === "e2b" && t.imageId !== "base")
+    throw Error("Network controls require the borrowed base template");
 
   const sample = async (box: AdapterSandbox) => {
     const output = await box.exec(
@@ -35,12 +36,12 @@ export async function networkControls(t: TestResources) {
     {
       target: "hostname",
       connected: false,
-      error: expect.stringMatching(/^(timeout|unreachable|denied)$/),
+      error: expect.stringMatching(/^(dns|timeout|unreachable|denied)$/),
     },
     {
       target: "ipv4",
       connected: false,
-      error: expect.stringMatching(/^(timeout|unreachable|denied)$/),
+      error: expect.stringMatching(/^(dns|timeout|unreachable|denied)$/),
     },
   ]);
 }
@@ -71,9 +72,11 @@ async function httpsSample(t: TestResources, box: AdapterSandbox) {
 const provider = process.env.BEACHSIDE_QUAL_PROVIDER;
 
 const allow =
-  liveEnabled && provider === "upstash-box" && process.env.BEACHSIDE_UPSTASH_NETWORK === "allow";
+  liveEnabled &&
+  ((provider === "upstash-box" && process.env.BEACHSIDE_UPSTASH_NETWORK === "allow") ||
+    (provider === "render" && process.env.BEACHSIDE_RENDER_NETWORK === "allow"));
 
-const enabled = (liveEnabled && provider === "e2b") || allow;
+const enabled = (liveEnabled && ["e2b", "render"].includes(provider ?? "")) || allow;
 const selected = allow ? "network-allowlist" : "network-controls";
 
 describe("Beachside network controls", () => {

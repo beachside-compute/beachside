@@ -15,6 +15,7 @@ export const FIRST_PARTY_PROVIDERS: ReadonlySet<string> = new Set([
   "fake",
   "freestyle",
   "modal",
+  "render",
   "runloop",
   "upstash-box",
   "vercel",
