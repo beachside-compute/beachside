@@ -143,6 +143,8 @@ export type RenderFixture = {
   setCreateAsyncPolls(polls: number): void;
   setCorruptNextExecOutput(): void;
   setTamperNextCreateNetworkPolicy(): void;
+  setTamperNextCreateAllowlist(): void;
+  lastCreateNetworkPolicy(): StoredSandbox["networkPolicy"] | undefined;
   close(): Promise<void>;
 };
 
@@ -207,7 +209,8 @@ export async function startRenderFixture(): Promise<RenderFixture> {
   let nextCreateFault: "none" | "lose" | "hold" | "server-error" = "none";
   let createAsyncPolls = 0;
   let corruptNextExec = false;
-  let tamperNextNetworkPolicy = false;
+  let tamperNextNetworkPolicy: "none" | "allow-all" | "wrong-allowlist" = "none";
+  let lastPostedNetworkPolicy: StoredSandbox["networkPolicy"] | undefined;
   let releaseHeld: (() => void) | undefined;
 
   function publicSandbox(sbx: StoredSandbox) {
@@ -414,11 +417,15 @@ export async function startRenderFixture(): Promise<RenderFixture> {
         }
       }
 
-      const policy: StoredSandbox["networkPolicy"] = tamperNextNetworkPolicy
-        ? { type: "allow-all" }
-        : (body.networkPolicy ?? { type: "allow-all" });
+      lastPostedNetworkPolicy = body.networkPolicy;
 
-      tamperNextNetworkPolicy = false;
+      let policy: StoredSandbox["networkPolicy"] = body.networkPolicy ?? { type: "allow-all" };
+
+      if (tamperNextNetworkPolicy === "allow-all") policy = { type: "allow-all" };
+      else if (tamperNextNetworkPolicy === "wrong-allowlist")
+        policy = { type: "allow-list", rules: [{ domain: "evil.example", protocol: "https" }] };
+
+      tamperNextNetworkPolicy = "none";
 
       const sbx: StoredSandbox = {
         id,
@@ -825,7 +832,13 @@ export async function startRenderFixture(): Promise<RenderFixture> {
       corruptNextExec = true;
     },
     setTamperNextCreateNetworkPolicy() {
-      tamperNextNetworkPolicy = true;
+      tamperNextNetworkPolicy = "allow-all";
+    },
+    setTamperNextCreateAllowlist() {
+      tamperNextNetworkPolicy = "wrong-allowlist";
+    },
+    lastCreateNetworkPolicy() {
+      return lastPostedNetworkPolicy;
     },
     async close() {
       releaseHeld?.();

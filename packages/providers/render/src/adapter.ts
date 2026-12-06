@@ -315,8 +315,16 @@ function formatImageSource(source: RenderImage["source"]): string {
   return `${prefix}${separator}${source.reference}`;
 }
 
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+
+  return value.slice(0, end);
+}
+
 export function createRenderAdapter(options: RenderAdapterOptions = {}) {
-  const baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const baseUrl = stripTrailingSlashes(options.baseUrl ?? DEFAULT_BASE_URL);
   const pollMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
   const settleMs = options.settleTimeoutMs ?? DEFAULT_SETTLE_MS;
 
@@ -413,8 +421,18 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
               `Render sandbox group ${config.sandboxGroupId} does not belong to workspace ${config.workspaceId}`,
             );
         } else {
-          const groups = await render.sandboxes.listGroups({ ownerId, limit: 100 });
-          const defaultGroup = groups.find((entry) => entry.sandboxGroup.isDefault)?.sandboxGroup;
+          let cursor: string | undefined;
+          let defaultGroup;
+
+          for (let pageIndex = 0; pageIndex < 50; pageIndex += 1) {
+            const page = await render.sandboxes.listGroups({ ownerId, cursor, limit: 100 });
+            defaultGroup = page.find((entry) => entry.sandboxGroup.isDefault)?.sandboxGroup;
+
+            if (defaultGroup || page.length < 100) break;
+            cursor = page.at(-1)?.cursor;
+
+            if (!cursor) break;
+          }
 
           if (!defaultGroup)
             throw new AdapterError(
@@ -668,7 +686,7 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
           mountHandling: "none",
           restore: {
             networkPolicies: [...networkPolicies],
-            resources: native.kind === "filesystem",
+            resources: false,
             mounts: false,
             independentLifecycle: true,
           },
@@ -899,6 +917,11 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
             if (!SandboxId.safeParse(created.id).success)
               return ctx.unknown("Render create response did not contain a valid sandbox ID");
 
+            if (created.sandboxGroupId && created.sandboxGroupId !== sandboxGroupId)
+              return ctx.unknown(
+                `Render sandbox ${created.id} belongs to another sandbox group (${created.sandboxGroupId})`,
+              );
+
             const token: z.output<typeof CreateToken> = {
               id: created.id,
               networkPolicy: input.networkPolicy,
@@ -1056,24 +1079,32 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
 
         async inventory(input, _ctx) {
           try {
+            const limit = Math.min(Math.max(1, input.limit), 100);
+
             const page = await render.sandboxes.list({
               ownerId,
               sandboxGroupId,
               cursor: input.cursor,
-              limit: Math.min(Math.max(1, input.limit), 100),
+              limit,
             });
 
-            const items = page.map(({ sandbox }) => ({
-              id: sandbox.id,
-              state:
-                sandbox.status === "running"
-                  ? ("running" as const)
-                  : sandbox.status === "terminated"
-                    ? ("destroyed" as const)
-                    : ("unknown" as const),
-            }));
+            const items = page.flatMap(({ sandbox }) =>
+              sandbox.sandboxGroupId && sandbox.sandboxGroupId !== sandboxGroupId
+                ? []
+                : [
+                    {
+                      id: sandbox.id,
+                      state:
+                        sandbox.status === "running"
+                          ? ("running" as const)
+                          : sandbox.status === "terminated"
+                            ? ("destroyed" as const)
+                            : ("unknown" as const),
+                    },
+                  ],
+            );
 
-            const nextCursor = page.length >= input.limit ? page.at(-1)?.cursor : undefined;
+            const nextCursor = page.length >= limit ? page.at(-1)?.cursor : undefined;
 
             return nextCursor ? { items, nextCursor } : { items };
           } catch (error) {
@@ -1413,6 +1444,8 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
             if (!current) return ctx.unknown(`Render sandbox ${parsed.data.id} was not found`);
 
             if (current.status === "suspended") {
+              heldSandboxes.add(current.id);
+
               return {
                 reference: attempt.sandbox?.reference ?? makeSandboxRef(current.id),
                 preserve: "filesystem+memory",
@@ -1422,8 +1455,11 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
               };
             }
 
-            if (current.status === "suspending")
+            if (current.status === "suspending") {
+              heldSandboxes.add(current.id);
+
               return ctx.pending(parsed.data, { pollAfterMs: pollMs });
+            }
 
             return ctx.unknown(`Render sandbox ${current.id} is in state ${current.status}`);
           },
@@ -1802,6 +1838,17 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
               return ctx.unknown(`Render restored sandbox ${parsed.data.id} was not found`);
 
             if (current.status === "running") {
+              if (
+                !networkPolicyMatches(
+                  current.networkPolicy,
+                  parsed.data.networkPolicy,
+                  parsed.data.allowlist,
+                )
+              )
+                return ctx.unknown(
+                  `Render restored sandbox ${current.id} network policy did not match requested ${parsed.data.networkPolicy}`,
+                );
+
               return {
                 id: current.id,
                 reference: makeSandboxRef(current.id, {

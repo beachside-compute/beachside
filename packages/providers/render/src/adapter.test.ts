@@ -235,6 +235,19 @@ describe("@beachside/render adapter", () => {
     );
 
     const box = await client.sandboxes.create();
+
+    expect(fixture.lastCreateNetworkPolicy()).toEqual({
+      type: "allow-list",
+      rules: [
+        { domain: "*.npmjs.org", protocol: "https" },
+        { domain: "api.github.com", protocol: "https" },
+      ],
+    });
+
+    // Mismatched allowlist returned by provider fails closed.
+    fixture.setTamperNextCreateAllowlist();
+    await expect(client.sandboxes.create()).rejects.toThrow(/network policy/i);
+
     const info = await box.inspect();
     expect(info?.resources).toEqual({ status: "known", value: { vcpus: 2, memoryMiB: 4096 } });
 
@@ -430,11 +443,12 @@ describe("@beachside/render adapter", () => {
       }),
     );
 
-    // Async creation (creating -> running after 2 polls) must only dispatch 1 POST /v1/sandboxes.
-    const beforeAsync = fixture.counters().httpCreates;
+    const beforeAsyncHttp = fixture.counters().httpCreates;
+    const beforeAsyncCreate = fixture.counters().create;
     fixture.setCreateAsyncPolls(2);
     const box = await client.sandboxes.create();
-    expect(fixture.counters().httpCreates - beforeAsync).toBe(1);
+    expect(fixture.counters().httpCreates - beforeAsyncHttp).toBe(1);
+    expect(fixture.counters().create - beforeAsyncCreate).toBe(1);
     fixture.setCreateAsyncPolls(0);
 
     // Malformed exec wrapper output fails without fabricating exit code.
@@ -446,5 +460,60 @@ describe("@beachside/render adapter", () => {
     await expect(client.sandboxes.create()).rejects.toThrow();
 
     await box.destroy();
+  });
+
+  test("supports runtime snapshots, plan mismatch rejection, and serialized snapshot reopen after source deletion", async () => {
+    const fixture = await setupFixture();
+    const adapter = createRenderAdapter({ baseUrl: fixture.baseUrl, pollIntervalMs: 5 });
+
+    const client2c = trackClient(
+      await Beachside.connect({
+        adapter,
+        credentials: { apiKey: fixture.primary.apiKey },
+        config: {
+          workspaceId: fixture.primary.workspaceId,
+          sandboxGroupId: fixture.primary.groupId,
+          resources: { vcpus: 2 },
+          snapshot: { kind: "runtime" },
+        },
+      }),
+    );
+
+    const source = await client2c.sandboxes.create();
+    const captured = await source.snapshot();
+    expect(captured.capture.preserve).toBe("filesystem+memory");
+    expect(captured.capture.restoreExecution).toBe("resume");
+    const inspectedSnap = await captured.snapshot.inspect();
+    expect(inspectedSnap.restore.resources).toBe(false);
+
+    // Serialize snapshot reference and destroy source sandbox before reopening.
+    const serialized = JSON.parse(JSON.stringify(captured.snapshot.reference));
+    await source.destroy();
+
+    // Restoring a runtime snapshot onto a different plan fails before create IO.
+    const client4c = trackClient(
+      await Beachside.connect({
+        adapter,
+        credentials: { apiKey: fixture.primary.apiKey },
+        config: {
+          workspaceId: fixture.primary.workspaceId,
+          sandboxGroupId: fixture.primary.groupId,
+          resources: { vcpus: 4 },
+        },
+      }),
+    );
+
+    const createsBefore = fixture.counters().httpCreates;
+    const snapOn4c = await client4c.snapshots.get(serialized);
+    await expect(snapOn4c.restore()).rejects.toThrow(/requires plan 2c-4g/);
+    expect(fixture.counters().httpCreates).toBe(createsBefore);
+
+    // Reopen on matching plan restores successfully after source deletion.
+    const snapOn2c = await client2c.snapshots.get(serialized);
+    const restored = await snapOn2c.restore();
+    expect(restored.id).not.toBe(source.id);
+
+    await restored.destroy();
+    await snapOn2c.delete();
   });
 });
