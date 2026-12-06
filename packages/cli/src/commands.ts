@@ -98,6 +98,7 @@ import {
   officialLocation,
   providers,
   resolveAdapterModule,
+  statusMark,
   type ResolvedProfile,
 } from "./providers";
 import { registerRexHost, unregisterRexHost } from "./rex-local";
@@ -3786,6 +3787,7 @@ export async function providersCommand(session: Session): Promise<number> {
         id: provider.id,
         module: provider.module,
         experimental: provider.experimental,
+        note: provider.note ?? null,
         installed,
         /** False when the adapter is not installed, fails to load or declares no setup. */
         known: setup !== null,
@@ -3804,8 +3806,10 @@ export async function providersCommand(session: Session): Promise<number> {
   session.ctx.out.success(
     { providers: rows },
     rows
-      .map((row) =>
-        [
+      .map((row) => {
+        const mark = statusMark(row);
+
+        return [
           `${row.id.padEnd(width)}  `,
           !row.installed
             ? `not installed  run \`beachside adapter add ${row.id}\``
@@ -3815,7 +3819,7 @@ export async function providersCommand(session: Session): Promise<number> {
                 ? `installed      needs ${row.needs.map((need) => need.env).join(", ")}`
                 : "installed      credentials set",
           row.profiles.length ? `  profiles: ${row.profiles.join(", ")}` : "",
-          row.experimental ? "  (experimental)" : "",
+          mark ? `  (${mark})` : "",
           ...row.needs.flatMap((need) =>
             need.url ? [`\n${" ".repeat(width + 2)}${need.env}: ${need.url}`] : [],
           ),
@@ -3824,8 +3828,8 @@ export async function providersCommand(session: Session): Promise<number> {
               ? [`\n${" ".repeat(width + 2)}${need.env}: one of ${need.choices.join(", ")}`]
               : [],
           ),
-        ].join(""),
-      )
+        ].join("");
+      })
       .join("\n"),
   );
 
