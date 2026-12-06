@@ -1,6 +1,6 @@
 # @beachside/freestyle
 
-Freestyle VMs adapter for Beachside. Tested on every change against a simulated Freestyle API, and through the live provider qualification suite. Install with `npm install beachside @beachside/freestyle`. Requires Node 20+ or Bun and a Freestyle API key. Built on Freestyle's official SDK, pinned to `freestyle@0.2.21` (public API v5).
+Freestyle VMs adapter for Beachside. Tested on every change against a simulated Freestyle API, and through the live provider qualification suite. Install with `npm install beachside @beachside/freestyle`. Requires Node 20+ or Bun and a Freestyle API key. Built on Freestyle's official SDK, pinned to `freestyle@0.2.24` (public API v5).
 
 ```ts
 import { Beachside } from "beachside";
@@ -35,6 +35,7 @@ Freestyle authorizes every call with the current API key, so the scope is the Fr
 | `lifecycle.lifetimeSeconds` | 900; 60 s to 30 days. Freestyle deletes the VM that long after creation (`ttlSeconds`).                                                                                                           |
 | `lifecycle.idleSeconds`     | Optional. Pauses the VM after that long without network activity (`idleTimeoutSeconds`).                                                                                                          |
 | `preview`                   | `{ access: "public", ports: [] }`. Listed ports are published at create on `<slug>-<port>.style.dev`, others on first `preview(port)`; `protected` rejects at connect.                            |
+| `ssh.expiresInMinutes`      | `60` (1 to 1,440). Lifetime of each SSH access token `box.sshTarget()` mints for the VM's scoped Freestyle identity.                                                                              |
 | `snapshots`                 | `preserve` must be memory and disk (Freestyle's only capture); `retentionSeconds` deletes each snapshot that long after capture.                                                                  |
 
 ## Behavior
@@ -47,9 +48,10 @@ Freestyle authorizes every call with the current API key, so the scope is the Fr
 - **Suspend/resume** maps to Freestyle pause (memory kept) and start (same processes).
 - **Renew** sets `ttlSeconds` to the VM's age plus the requested window.
 - **Preview** returns the `style.dev` URL for a port, publishing it on first use; the rule names the VM, so Freestyle deletes it with the VM.
+- **SSH** returns Freestyle's SSH gateway (`beta-ssh.freestyle.sh`) with the VM id as username and a short-lived token minted on a VM-scoped identity (deleted when this client destroys the VM).
 - **Destroy** deletes the VM and waits until Freestyle no longer returns it.
-- Unsupported: OCI images and builds, volumes, mounts and regions (Freestyle has none). Protected previews (Freestyle offers forward auth through your own service) and egress allowlists are not wired yet.
+- Unsupported: OCI images and builds, volumes, mounts and regions (Freestyle has none). Host-name egress allowlists. Protected previews (Freestyle offers forward auth and browser login rather than Beachside's programmatic protected preview contract) are not wired.
 
 Every mutation is sent once. The SDK replays only bodyless reads, follows Freestyle background requests for slow calls, and this adapter adds no retries. 4xx refusals become ordinary errors; lost responses, 5xx and `VM_NON_RESPONSIVE` become `OUTCOME_UNKNOWN` and are never replayed.
 
-See the [provider page](https://beachside.run/docs/providers/freestyle/) and the [research issue](https://github.com/pandemicsyn/beachside/issues/129).
+See the [provider page](https://beachside.run/docs/providers/freestyle/) and the [research issue](https://github.com/beachside-compute/beachside/issues/129).

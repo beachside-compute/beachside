@@ -39,7 +39,8 @@ const notes: Partial<Record<keyof typeof features, string>> = {
   previewPublic: "`style.dev` routes per port, published at create or on first lookup.",
   suspension: "Freestyle pause keeps memory; start resumes the same processes.",
   renewal: "Sets `ttlSeconds` to the VM's age plus the requested window.",
-  reopening: "References hold the VM id and a key fingerprint, never the key.",
+  reopening:
+    "References hold the VM id and the Freestyle service scope, never the key or a fingerprint of it.",
   snapshots:
     "Memory and disk from a running or paused VM; restore boots a new VM that resumes the captured processes.",
   streaming:
@@ -54,7 +55,7 @@ const featureIds = Object.keys(features) as (keyof typeof features)[];
 
 export default defineProviderProfile({
   id: "freestyle",
-  nativeVersion: "freestyle SDK 0.2.21",
+  nativeVersion: "freestyle SDK 0.2.24",
   configuredEnvironment: true,
   fileNoClobber: true,
   credentialVariables: ["BEACHSIDE_FREESTYLE_API_KEY"],
