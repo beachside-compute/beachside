@@ -11,13 +11,13 @@ Adapter support and live validation are separate facts. **Supported** means impl
 | ----------------------------------- | ------------------------------------------------------- |
 | Sandbox lifecycle                   | [Conditional · passed at fc3671e7](#boxd-lifecycle)     |
 | Native sandbox suspend/resume       | [Conditional · passed at fc3671e7](#boxd-suspension)    |
-| Protected HTTP preview              | [Unsupported · not-run](#boxd-previewProtected)         |
+| Protected HTTP preview              | [Conditional · not-run](#boxd-previewProtected)         |
 | Public HTTP preview                 | [Conditional · passed at 1db711fd](#boxd-previewPublic) |
 | Local-handle process termination    | [Conditional · not-run](#boxd-termination)              |
 | Configured lifetime renewal         | [Conditional · passed at fc3671e7](#boxd-renewal)       |
 | Scoped sandbox reopening            | [Conditional · passed at fc3671e7](#boxd-reopening)     |
 | Execution and captured output       | [Conditional · passed at fc3671e7](#boxd-execution)     |
-| Process streams and terminals       | [Unsupported · not-run](#boxd-streaming)                |
+| Process streaming                   | [Unsupported · not-run](#boxd-streaming)                |
 | Finite execution input              | [Conditional · passed at fc3671e7](#boxd-finiteStdin)   |
 | Binary files and overwrite          | [Conditional · passed at fc3671e7](#boxd-files)         |
 | Directory primitives                | [Conditional · passed at fc3671e7](#boxd-directories)   |
@@ -36,53 +36,53 @@ The [live evidence detail](./live-qualification.md) contains only reviewed recor
 
 ### Sandbox lifecycle
 
-Sandbox lifecycle passed at fcb59d4 on Bun 1.3.14/darwin-arm64, provider-default OCI image, internet policy and 900-second expiry; one owned sandbox destroyed and client closed. Other configurations remain unqualified.
+One microVM booted directly from an OCI image with atomic `deleteAfter` expiry; destroy waits until boxd no longer returns it.
 
 <a id="boxd-suspension"></a>
 
 ### Native sandbox suspend/resume
 
-Native pause/wake retain filesystem, RAM, processes and sockets. Inspect/reopen use metadata only. Native inbound traffic may wake compute. No live qualification yet.
+Native pause/wake retain filesystem, RAM, processes and sockets. Inspect/reopen use metadata only; native inbound traffic may wake compute.
 
 <a id="boxd-previewProtected"></a>
 
 ### Protected HTTP preview
 
-Not implemented by this adapter.
+Pinned routes created with `auth: "on"` and browser bot protection disabled; lookup verifies `auth` on and mints a short-lived machine-scoped `bxdm_` Bearer token (which also allows exec/file/lifecycle access on that machine).
 
 <a id="boxd-previewPublic"></a>
 
 ### Public HTTP preview
 
-Explicit preview.access public config creates pinned ports (profile 3000/3001) and disables browser protection after expiry installation. Lookup reads running machine identity and existing pinned routes; never resumes or creates routes. Default protected lookup unsupported. Native inbound access may wake compute later. Offline coverage; live not-run.
+Pinned routes created with `auth: "off"` and browser bot protection disabled; read-only lookup verifies route identity and `auth` off.
 
 <a id="boxd-termination"></a>
 
 ### Local-handle process termination
 
-Terminate cancels the native exec call, which kills the command's process group. Deterministic coverage; live not-run.
+Terminate cancels the native exec call, which kills the command's process group.
 
 <a id="boxd-renewal"></a>
 
 ### Configured lifetime renewal
 
-Native wall-clock expiry reset is implemented with acknowledgement-preserving observations. No live qualification yet.
+Native wall-clock expiry reset (`setDeleteAfter`), at least 60 seconds with no upper bound.
 
 <a id="boxd-reopening"></a>
 
 ### Scoped sandbox reopening
 
-Scoped reopening passed in the fcb59d4 baseline with confirmed cleanup. Other configurations remain unqualified.
+References hold the machine UUID, org scope and region routing, never API keys or JWTs.
 
 <a id="boxd-execution"></a>
 
 ### Execution and captured output
 
-Buffered argv/shell and captured nonzero exit passed in the fcb59d4 baseline with confirmed cleanup. Output bounds and other command variants retain deterministic coverage; sustained process IO is unsupported.
+Buffered argv and shell with `cwd`, `env` and create-time `env`; exact stdout/stderr bytes bounded to 1 MiB combined.
 
 <a id="boxd-streaming"></a>
 
-### Process streams and terminals
+### Process streaming
 
 Sustained byte and text output streams from native exec, and detach keeps the command running unobserved. Terminals and incremental stdin are unsupported, so the shared streams-and-terminals workflow does not apply.
 
@@ -90,19 +90,19 @@ Sustained byte and text output streams from native exec, and detach keeps the co
 
 ### Finite execution input
 
-Native byte frames (at most 64 KiB each), up to 1 MiB input followed by native half-close/EOF. Empty and omitted input close stdin. No seekability or PTY promise. Deterministic protobuf-boundary coverage; live not-run.
+Native byte frames (at most 64 KiB each), up to 1 MiB input followed by native half-close/EOF.
 
 <a id="boxd-files"></a>
 
 ### Binary files and overwrite
 
-Bounded native binary reads/overwrite upload and Python 3 atomic exclusive-create writes. The fcb59d4 baseline passed binary files/overwrite plus then-unsupported no-clobber rejection; it does not qualify the expanded no-clobber/stream behavior. New helpers have offline coverage only.
+Bounded native binary reads/overwrite upload (up to 1 MiB), Python 3 atomic exclusive-create writes, and 1 MiB staged streams.
 
 <a id="boxd-directories"></a>
 
 ### Directory primitives
 
-Native complete bounded readDirectory, plus Python 3 complete list, lstat/stat/exists, recursive-opt-in mkdir/remove, copy and staged 1 MiB streams. Private Linux filesystem with hardlinks; no-clobber move requires renameat2 and cross-filesystem move rejects without copy/delete. Failed transfers retain correlated staging paths; no replay. Walk/text lines compose these hooks. Local Python workflow and protobuf transport coverage are separate; expanded file-directories live not-run.
+Native complete bounded readDirectory, plus Python 3 complete list, lstat/stat/exists, recursive-opt-in mkdir/remove, copy and staged 1 MiB streams.
 
 <a id="boxd-oci"></a>
 
@@ -114,7 +114,7 @@ OCI images boot directly; no Beachside image-build hook or retained image artifa
 
 ### Measured network controls
 
-Internet (the setup default), blocked and `{ allow }` allowlists through the native egress allowlist. A create from an OCI image applies it right after create, before hand-out; restores send it in the machine spec, in force from first boot. Peer/metadata isolation is enabled either way. An allowlist create, restore and fork were checked live by hand on November 10, 2026; the paired network workflow has not run.
+Internet (the setup default), blocked and `{ allow }` allowlists through the native egress allowlist. A create from an OCI image applies it right after create, before hand-out; restores send it in the machine spec, in force from first boot. Peer/metadata isolation is enabled either way.
 
 <a id="boxd-storageComposition"></a>
 
@@ -126,19 +126,19 @@ Not implemented by this adapter.
 
 ### Snapshot roundtrip
 
-Native memory + disk capture of a running machine without mounted disks, with a brief pause; the source keeps running. Each capture uses an attempt-derived unique name and the reference pins the captured version, checked before inspect/restore/delete; a restore that boots another version is unknown with the machine identity. Restores resume captured processes in a new machine at the captured size, with no mounts or resizing. Provider-scope list; no scheduled deletion. No live qualification.
+Native memory + disk capture of a running machine without mounted disks, with a brief pause; restore pins `snapshotVersion` natively and resumes captured processes at the captured size with no mounts.
 
 <a id="boxd-volumes"></a>
 
 ### Volume CRUD
 
-Independent block disks with configured size (10 GiB by default); create/inspect/list/explicit delete. Lost create acknowledgement without a UUID remains unresolved and requires manual native inventory investigation; never replay or adopt by name. No native disk expiry. No live qualification yet.
+Independent block disks with configured size (10 GiB by default); create/inspect/list/explicit delete. No native disk expiry.
 
 <a id="boxd-persistence"></a>
 
 ### Mounted persistence
 
-Whole-disk create-time read-only/read-write mounts, one machine per disk even read-only. Unknown durability requires explicit allow-unconfirmed cleanup. Native host placement restrictions may reject multi-disk creates. No live qualification yet.
+Whole-disk create-time read-only/read-write mounts, one machine per disk even read-only. Unknown durability requires explicit `allow-unconfirmed` cleanup.
 
 ## Updating support
 

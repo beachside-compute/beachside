@@ -1,6 +1,6 @@
 # @beachside/boxd
 
-boxd adapter for Beachside, tested live and against a deterministic copy of the boxd API. Install with `npm install beachside @beachside/boxd`. Requires Node 20+ or Bun and a boxd **member API key** fenced to your default organization. Native SDK pinned to `@boxd-sh/sdk@0.3.0`.
+boxd adapter for Beachside, tested live and against a deterministic copy of the boxd API. Install with `npm install beachside @beachside/boxd`. Requires Node 20+ or Bun and a boxd **member API key** fenced to an organization it can access. Native SDK pinned to `@boxd-sh/sdk@0.3.9`.
 
 ```ts
 import { Beachside } from "beachside";
@@ -19,17 +19,17 @@ try {
 } finally { await client.close(); }
 ```
 
-The organization ID/slug must match authenticated default-org inventory. Scope includes its verified ID, the fixed hosted endpoint and cluster zone. References contain UUIDs and routing, never API keys or JWTs; reopen with current credentials for the same scope.
+The organization ID/slug must match an organization visible to the authenticated key (including a team org that is not your default). Scope includes its verified ID, the fixed hosted endpoint and cluster zone. References contain UUIDs and routing, never API keys or JWTs; reopen with current credentials for the same scope.
 
 ## Setup defaults
 
 | Setting | Behavior |
 | --- | --- |
-| `org` | Required authenticated default organization ID or slug. |
+| `org` | Required organization ID or slug visible to the authenticated key (including team orgs). |
 | `network` | `internet` (default), `blocked` or `{ allow: [...] }`; omitted per-call policy uses it. Deprecated alias: `networkPolicy`. |
 | `region` | Optional boxd region id (`fra`, `nyc`, ...) enabled for the org. Machine, disk and snapshot calls go to that region's endpoint; account and org calls stay home. The region's endpoint and zone are part of the scope, so references stay bound to it. Omitted uses the home region and endpoint. |
 | `resources` | Optional minimum `{ vcpus, memoryMiB }`; picks the smallest 1, 2, 4 or 8 vCPU size class (RAM respectively 4, 8, 16 or 32 GiB) and rejects at connect when none is big enough. Omitted uses native account defaults. `inspect().resources` reports the machine's size. Deprecated alias: `size` (a vCPU count). Fixed native 100 GB private disk. |
-| `preview` | Defaults to `{ access: "public", ports: [3000] }`: create pins HTTPS routes and disables browser protection; at most 16 ports. Explicit `protected` keeps browser protection on with no routes (lookup unsupported). |
+| `preview` | Defaults to `{ access: "public", ports: [3000] }`: create pins HTTPS routes with `auth: "off"` and disables browser bot protection; at most 16 ports. `protected` pins routes with `auth: "on"`, disables browser bot protection, and mints a short-lived machine-scoped `bxdm_` Bearer token on `preview(port)`. |
 | `image` | Optional OCI reference; defaults to the authenticated cluster's default image. |
 | `lifecycle.lifetimeSeconds` | Initial hard expiry/default renewal window: 900 seconds, under 60 becomes 60, no adapter maximum (boxd documents none for `setDeleteAfter`). `create({ lifecycle })` overrides it per sandbox. Deprecated alias: top-level `lifetimeSeconds`. |
 | `volumes.sizeBytes` | Per-new-disk size: 10 GiB, configurable 1 GiB–1 TiB; native quotas still apply. |
@@ -48,11 +48,11 @@ Create uses peer/metadata isolation. Egress is a separate native allowlist: `blo
 | Suspend/resume | Pause retains files, RAM, processes and sockets. Resume/wake handles standby and hibernation under the same UUID. Inbound native traffic can wake compute automatically. |
 | Renew | Resets sandbox-wide wall-clock deletion window (at least 60 seconds, no maximum; `renewCapabilities` omits `maxSeconds`); acknowledgement and observed expiry are separate. |
 | Snapshots | Native memory-and-disk capture of a running machine without mounted disks, briefly paused; restore into a new machine that resumes the captured processes; inspect, provider-scope list and delete. Each capture gets its own name and the reference pins the captured version. |
-| Previews | Default public setup, existing pinned route and running scoped compute with browser protection disabled. Read-only lookup. Protected access unsupported. |
+| Previews | Public (`auth: "off"`) and protected (`auth: "on"` + short-lived machine-scoped `bxdm_` Bearer token) pinned routes on configured ports. |
 | Network policy | `internet` (default), `blocked` and `{ allow: [...] }` allowlists on create and restore. |
 | Builds | Unsupported. OCI images boot directly; there is no image-build artifact. |
 
-Native snapshots capture private disk plus RAM, briefly pause the source (which keeps running) and restore running memory into a new machine. A boxd snapshot name holds only its latest version, so each capture uses a fresh `beachside-snapshot-<hash>` name derived from the attempt, checkpointed before the native call so a lost response is found by name rather than captured again. The reference's `generation` is the captured version: inspect, restore and delete fail with `CONFLICT` without effects if the name was saved again outside Beachside. boxd restores by name or id and always boots the latest version, so a restore checks the version first and reports an unknown outcome, with the new machine's identity, if the machine it booted names another version. Restores replay the captured size, cannot attach disks and apply the connection's `blocked`, `internet` or allowlist policy (in the machine spec, so from first boot); the configured expiry, preview routes and browser-protection setting are applied as on create. Sources with mounted disks are rejected because boxd does not document what capture keeps of them. Connection fate during the pause and snapshot retention are undocumented and reported as unknown; there is no scheduled deletion. Memory exclusion and no-pause capture are not offered.
+Native snapshots capture private disk plus RAM, briefly pause the source (which keeps running) and restore running memory into a new machine. Each capture uses a fresh `beachside-snapshot-<hash>` name derived from the attempt, checkpointed before the native call so a lost response is found by name rather than captured again. The reference's `generation` is the captured version: inspect, restore and delete fail with `CONFLICT` without effects if the name was saved again outside Beachside. Restore passes `snapshotVersion` to boot the exact captured version natively and checks the booted version afterwards, reporting an unknown outcome with the new machine's identity if another version booted. Restores replay the captured size, cannot attach disks and apply the connection's `blocked`, `internet` or allowlist policy (in the machine spec, so from first boot); the configured expiry, preview routes and browser-protection setting are applied as on create. Sources with mounted disks are rejected because boxd does not document what capture keeps of them. Connection fate during the pause and snapshot retention are undocumented and reported as unknown; there is no scheduled deletion. Memory exclusion and no-pause capture are not offered.
 
 `box.fork()` uses boxd's native `ForkVm`: the fork gets the source's disk, RAM and running processes while the source pauses for a fraction of a second, inherits its egress allowlist (a source whose list is not the connection's `blocked`, `internet` or allowlist is refused) and gets `deleteAfter` in the same call and merges request labels over the source's, within boxd's 64-label limit. `lifetimeSeconds` sets its expiry. The fork UUID is checkpointed before the call, so a lost response is found again by it and never forked twice.
 
@@ -77,9 +77,9 @@ A lost disk-create acknowledgement can leave a disk with no saved UUID. Volume C
 
 Native Exec cancellation terminates the guest process group. The adapter therefore does not advertise disconnect-safe process handles. A buffered command has an explicit execution deadline; stopping a local wait does not certify its exit or replay it. Closing a connection drains already-dispatched finite exec RPCs until their deadline before releasing that channel, rather than cancelling them as an implicit kill. Close does not delete compute or disks. Reads cooperate with local cancellation/deadlines. A missing exit receipt remains unknown.
 
-The baseline passed at `fcb59d4056b71529b7e8d0c8c3f5a2b17f76b72e` on October 11, 2026: sandbox lifecycle, captured execution, binary files/overwrite and scoped reopening (four cases, 15 assertions). The run used Bun 1.3.14/darwin-arm64, native SDK 0.2.15, the provider-default OCI image, explicit internet policy and a 900-second expiry. Its one owned sandbox was destroyed and the client closed; no storage was allocated. Suspend/resume, renewal, directories, disks/mounts and other configurations remain unqualified. See [sanitized live evidence](qualification/live-qualification.md) and [support](qualification/support.md).
+Twelve features passed live qualification on November 11, 2026: sandbox lifecycle, suspend/resume, renewal, scoped reopening, captured execution, finite stdin, binary files/overwrite, directory primitives, public HTTP previews, snapshot roundtrip, volume CRUD and mounted persistence. Egress allowlists, fork and detached servers were also checked live by hand. See [sanitized live evidence](qualification/live-qualification.md) and [support](qualification/support.md).
 
-Deterministic tests use a local gRPC server and the pinned SDK's public protobuf codecs. They establish request construction, bounds, scope rejection, acknowledgement handling and no replay. They do not extend the live baseline to other behavior. The shared Bun provider profile is `packages/sdk-qualification/provider-qualification/boxd-profile.ts`; paid runs require separate authorization. This experimental external package is excluded from the selected Daytona/E2B 1.0 release gate until separately qualified and scheduled for publication.
+Deterministic tests use a local gRPC server and the pinned SDK's public protobuf codecs. They establish request construction, bounds, scope rejection, acknowledgement handling and no replay. The shared Bun provider profile is `packages/sdk-qualification/provider-qualification/boxd-profile.ts`; paid live runs require separate authorization.
 
 ## Filesystem prerequisites and transfer outcomes
 
@@ -94,6 +94,6 @@ Paths are arguments, never interpolated programs. Recursive removal does not wal
 const preview = await box.preview(3000); // read-only; requires this configured pinned route
 ```
 
-Public setup disables native browser protection after initial expiry installation. A lost acknowledgement retains the ordinary partial-create reference; observation never repeats that setting. Lookup does not disable protection, pin ports, wake machines or prove listener readiness. Native HTTPS/SSH ingress exists independently of Beachside preview setup; the `protected` lookup setting does not privatize it. Native inbound traffic may wake sleeping compute.
+Preview setup disables native browser bot protection after initial expiry installation. A lost acknowledgement retains the ordinary partial-create reference; observation never repeats that setting. Public lookup verifies `auth` is off; protected lookup verifies `auth` is on and mints a short-lived machine-scoped `bxdm_` Bearer token (which also allows exec/file/lifecycle access on that machine). Lookup never pins ports, wakes machines or proves listener readiness. Native inbound traffic may wake sleeping compute.
 
-The new helpers, finite stdin, public preview and size option have deterministic/offline coverage only. The recorded `fcb59d4` live baseline continues to cover only lifecycle, captured execution, native binary overwrite/read and reopening, including its then-unsupported no-clobber assertion. It does not qualify these additions. See [implementation audit and bounded live proposal](qualification/implementation.md).
+See [live test evidence](qualification/live-qualification.md) and [support](qualification/support.md) for which workflows have passed live versus offline coverage.

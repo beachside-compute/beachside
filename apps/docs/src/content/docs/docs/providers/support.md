@@ -33,7 +33,7 @@ This table covers the supported providers. Vercel Sandbox, Boat, exe.dev, and Mo
 | ------------------------------------- | --------------- | --------------- | --------------- | -------------------- | ------------- | --------------- | --------------- |
 | Create, inspect and destroy sandboxes | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
 | Pause and resume                      | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
-| Protected HTTP previews               | Not supported   | Not supported   | Tested live     | Not tested live      | Tested live   | Not supported   | Tested live     |
+| Protected HTTP previews               | Not tested live | Not supported   | Tested live     | Not tested live      | Tested live   | Not supported   | Tested live     |
 | Public HTTP previews                  | Tested live     | Tested live     | Not tested live | Tested live          | Tested live   | Not tested live | Not tested live |
 | Stop a running command                | Not tested live | Not tested live | Tested live     | Tested live          | Tested live   | Tested live     | Not tested live |
 | Extend a sandbox's lifetime           | Tested live     | Tested live     | Tested live     | Tested live          | Not supported | Not supported   | Tested live     |
