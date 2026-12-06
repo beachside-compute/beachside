@@ -34,6 +34,7 @@
     "@beachside/freestyle": "workspace:*",
     "@beachside/archil": "workspace:*",
     "@beachside/exe-dev": "workspace:*",
+    "@beachside/render": "workspace:*",
     "@beachside/modal": "workspace:*",
     "@beachside/vercel": "workspace:*",
     "@beachside-internal/provider-fake": "workspace:*",

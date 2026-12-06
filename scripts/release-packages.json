@@ -10,6 +10,7 @@
   "packages/providers/archil",
   "packages/providers/exe-dev",
   "packages/providers/upstash-box",
+  "packages/providers/render",
   "packages/providers/modal",
   "packages/providers/vercel",
   "packages/cli"

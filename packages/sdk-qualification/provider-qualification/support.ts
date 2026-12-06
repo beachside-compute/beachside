@@ -603,6 +603,13 @@ export const providerStatus: ProviderStatus[] = [
     note: "Live-tested on ephemeral and regular boxes, including Alpine files, process control, previews and snapshots. Supports custom egress allowlists. Strict blocked egress is unavailable.",
   },
   {
+    id: "render",
+    name: "Render",
+    href: "/docs/providers/render/",
+    experimental: true,
+    note: "Smoke-verified against the live Render Sandboxes service (create, binary exec/stdin, atomic files, processes, suspend/resume, snapshot/restore); full qualification suite not yet recorded.",
+  },
+  {
     id: "modal",
     name: "Modal",
     experimental: true,

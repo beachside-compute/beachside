@@ -20,6 +20,7 @@
       "@beachside/archil",
       "@beachside/exe-dev",
       "@beachside/upstash-box",
+      "@beachside/render",
       "@beachside/modal",
       "@beachside/vercel",
       "@beachside/cli"

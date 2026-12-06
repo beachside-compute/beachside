@@ -1,6 +1,6 @@
 ---
 name: beachside
-description: Build application code that creates and drives cloud sandboxes with the Beachside TypeScript SDK (beachside) on boxd, Freestyle, Daytona, E2B, Boat, Runloop, Archil, exe.dev (exe-dev), Vercel, Modal or Upstash Box (upstash-box). Use when writing or changing code that imports beachside or an @beachside/<provider> adapter, or when asked to run untrusted or generated code in a sandbox from a Node.js or Bun service.
+description: Build application code that creates and drives cloud sandboxes with the Beachside TypeScript SDK (beachside) on boxd, Freestyle, Daytona, E2B, Boat, Runloop, Archil, exe.dev (exe-dev), Render (render), Vercel, Modal or Upstash Box (upstash-box). Use when writing or changing code that imports beachside or an @beachside/<provider> adapter, or when asked to run untrusted or generated code in a sandbox from a Node.js or Bun service.
 ---
 
 # Build with the Beachside SDK
@@ -25,6 +25,7 @@ Beachside is one TypeScript API over several sandbox providers. The application 
 | E2B                    | `@beachside/e2b`         | `Beachside.connect({ adapter: e2bAdapter, credentials: { apiKey }, config: {} })`                                                                                          |
 | Archil                 | `@beachside/archil`      | `Beachside.connect({ adapter: archilAdapter, credentials: { apiKey }, config: { region: "aws-us-east-1" } })`                                                              |
 | exe.dev (experimental) | `@beachside/exe-dev`     | `Beachside.connect({ adapter: exeDevAdapter, credentials: { token }, config: {} })`                                                                                        |
+| Render (experimental)  | `@beachside/render`      | `Beachside.connect({ adapter: renderAdapter, credentials: { apiKey }, config: { workspaceId } })`                                                                          |
 | Upstash Box            | `@beachside/upstash-box` | `Beachside.connect({ adapter: upstashBoxAdapter, credentials: { apiKey }, config: {} })`                                                                                   |
 | Vercel (experimental)  | `@beachside/vercel`      | `Beachside.connect({ adapter: vercelAdapter, credentials: { token }, config: { teamId, projectId } })`                                                                     |
 | Modal (experimental)   | `@beachside/modal`       | `Beachside.connect({ adapter: modalAdapter, credentials: { tokenId, tokenSecret }, config: { appName } })`                                                                 |

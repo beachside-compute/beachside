@@ -1478,6 +1478,7 @@ describe("beachside CLI against the fake provider", () => {
         "boat",
         "runloop",
         "exe-dev",
+        "render",
         "vercel",
         "modal",
       ]);
@@ -1547,6 +1548,7 @@ describe("beachside CLI against the fake provider", () => {
       expect(text).toMatch(/^boat\s.*\(experimental\)$/m);
       expect(text).toMatch(/^runloop\s.*\(experimental; winding down\)$/m);
       expect(text).toMatch(/^exe-dev\s.*\(experimental\)$/m);
+      expect(text).toMatch(/^render\s.*\(experimental\)$/m);
       expect(text).toMatch(/^modal\s.*\(experimental\)$/m);
 
       const rows = envelope(await cli(["providers", "--json"])).data.providers;
@@ -1561,6 +1563,7 @@ describe("beachside CLI against the fake provider", () => {
         "boat",
         "runloop",
         "exe-dev",
+        "render",
         "vercel",
         "modal",
       ]);
