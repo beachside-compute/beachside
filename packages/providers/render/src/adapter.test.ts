@@ -275,9 +275,9 @@ describe("@beachside/render adapter", () => {
 
     // Suspend and resume.
     const suspended = await box.suspend();
-    expect(suspended.preserve).toBe("filesystem");
+    expect(suspended.preserve).toBe("filesystem+memory");
     const resumed = await box.resume();
-    expect(resumed.execution).toBe("fresh");
+    expect(resumed.execution).toBe("resumed");
 
     // Snapshot capture, inspect, list, restore, delete.
     const snap = await box.snapshot();

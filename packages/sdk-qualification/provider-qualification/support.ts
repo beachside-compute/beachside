@@ -188,7 +188,7 @@ export const renderSupport: SupportMetadata = {
     },
     suspension: {
       support: "supported",
-      note: "Native suspend preserves filesystem state (processes terminate, connections drop); explicit resume wakes the sandbox on a fresh connection.",
+      note: "Native suspend preserves filesystem and memory state (running processes survive, open connections drop); explicit resume restores execution.",
     },
     previewProtected: {
       support: "unsupported",

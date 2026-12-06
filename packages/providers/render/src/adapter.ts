@@ -1322,8 +1322,8 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
           return {
             status: "supported",
             value: {
-              preserve: "filesystem",
-              processes: "terminated",
+              preserve: "filesystem+memory",
+              processes: "preserved",
               connections: "dropped",
             },
           };
@@ -1349,7 +1349,7 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
 
             return {
               ...input,
-              intent: { action: "suspend" as const, preserve: "filesystem" as const },
+              intent: { action: "suspend" as const, preserve: "filesystem+memory" as const },
             };
           },
           async submit(input, ctx) {
@@ -1380,8 +1380,8 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
               if (current?.status === "suspended") {
                 return {
                   reference: input.sandbox.reference ?? makeSandboxRef(id),
-                  preserve: "filesystem",
-                  processes: "terminated",
+                  preserve: "filesystem+memory",
+                  processes: "preserved",
                   connections: "dropped",
                   observation: toSandboxInfo(current, input.sandbox.reference),
                 };
@@ -1415,8 +1415,8 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
             if (current.status === "suspended") {
               return {
                 reference: attempt.sandbox?.reference ?? makeSandboxRef(current.id),
-                preserve: "filesystem",
-                processes: "terminated",
+                preserve: "filesystem+memory",
+                processes: "preserved",
                 connections: "dropped",
                 observation: toSandboxInfo(current, attempt.sandbox?.reference),
               };
@@ -1471,7 +1471,7 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
 
               return {
                 reference: input.sandbox.reference ?? makeSandboxRef(id),
-                execution: "fresh" as const,
+                execution: "resumed" as const,
                 executionIdentity: {
                   status: "unknown" as const,
                   reason: "Render does not expose a separate execution identity",
@@ -1498,7 +1498,7 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
 
               return {
                 reference: attempt.sandbox?.reference ?? makeSandboxRef(current.id),
-                execution: "fresh" as const,
+                execution: "resumed" as const,
                 executionIdentity: {
                   status: "unknown" as const,
                   reason: "Render does not expose a separate execution identity",

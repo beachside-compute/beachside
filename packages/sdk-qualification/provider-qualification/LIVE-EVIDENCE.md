@@ -898,7 +898,7 @@ Create, inspect, list, and confirmed termination in a verified Render workspace 
 
 #### Native sandbox suspend/resume
 
-Native suspend preserves filesystem state (processes terminate, connections drop); explicit resume wakes the sandbox on a fresh connection.
+Native suspend preserves filesystem and memory state (running processes survive, open connections drop); explicit resume restores execution.
 
 <a id="render-previewProtected"></a>
 

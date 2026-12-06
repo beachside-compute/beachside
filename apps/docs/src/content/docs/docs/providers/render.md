@@ -50,7 +50,7 @@ try {
 
 ## Suspend, snapshots, and images
 
-- **Suspend and resume**: `suspend()` calls Render's native suspend endpoint (`preserve: "filesystem"`, active processes terminated, connections dropped). `resume()` wakes the sandbox on a new connection and confirms it returns to `running`.
+- **Suspend and resume**: `suspend()` calls Render's native suspend endpoint (`preserve: "filesystem+memory"`, running processes preserved, open connections dropped). `resume()` wakes the sandbox on a new connection and confirms it returns to `running` with resumed execution.
 - **Snapshots**: Supports both `"filesystem"` (default; fresh execution on restore) and `"runtime"` (preserves memory and CPU state; restores onto the same plan) via `snapshot: { kind }` in setup or per-call requirements. Snapshots support inspect, list, restore, and delete within the sandbox group. Native `sandboxFork` is unsupported; use snapshot + restore instead.
 - **OCI images**: `client.images.build({ source: Image.oci(...) })` imports an OCI image into the verified sandbox group and returns a prepared `sbb-...` reference. Because Render deduplicates matching group/name/digest imports, imported image ownership is reported as `unknown`.
 - **Volumes and labels**: Key-value sandbox labels and Render Shared Filesystems (alpha, no delete API) are unsupported and rejected before allocation.

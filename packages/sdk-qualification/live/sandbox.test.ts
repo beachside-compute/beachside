@@ -440,7 +440,7 @@ describe("Beachside sandbox", () => {
       const suspended = await box.suspend({ signal: t.signal });
       expect(suspended.reference).toEqual(box.reference!);
       expect(suspended.processes).toBe(
-        ["daytona", "vercel", "render"].includes(t.client.provider) ? "terminated" : "preserved",
+        ["daytona", "vercel"].includes(t.client.provider) ? "terminated" : "preserved",
       );
       const reference = JSON.parse(JSON.stringify(box.reference));
       await reopenSnapshot(configured, reference, {
