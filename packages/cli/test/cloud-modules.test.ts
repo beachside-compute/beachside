@@ -15,7 +15,10 @@ const jobs = [
   "cloud-store.ts — CloudStateStore record reads and writes",
 ].join("; ");
 
-/** Line cap and the other cloud modules this file may import. */
+/**
+ * Line cap, and the allow-list of other cloud modules this file may import.
+ * Importing any other file in `owners` fails; `mayImport` is not a denylist.
+ */
 type CloudModuleOwner = {
   lines: number;
   mayImport: readonly string[];
@@ -49,15 +52,64 @@ function imported(text: string): string[] {
   });
 }
 
-test("cloud-auth imports config before cloud-store", async () => {
-  const text = await readFile(join(src, "cloud-auth.ts"), "utf8");
-  const configAt = text.indexOf('from "./config"');
-  const storeAt = text.indexOf('from "./cloud-store"');
+/** Index of a value import of `./specifier`, or -1. `import type` does not initialize the module. */
+function valueImportAt(text: string, specifier: string): number {
+  const pattern = /import\s+(type\s+)?([\s\S]*?)\s+from\s+["']\.\/([^"']+)["']/g;
 
-  expect(
-    configAt !== -1 && storeAt !== -1 && configAt < storeAt,
-    "cloud-auth.ts must import ./config before ./cloud-store. cloud-store loads the record store, which loads setups, which loads config while SetupName is still initializing. Importing the store first throws ReferenceError: Cannot access 'SetupName' before initialization.",
-  ).toBe(true);
+  for (const match of text.matchAll(pattern)) {
+    const name = match[3]!.replace(/\.ts$/, "");
+
+    if (name !== specifier) continue;
+
+    const bindings = (match[2] ?? "").replace(/[{}]/g, " ").split(",");
+
+    const hasValue = bindings.some((binding) => {
+      const trimmed = binding.trim();
+
+      return trimmed.length > 0 && !trimmed.startsWith("type ");
+    });
+
+    if (!match[1] && hasValue) return match.index ?? -1;
+  }
+
+  return -1;
+}
+
+function earliestImport(
+  text: string,
+  specifiers: readonly string[],
+): { specifier: string; at: number } | undefined {
+  let found: { specifier: string; at: number } | undefined;
+
+  for (const specifier of specifiers) {
+    const at = valueImportAt(text, specifier);
+
+    if (at >= 0 && (found === undefined || at < found.at)) found = { specifier, at };
+  }
+
+  return found;
+}
+
+test("cloud modules initialize config before the record store", async () => {
+  const problems: string[] = [];
+
+  for (const file of Object.keys(owners)) {
+    if (file === "cloud-store.ts") continue;
+
+    const text = await readFile(join(src, file), "utf8");
+    const store = earliestImport(text, ["cloud-store", "store"]);
+
+    if (!store) continue;
+
+    const primer = earliestImport(text, ["config", "cloud-auth", "cloud-state"]);
+
+    if (!primer || primer.at > store.at)
+      problems.push(
+        `${file} imports ./${store.specifier} before config is initialized. Import ./config, ./cloud-auth, or ./cloud-state first. cloud-store loads the record store, which loads setups, which loads config while SetupName is still initializing, and that throws ReferenceError: Cannot access 'SetupName' before initialization.`,
+      );
+  }
+
+  expect(problems, problems.join("\n")).toEqual([]);
 });
 
 test("cloud.ts stays split by responsibility", async () => {
@@ -100,7 +152,7 @@ test("cloud modules only import the jobs they are allowed to depend on", async (
     for (const dependency of imported(text)) {
       if (Object.hasOwn(owners, dependency) && !rule.mayImport.includes(dependency))
         problems.push(
-          `${file} imports ${dependency}. That crosses a responsibility boundary. Keep ${dependency.replace(".ts", "")} in ${dependency}, and limit ${file} to: ${rule.mayImport.join(", ") || "no other cloud modules"}. Jobs: ${jobs}.`,
+          `${file} may not import ${dependency}; allowed: ${rule.mayImport.join(", ") || "none"}. Put that behavior in the module that owns it (${jobs}).`,
         );
     }
   }

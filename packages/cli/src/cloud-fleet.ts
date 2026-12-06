@@ -1,6 +1,6 @@
 import { CloudSandboxId, StateClientError, type FleetSandbox } from "beachside/reporting";
-import { cloudError } from "./cloud-store";
 import { requireCloudStateClient } from "./cloud-state";
+import { cloudError } from "./cloud-store";
 import type { Flags } from "./commands";
 import { CliError, usage } from "./output";
 import { renderRows } from "./profiles";
