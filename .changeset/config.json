@@ -15,7 +15,6 @@
       "@beachside/e2b",
       "@beachside/boxd",
       "@beachside/boat",
-      "@beachside/runloop",
       "@beachside/freestyle",
       "@beachside/archil",
       "@beachside/exe-dev",

@@ -30,7 +30,6 @@
     "@beachside/boxd": "workspace:*",
     "@beachside/daytona": "workspace:*",
     "@beachside/e2b": "workspace:*",
-    "@beachside/runloop": "workspace:*",
     "@beachside/freestyle": "workspace:*",
     "@beachside/archil": "workspace:*",
     "@beachside/exe-dev": "workspace:*",

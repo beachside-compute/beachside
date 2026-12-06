@@ -8,7 +8,7 @@ Replace the bracketed fields, then copy the prompt into your coding agent. Give 
 ```text wrap title="Application prompt"
 Build [describe the feature] in this project using the Beachside TypeScript SDK.
 Use [boxd, Freestyle, Daytona, E2B, Archil or Upstash Box] as the sandbox provider.
-Experimental adapters (Boat, Runloop, exe.dev, Vercel and Modal) are listed in the support matrix.
+Experimental adapters (Boat, exe.dev, Vercel and Modal) are listed in the support matrix.
 Read that provider's setup guide and supported operations before choosing a workflow.
 
 Read these docs first:

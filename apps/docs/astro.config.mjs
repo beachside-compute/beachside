@@ -153,7 +153,6 @@ export default defineConfig({
             { slug: "docs/providers/e2b" },
             { slug: "docs/providers/archil", label: "Archil" },
             { slug: "docs/providers/boat", label: "Boat", badge: "exp" },
-            { slug: "docs/providers/runloop", label: "Runloop", badge: "exp" },
             { slug: "docs/providers/exe-dev", label: "exe.dev", badge: "exp" },
             { slug: "docs/providers/render", label: "Render" },
             { slug: "docs/providers/upstash-box", label: "Upstash Box" },

@@ -662,13 +662,6 @@ export const providerStatus: ProviderStatus[] = [
     note: "Not yet tested against the live Boat service.",
   },
   {
-    id: "runloop",
-    name: "Runloop",
-    href: "/docs/providers/runloop/",
-    experimental: true,
-    note: "Not yet tested against the live Runloop service; Runloop is winding down.",
-  },
-  {
     id: "exe-dev",
     name: "exe.dev",
     href: "/docs/providers/exe-dev/",

@@ -3,7 +3,7 @@ title: Beachside SDK
 description: Create sandboxes, run code, and move files with one TypeScript SDK for boxd, Freestyle, Daytona, E2B, Archil, Upstash Box and more.
 ---
 
-Beachside is a server-side TypeScript SDK for creating sandboxes, running commands, and moving files across providers. **boxd, Freestyle, Daytona, E2B, Archil and Upstash Box are separately installed adapters.** Boat, Runloop, exe.dev, Vercel Sandbox and Modal are experimental; see [tested provider support](/docs/providers/support/). Other providers can integrate through the public adapter API.
+Beachside is a server-side TypeScript SDK for creating sandboxes, running commands, and moving files across providers. **boxd, Freestyle, Daytona, E2B, Archil, Upstash Box and Render are separately installed adapters.** Boat, exe.dev, Vercel Sandbox and Modal are experimental; see [tested provider support](/docs/providers/support/). Other providers can integrate through the public adapter API.
 
 Start with [Getting started](/docs/direct-quickstart/) to install the SDK, run your first command and clean up the sandbox.
 
@@ -47,7 +47,6 @@ The [Tested provider support](/docs/providers/support/) matrix shows which opera
 | [Upstash Box](/docs/providers/upstash-box/) | Ephemeral and regular boxes with commands, files, process control, snapshots and previews.                                                              |
 | [Render](/docs/providers/render/)           | Render Sandboxes with binary exec, processes, atomic files, blocked egress and allowlists, memory-preserving suspend/resume, snapshots and OCI imports. |
 | [Boat](/docs/providers/boat/)               | Experimental. Full Ubuntu VMs with commands, files, archive/resume, snapshots and renewal.                                                              |
-| [Runloop](/docs/providers/runloop/)         | Experimental; winding down. Devboxes with blocked egress, snapshots and previews.                                                                       |
 | [exe.dev](/docs/providers/exe-dev/)         | Experimental. Persistent Linux VMs with pause/resume, VM copies as forks and HTTPS previews.                                                            |
 | [Vercel Sandbox](/docs/providers/vercel/)   | Experimental. Short-lived Node 24 sandboxes with commands and files.                                                                                    |
 | [Modal](/docs/direct-quickstart/)           | Experimental. Commands, files and processes in Modal sandboxes.                                                                                         |

@@ -3,7 +3,7 @@ title: Preview access
 description: Access an HTTP service running inside a sandbox.
 ---
 
-Use `await box.preview(3000)` to get access to an HTTP service on port 3000 inside a running sandbox. Choose public or protected access when configuring the adapter. Daytona, Modal, Runloop, Archil, exe.dev and Upstash Box default to protected access. E2B, boxd, Vercel, Boat and Freestyle default to public access, and Boat and Freestyle offer public access only. boxd publishes port 3000 by default. Vercel publishes only the `ports` you configure.
+Use `await box.preview(3000)` to get access to an HTTP service on port 3000 inside a running sandbox. Choose public or protected access when configuring the adapter. Daytona, Modal, Archil, exe.dev and Upstash Box default to protected access. E2B, boxd, Vercel, Boat, Freestyle and Render default to public access, and Boat, Freestyle and Render offer public access only. boxd publishes port 3000 by default. Vercel publishes only the `ports` you configure.
 
 This example uses Daytona's default protected access. Replace `existing-server-snapshot` with a prepared image whose startup configuration launches an HTTP server on port 3000:
 

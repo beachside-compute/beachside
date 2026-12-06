@@ -2,7 +2,7 @@
 
 **One SDK. Every sandbox.**
 
-A TypeScript API to create, run code in, and tear down sandboxes on providers like boxd, Freestyle, Daytona, E2B, Archil and Upstash Box. Boat, Runloop, exe.dev, Vercel and Modal are experimental adapters. Keep application workflows consistent while configuring each provider explicitly.
+A TypeScript API to create, run code in, and tear down sandboxes on providers like boxd, Freestyle, Daytona, E2B, Archil, Upstash Box and Render. Boat, exe.dev, Vercel and Modal are experimental adapters. Keep application workflows consistent while configuring each provider explicitly.
 
 **[Get started →](https://beachside.run/docs/)** · [Recipes](https://beachside.run/docs/recipes/) · [beachside.run](https://beachside.run/)
 
@@ -20,7 +20,6 @@ Each provider is a separately installed adapter, and you can bring your own.
 | Upstash Box | `@beachside/upstash-box` |
 | Render | `@beachside/render` |
 | Boat (exp) | `@beachside/boat` |
-| Runloop (exp) | `@beachside/runloop` |
 | exe.dev (exp) | `@beachside/exe-dev` |
 | Vercel (exp) | `@beachside/vercel` |
 | Modal (exp) | `@beachside/modal` |

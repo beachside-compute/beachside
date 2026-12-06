@@ -253,7 +253,7 @@ export const streaming = streamingAdapter(0);
 /** Streams the output, then keeps running for a minute unless it is terminated. */
 export const hanging = streamingAdapter(60_000);
 
-/** Streams text only and keeps running, like Boat or Runloop. */
+/** Streams text only and keeps running, like Boat. */
 export const hangingText = streamingAdapter(60_000, true);
 
 const builds = process.env.BEACHSIDE_FAKE_BUILDS;

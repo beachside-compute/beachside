@@ -83,7 +83,7 @@ Signed in, `beachside board` and `create --board` use the org's hosted message b
 
 The dashboard's Usage page multiplies each sandbox's running hours by its size and the provider's list price. That only works for providers that bill on the size a running sandbox is allocated: Archil, Daytona, E2B and Freestyle.
 
-Providers that bill on what a sandbox actually uses (boxd, Upstash Box, Vercel Sandbox, Modal and Runloop) or on a flat plan (exe.dev) show `n/a`. Two sandboxes of the same size can cost very different amounts there, so Beachside counts their hours but does not estimate their cost. Their invoice is the only reliable number.
+Providers that bill on what a sandbox actually uses (boxd, Upstash Box, Vercel Sandbox and Modal) or on a flat plan (exe.dev) show `n/a`. Two sandboxes of the same size can cost very different amounts there, so Beachside counts their hours but does not estimate their cost. Their invoice is the only reliable number.
 
 Estimates cover compute only: storage, snapshots, egress, free tiers, credits and plan minimums are not included.
 
