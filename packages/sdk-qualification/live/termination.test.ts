@@ -3,7 +3,7 @@ import type { AdapterSandbox } from "beachside";
 import { liveEnabled, setupLive, finishLive } from "./providers";
 
 const enabled =
-  liveEnabled && ["e2b", "exe-dev"].includes(process.env.BEACHSIDE_QUAL_PROVIDER ?? "");
+  liveEnabled && ["e2b", "exe-dev", "render"].includes(process.env.BEACHSIDE_QUAL_PROVIDER ?? "");
 
 describe("Beachside native process termination", () => {
   let fixture: Awaited<ReturnType<typeof setupLive>> | undefined;

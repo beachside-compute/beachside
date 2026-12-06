@@ -71,9 +71,11 @@ async function httpsSample(t: TestResources, box: AdapterSandbox) {
 const provider = process.env.BEACHSIDE_QUAL_PROVIDER;
 
 const allow =
-  liveEnabled && provider === "upstash-box" && process.env.BEACHSIDE_UPSTASH_NETWORK === "allow";
+  liveEnabled &&
+  ((provider === "upstash-box" && process.env.BEACHSIDE_UPSTASH_NETWORK === "allow") ||
+    (provider === "render" && process.env.BEACHSIDE_RENDER_NETWORK === "allow"));
 
-const enabled = (liveEnabled && provider === "e2b") || allow;
+const enabled = (liveEnabled && ["e2b", "render"].includes(provider ?? "")) || allow;
 const selected = allow ? "network-allowlist" : "network-controls";
 
 describe("Beachside network controls", () => {

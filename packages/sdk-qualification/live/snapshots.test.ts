@@ -136,7 +136,7 @@ export async function snapshotRoundtrip(
   if (plan.value.profile.restoreExecution === "fresh") {
     expect(await t.exec(restored, processAbsent)).toBe("PROCESS_ABSENT\n");
 
-    if (sourceSurvives && t.client.provider !== "upstash-box")
+    if (sourceSurvives && !["upstash-box", "render"].includes(t.client.provider))
       expect(await t.exec(source, processAbsent)).toBe("PROCESS_ABSENT\n");
   }
 
