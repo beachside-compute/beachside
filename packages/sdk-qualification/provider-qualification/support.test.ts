@@ -310,7 +310,7 @@ test("overview provider rows count live-passed features and mark experimental pr
   expect(liveFeatureHeader).toContain("Upstash Box");
   expect(
     providerStatus.filter((status) => !status.experimental).map((status) => status.id),
-  ).toEqual(["boxd", "freestyle", "daytona", "e2b", "archil", "upstash-box"]);
+  ).toEqual(["boxd", "freestyle", "daytona", "e2b", "archil", "upstash-box", "render"]);
 });
 
 test("CLI provider marks follow providerStatus", () => {

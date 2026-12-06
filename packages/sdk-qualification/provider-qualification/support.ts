@@ -686,8 +686,8 @@ export const providerStatus: ProviderStatus[] = [
     id: "render",
     name: "Render",
     href: "/docs/providers/render/",
-    experimental: true,
-    note: "Smoke-verified against the live Render Sandboxes service (create, binary exec/stdin, atomic files, processes, suspend/resume, snapshot/restore); full qualification suite not yet recorded.",
+    experimental: false,
+    note: "Live-qualified on Render Sandboxes (default Debian image, 1c-2g): lifecycle, reopening, binary exec and finite stdin, atomic files and 32 MiB streaming directories, process streaming and termination, memory-preserving suspend/resume, filesystem snapshots, blocked egress and HTTPS host allowlists. Public previews require workspace ingress enablement.",
   },
   {
     id: "modal",

@@ -45,10 +45,10 @@ The [Tested provider support](/docs/providers/support/) matrix shows which opera
 | [E2B](/docs/providers/e2b/)                 | Commands, files, processes, snapshots and suspend/resume.                                                                   |
 | [Archil](/docs/providers/archil/)           | Persistent microVMs on durable disks, with pause/resume, fork snapshots and volumes.                                        |
 | [Upstash Box](/docs/providers/upstash-box/) | Ephemeral and regular boxes with commands, files, process control, snapshots and previews.                                  |
+| [Render](/docs/providers/render/)           | Render Sandboxes with binary exec, processes, atomic files, blocked egress and allowlists, memory-preserving suspend/resume, snapshots and OCI imports. |
 | [Boat](/docs/providers/boat/)               | Experimental. Full Ubuntu VMs with commands, files, archive/resume, snapshots and renewal.                                  |
 | [Runloop](/docs/providers/runloop/)         | Experimental; winding down. Devboxes with blocked egress, snapshots and previews.                                           |
 | [exe.dev](/docs/providers/exe-dev/)         | Experimental. Persistent Linux VMs with pause/resume, VM copies as forks and HTTPS previews.                                |
-| [Render](/docs/providers/render/)           | Experimental. Render Sandboxes with binary exec, processes, atomic files, egress allowlists, suspend/resume, snapshots and OCI imports. |
 | [Vercel Sandbox](/docs/providers/vercel/)   | Experimental. Short-lived Node 24 sandboxes with commands and files.                                                        |
 | [Modal](/docs/direct-quickstart/)           | Experimental. Commands, files and processes in Modal sandboxes.                                                             |
 

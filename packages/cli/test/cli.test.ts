@@ -1475,10 +1475,10 @@ describe("beachside CLI against the fake provider", () => {
         "e2b",
         "archil",
         "upstash-box",
+        "render",
         "boat",
         "runloop",
         "exe-dev",
-        "render",
         "vercel",
         "modal",
       ]);
@@ -1544,11 +1544,11 @@ describe("beachside CLI against the fake provider", () => {
 
       expect(text).not.toMatch(/^archil\s.*experimental/m);
       expect(text).not.toMatch(/^upstash-box\s.*experimental/m);
+      expect(text).not.toMatch(/^render\s.*experimental/m);
       expect(text).toMatch(/^vercel\s.*\(experimental\)$/m);
       expect(text).toMatch(/^boat\s.*\(experimental\)$/m);
       expect(text).toMatch(/^runloop\s.*\(experimental; winding down\)$/m);
       expect(text).toMatch(/^exe-dev\s.*\(experimental\)$/m);
-      expect(text).toMatch(/^render\s.*\(experimental\)$/m);
       expect(text).toMatch(/^modal\s.*\(experimental\)$/m);
 
       const rows = envelope(await cli(["providers", "--json"])).data.providers;
@@ -1560,10 +1560,10 @@ describe("beachside CLI against the fake provider", () => {
         "e2b",
         "archil",
         "upstash-box",
+        "render",
         "boat",
         "runloop",
         "exe-dev",
-        "render",
         "vercel",
         "modal",
       ]);

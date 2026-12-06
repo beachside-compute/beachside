@@ -1,6 +1,6 @@
 # @beachside/render
 
-Experimental Beachside adapter for [Render Sandboxes](https://render.com/docs/sandboxes). Covers lifecycle, reopening, binary exec with finite stdin, durable processes, atomic binary files and directories, egress policies (`internet`, `blocked`, and HTTPS host allowlists), public previews, suspend/resume, filesystem and runtime snapshots, and OCI image imports. See the [provider support matrix](https://beachside.run/docs/providers/support/).
+Beachside adapter for [Render Sandboxes](https://render.com/docs/sandboxes). Live-qualified for lifecycle, reopening, binary exec with finite stdin, durable processes (streaming and termination), atomic binary files and 32 MiB streaming directories, blocked egress and HTTPS host allowlists, memory-preserving suspend/resume, and filesystem snapshots; also supports runtime snapshots, opt-in public previews, and OCI image imports. See the [provider support matrix](https://beachside.run/docs/providers/support/).
 
 ```sh
 npm install beachside @beachside/render

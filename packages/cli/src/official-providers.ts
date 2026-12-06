@@ -70,6 +70,7 @@ export const providers: readonly OfficialProvider[] = [
     "Upstash Box ephemeral and regular sandboxes",
     "UPSTASH_BOX_API_KEY",
   ),
+  official("render", "renderAdapter", false, "Render Sandboxes", "RENDER_API_KEY"),
   official("boat", "boatAdapter", true, "Boat sandboxes", "BOAT_API_KEY"),
   official(
     "runloop",
@@ -80,7 +81,6 @@ export const providers: readonly OfficialProvider[] = [
     "winding down",
   ),
   official("exe-dev", "exeDevAdapter", true, "exe.dev VMs", "EXE_API_KEY"),
-  official("render", "renderAdapter", true, "Render Sandboxes", "RENDER_API_KEY"),
   official("vercel", "vercelAdapter", true, "Vercel Sandbox microVMs", "VERCEL_TOKEN"),
   official("modal", "modalAdapter", true, "Modal sandboxes", "MODAL_TOKEN_ID"),
 ];

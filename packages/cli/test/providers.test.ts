@@ -56,23 +56,23 @@ test("provider order and status marks follow the docs and the support matrix", (
     "e2b",
     "archil",
     "upstash-box",
+    "render",
     "boat",
     "runloop",
     "exe-dev",
-    "render",
     "vercel",
     "modal",
   ]);
   expect(
     providers.filter((provider) => provider.experimental).map((provider) => provider.id),
-  ).toEqual(["boat", "runloop", "exe-dev", "render", "vercel", "modal"]);
+  ).toEqual(["boat", "runloop", "exe-dev", "vercel", "modal"]);
   expect(statusMark(descriptor("archil")!)).toBe("");
   expect(statusMark(descriptor("upstash-box")!)).toBe("");
+  expect(statusMark(descriptor("render")!)).toBe("");
   expect(statusMark(descriptor("vercel")!)).toBe("experimental");
   expect(statusMark(descriptor("boat")!)).toBe("experimental");
   expect(statusMark(descriptor("runloop")!)).toBe("experimental; winding down");
   expect(statusMark(descriptor("exe-dev")!)).toBe("experimental");
-  expect(statusMark(descriptor("render")!)).toBe("experimental");
   expect(statusMark(descriptor("modal")!)).toBe("experimental");
 });
 

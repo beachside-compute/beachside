@@ -1,9 +1,7 @@
 ---
 title: Render
-description: Use Render Sandboxes with Beachside (experimental).
+description: Use Render Sandboxes with Beachside.
 ---
-
-> **Experimental.** `@beachside/render` is fixture-tested, packed-tested on Node and Bun, and smoke-verified against live Render Sandboxes. Full live qualification runs have not yet been recorded.
 
 Install `beachside` and `@beachside/render`, then create a Render API key in the [Render Dashboard](https://dashboard.render.com/u/settings#api-keys) and locate your workspace ID (`tea-...`). Use `RENDER_API_KEY`, `RENDER_WORKSPACE_ID`, and optionally `RENDER_SANDBOX_GROUP_ID` with the CLI, or pass them to `renderAdapter`. The `render({ apiKey, workspaceId, ...config })` factory combines credentials and config in one object.
 

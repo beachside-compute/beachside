@@ -1,0 +1,371 @@
+{
+  "schemaVersion": 1,
+  "records": [
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:43:08.143Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "sandbox-lifecycle",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "sandbox-lifecycle"
+      },
+      "evidenceRef": "pr-329-render-sandbox"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:43:08.143Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "execution",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "execution"
+      },
+      "evidenceRef": "pr-329-render-sandbox"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:43:08.143Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "execution-stdin",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "execution-stdin"
+      },
+      "evidenceRef": "pr-329-render-sandbox"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:43:08.143Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "files",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "files"
+      },
+      "evidenceRef": "pr-329-render-sandbox"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:43:08.143Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "file-directories",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "file-directories"
+      },
+      "evidenceRef": "pr-329-render-sandbox"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:43:08.143Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "lifecycle-suspend-resume",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "lifecycle-suspend-resume"
+      },
+      "evidenceRef": "pr-329-render-sandbox"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:43:08.143Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "lifecycle-reopen",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "lifecycle-reopen"
+      },
+      "evidenceRef": "pr-329-render-sandbox"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:44:08.219Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon",
+        "stateProbe": "snapshot-roundtrip-v3",
+        "freshProcess": true,
+        "preserve": "filesystem",
+        "restoreExecution": "fresh",
+        "sourceAfter": "running"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "snapshot-roundtrip",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "snapshot-roundtrip"
+      },
+      "evidenceRef": "pr-329-render-snapshots"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:44:37.351Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "execution-streaming",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "execution-streaming"
+      },
+      "evidenceRef": "pr-329-render-streaming"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:44:52.337Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "execution-termination",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "execution-termination"
+      },
+      "evidenceRef": "pr-329-render-termination"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:45:06.803Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "paired-internet-blocked-requested",
+        "regionClass": "oregon",
+        "networkProbe": "cloudflare-tcp443-hostname-ipv4-v1"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "network-controls",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "network-controls"
+      },
+      "evidenceRef": "pr-329-render-network"
+    },
+    {
+      "provider": "render",
+      "sdkCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "harnessCommit": "ecd13f2105bcb39f3bfb69d93ce9f9370872d9cd",
+      "sdkVersion": "0.26.0",
+      "nativeVersion": "renderinc/sdk 1.13.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-06T06:45:29.419Z",
+      "configuration": {
+        "imageClass": "prepared",
+        "imageVariant": "default",
+        "sandboxVariant": "1c-2g",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "allow-requested",
+        "regionClass": "oregon"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "network-allowlist",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "network-allowlist"
+      },
+      "evidenceRef": "pr-329-render-network-allow"
+    }
+  ]
+}
