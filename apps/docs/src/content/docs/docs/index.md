@@ -37,19 +37,19 @@ The [`beachside` CLI](/docs/cli/) creates, uses and cleans up sandboxes from you
 
 The [Tested provider support](/docs/providers/support/) matrix shows which operations have been exercised against real providers, along with the tested configuration and limits. Choose setup and limits for your adapter:
 
-| Adapter                                     | What you get                                                                                                                |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| [boxd](/docs/providers/boxd/)               | MicroVMs from OCI images with commands, files, egress allowlists, memory snapshots, fork, pause/resume, disks and previews. |
-| [Freestyle](/docs/providers/freestyle/)     | Ubuntu microVMs with blocked egress, memory snapshots, pause/resume and public previews.                                    |
-| [Daytona](/docs/providers/daytona/)         | Commands, files, processes, snapshots, volumes and suspend/resume.                                                          |
-| [E2B](/docs/providers/e2b/)                 | Commands, files, processes, snapshots and suspend/resume.                                                                   |
-| [Archil](/docs/providers/archil/)           | Persistent microVMs on durable disks, with pause/resume, fork snapshots and volumes.                                        |
-| [Upstash Box](/docs/providers/upstash-box/) | Ephemeral and regular boxes with commands, files, process control, snapshots and previews.                                  |
+| Adapter                                     | What you get                                                                                                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [boxd](/docs/providers/boxd/)               | MicroVMs from OCI images with commands, files, egress allowlists, memory snapshots, fork, pause/resume, disks and previews.                             |
+| [Freestyle](/docs/providers/freestyle/)     | Ubuntu microVMs with blocked egress, memory snapshots, pause/resume and public previews.                                                                |
+| [Daytona](/docs/providers/daytona/)         | Commands, files, processes, snapshots, volumes and suspend/resume.                                                                                      |
+| [E2B](/docs/providers/e2b/)                 | Commands, files, processes, snapshots and suspend/resume.                                                                                               |
+| [Archil](/docs/providers/archil/)           | Persistent microVMs on durable disks, with pause/resume, fork snapshots and volumes.                                                                    |
+| [Upstash Box](/docs/providers/upstash-box/) | Ephemeral and regular boxes with commands, files, process control, snapshots and previews.                                                              |
 | [Render](/docs/providers/render/)           | Render Sandboxes with binary exec, processes, atomic files, blocked egress and allowlists, memory-preserving suspend/resume, snapshots and OCI imports. |
-| [Boat](/docs/providers/boat/)               | Experimental. Full Ubuntu VMs with commands, files, archive/resume, snapshots and renewal.                                  |
-| [Runloop](/docs/providers/runloop/)         | Experimental; winding down. Devboxes with blocked egress, snapshots and previews.                                           |
-| [exe.dev](/docs/providers/exe-dev/)         | Experimental. Persistent Linux VMs with pause/resume, VM copies as forks and HTTPS previews.                                |
-| [Vercel Sandbox](/docs/providers/vercel/)   | Experimental. Short-lived Node 24 sandboxes with commands and files.                                                        |
-| [Modal](/docs/direct-quickstart/)           | Experimental. Commands, files and processes in Modal sandboxes.                                                             |
+| [Boat](/docs/providers/boat/)               | Experimental. Full Ubuntu VMs with commands, files, archive/resume, snapshots and renewal.                                                              |
+| [Runloop](/docs/providers/runloop/)         | Experimental; winding down. Devboxes with blocked egress, snapshots and previews.                                                                       |
+| [exe.dev](/docs/providers/exe-dev/)         | Experimental. Persistent Linux VMs with pause/resume, VM copies as forks and HTTPS previews.                                                            |
+| [Vercel Sandbox](/docs/providers/vercel/)   | Experimental. Short-lived Node 24 sandboxes with commands and files.                                                                                    |
+| [Modal](/docs/direct-quickstart/)           | Experimental. Commands, files and processes in Modal sandboxes.                                                                                         |
 
 For API details, use the [TypeScript reference](/docs/reference/typescript/). To add a provider, start with [Write an adapter](/docs/guides/write-an-adapter/).
