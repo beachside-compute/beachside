@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import {
   ALLOW_NETWORK_POLICY,
   AdapterError,
@@ -736,6 +737,22 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
         async upload(sandbox, path, bytes, signal) {
           const id = checkSandboxRef(sandbox);
           await render.sandboxes.upload(id, path, bytes, ownerId, { signal });
+        },
+        async uploadStream(sandbox, path, bytes, signal) {
+          const id = checkSandboxRef(sandbox);
+          let total = 0;
+
+          async function* counted() {
+            for await (const chunk of bytes) {
+              if (signal.aborted) throw new AdapterError("TIMEOUT", "Render file write aborted");
+              total += chunk.byteLength;
+              yield chunk;
+            }
+          }
+
+          await render.sandboxes.upload(id, path, Readable.from(counted()), ownerId, { signal });
+
+          return total;
         },
         async download(sandbox, path, maxBytes, signal) {
           const id = checkSandboxRef(sandbox);

@@ -24,7 +24,6 @@ import type { GuestRunner } from "./process";
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const STREAM_READ_CHUNK_BYTES = 256 * 1024;
-const STREAM_WRITE_CHUNK_BYTES = 48 * 1024;
 
 /**
  * Guest filesystem helper (requires Python 3, present in Render's default Debian image).
@@ -178,13 +177,14 @@ const ListValueSchema = z.object({
 
 const ExistsValueSchema = z.object({ exists: z.boolean() });
 
-const ReadChunkSchema = z.object({
-  total: z.number().int().nonnegative().safe(),
-  data: z.string(),
-});
-
 export type NativeFileTransport = {
   upload(sandbox: Sandbox, path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
+  uploadStream(
+    sandbox: Sandbox,
+    path: string,
+    bytes: AsyncIterable<Uint8Array>,
+    signal: AbortSignal,
+  ): Promise<number>;
   download(
     sandbox: Sandbox,
     path: string,
@@ -516,8 +516,6 @@ export function createRenderFiles(transport: NativeFileTransport) {
     input: { sandbox: Sandbox; path: string },
     ctx: ReadContext,
   ): Promise<ReadableStream<Uint8Array>> {
-    const run = transport.runGuest(input.sandbox);
-
     const info = await stat(
       { sandbox: input.sandbox, path: input.path, followSymlinks: true },
       ctx,
@@ -526,49 +524,40 @@ export function createRenderFiles(transport: NativeFileTransport) {
     if (info.type !== "file")
       throw new AdapterError("INVALID_ARGUMENT", "The requested path is not a regular file");
 
+    let data: Uint8Array;
+
+    try {
+      data = await transport.download(
+        input.sandbox,
+        input.path,
+        Math.max(info.sizeBytes ?? 0, 256 * 1024 * 1024),
+        ctx.signal,
+      );
+    } catch (error) {
+      throw mapRenderError(error, "Render file stream download failed").error;
+    }
+
     let offset = 0;
 
     return new ReadableStream<Uint8Array>({
-      async pull(controller) {
+      pull(controller) {
         if (ctx.signal.aborted) {
           controller.error(new AdapterError("TIMEOUT", "Render file stream aborted"));
 
           return;
         }
 
-        try {
-          const receipt = await runHelper(
-            run,
-            "readchunk",
-            input.path,
-            String(offset),
-            false,
-            String(STREAM_READ_CHUNK_BYTES),
-            "",
-            ctx,
-          );
+        if (offset >= data.byteLength) {
+          controller.close();
 
-          const parsed = ReadChunkSchema.safeParse(unwrapReceipt(receipt, "read"));
-
-          if (!parsed.success) {
-            controller.error(new AdapterError("UNAVAILABLE", "Render returned invalid chunk"));
-
-            return;
-          }
-
-          const chunk = new Uint8Array(Buffer.from(parsed.data.data, "base64"));
-
-          if (chunk.byteLength > 0) {
-            offset += chunk.byteLength;
-            controller.enqueue(chunk);
-          }
-
-          if (chunk.byteLength === 0 || offset >= parsed.data.total) {
-            controller.close();
-          }
-        } catch (error) {
-          controller.error(error);
+          return;
         }
+
+        const end = Math.min(offset + STREAM_READ_CHUNK_BYTES, data.byteLength);
+        controller.enqueue(data.subarray(offset, end));
+        offset = end;
+
+        if (offset >= data.byteLength) controller.close();
       },
     });
   }
@@ -589,31 +578,13 @@ export function createRenderFiles(transport: NativeFileTransport) {
     const reserveReceipt = await runHelper(run, "reserve", stage, "", false, stage, "", readCtx);
     unwrapReceipt(reserveReceipt, "reserve");
 
-    let offset = 0;
-
     try {
-      for await (const raw of input.bytes) {
-        if (ctx.signal.aborted)
-          throw new AdapterError("TIMEOUT", "Render file write stream aborted");
-
-        for (let i = 0; i < raw.byteLength; i += STREAM_WRITE_CHUNK_BYTES) {
-          const slice = raw.subarray(i, i + STREAM_WRITE_CHUNK_BYTES);
-
-          const pwriteReceipt = await runHelper(
-            run,
-            "pwrite",
-            stage,
-            String(offset),
-            false,
-            stage,
-            Buffer.from(slice).toString("base64"),
-            readCtx,
-          );
-
-          unwrapReceipt(pwriteReceipt, "pwrite");
-          offset += slice.byteLength;
-        }
-      }
+      const bytesWritten = await transport.uploadStream(
+        input.sandbox,
+        stage,
+        input.bytes,
+        ctx.signal,
+      );
 
       const publishReceipt = await runHelper(
         run,
@@ -628,10 +599,10 @@ export function createRenderFiles(transport: NativeFileTransport) {
 
       unwrapReceipt(publishReceipt, "publish");
 
-      return { bytesWritten: offset };
+      return { bytesWritten };
     } catch (error) {
       await cleanupStage(run, stage);
-      throw error;
+      throw mapRenderError(error, "Render file stream write failed").error;
     }
   }
 
