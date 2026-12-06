@@ -15,10 +15,11 @@ import {
   type CloudBoardSettings,
   showCloudBoard,
   CloudBoardError,
+  cloudBoardAuth,
+  type CloudBoardAuth,
   type CloudBoardDetail,
   type CloudBoardToken,
 } from "./board-cloud";
-import { cloudBoardAuth, type CloudBoardAuth } from "./cloud";
 import type { Flags } from "./commands";
 import { CliError, registerSecret, usage } from "./output";
 import { renderRows } from "./profiles";

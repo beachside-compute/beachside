@@ -37,13 +37,13 @@ import { configActions, configCommand, envActions, envCommand } from "./org-conf
 import { brokerActions, brokerCommand, managedGroups } from "./broker";
 import { boardCommand } from "./board";
 import {
-  archiveCommand,
   loginCommand,
   logoutCommand,
   orgActions,
   orgCommand,
   whoamiCommand,
-} from "./cloud";
+} from "./cloud-account";
+import { archiveCommand } from "./cloud-fleet";
 import { initCommand, initFlagSpecs, interactive } from "./init";
 import { gcCommand } from "./gc";
 import { complete, completionCommand, formatCompletion } from "./completion";

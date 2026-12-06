@@ -10,14 +10,13 @@ import {
 } from "@beachside/credential-client";
 import { runBrokerCli } from "@beachside/credential-client/cli";
 import { z } from "zod";
+import { configuredCloudBroker, type CloudBrokerState } from "./cloud-auth";
 import {
   cloudBrokerInfo,
-  configuredCloudBroker,
   mintCloudBrokerToken,
-  type CloudBrokerState,
   type CloudBrokerToken,
   type MintCloudBrokerTokenOptions,
-} from "./cloud";
+} from "./hosted-broker";
 import { BrokerConfig, BrokerName, resolveEnvReferences, type CliConfig, type Env } from "./config";
 import type { Flags } from "./commands";
 import { CliError, redact, registerSecret, usage } from "./output";

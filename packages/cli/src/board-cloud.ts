@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { callCloud, type CloudBoardAuth } from "./cloud";
+import {
+  configuredCloudBroker,
+  githubOidcError,
+  readToken,
+  signInHint,
+  type CloudOrgRequest,
+} from "./cloud-auth";
+import { callCloud } from "./cloud-http";
 import { CliError, registerSecret } from "./output";
 import type { Session } from "./session";
 
@@ -408,4 +415,70 @@ export function hostedBoardUrl(url: string): { tenant: string; boardId: string }
 /** Whether a hosted board's tenant is this org's. Tenants are the org id without its `org_`. */
 export function sameOrg(tenant: string, orgId: string): boolean {
   return orgId.replace(/^org_/, "") === tenant;
+}
+
+/** The sign-in `beachside board` uses for the org's hosted boards. */
+export type CloudBoardAuth = CloudOrgRequest & {
+  /** True for a person's `beachside login`; false for BEACHSIDE_TOKEN or GitHub Actions OIDC. */
+  person: boolean;
+};
+
+const boardAuths = new WeakMap<Session, Promise<CloudBoardAuth | null>>();
+
+/**
+ * The Beachside Cloud sign-in for org boards, or null when signed out so beachbar's self-hosted
+ * boards stay in use. Signed in without a usable org or address is an error, never a fallback.
+ */
+export function cloudBoardAuth(session: Session): Promise<CloudBoardAuth | null> {
+  let found = boardAuths.get(session);
+
+  if (!found) {
+    found = resolveCloudBoardAuth(session);
+    boardAuths.set(session, found);
+  }
+
+  return found;
+}
+
+async function resolveCloudBoardAuth(session: Session): Promise<CloudBoardAuth | null> {
+  const state = await configuredCloudBroker(session);
+
+  if (state.kind === "signed_out") return null;
+
+  if (state.kind === "origin_mismatch")
+    throw new CliError(
+      "UNAUTHENTICATED",
+      `Signed in to ${state.signedInUrl}, not ${state.requestedUrl}`,
+      `${signInHint} to sign in to ${state.requestedUrl}, or unset BEACHSIDE_CLOUD_URL`,
+    );
+
+  if (state.kind === "no_org")
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "No active Beachside Cloud org, so there are no org boards to use",
+      "pick one with `beachside org use <slug>`",
+    );
+
+  const { auth } = state;
+
+  if (auth.kind === "github_oidc") {
+    let token: string;
+
+    try {
+      token = await auth.provider.token();
+    } catch (cause) {
+      throw githubOidcError(cause, auth.url, session.ctx.env.BEACHSIDE_ORG?.trim() || undefined);
+    }
+
+    registerSecret(token);
+
+    return { url: state.url, orgId: state.orgId, token, person: false };
+  }
+
+  return {
+    url: state.url,
+    orgId: state.orgId,
+    token: await readToken(session, auth.config),
+    person: !session.ctx.env.BEACHSIDE_TOKEN?.trim(),
+  };
 }
