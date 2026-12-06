@@ -5,7 +5,6 @@
   "packages/providers/e2b",
   "packages/providers/boxd",
   "packages/providers/boat",
-  "packages/providers/runloop",
   "packages/providers/freestyle",
   "packages/providers/archil",
   "packages/providers/exe-dev",

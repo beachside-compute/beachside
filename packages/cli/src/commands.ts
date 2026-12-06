@@ -3031,7 +3031,7 @@ async function streamExec(
   const { out, signal } = session.ctx;
   const seconds = input.deadlineSeconds ?? defaultTimeoutSeconds;
 
-  // Bytes keep the command's own encoding; text-only transports (Boat, Runloop) still stream.
+  // Bytes keep the command's own encoding; text-only transports (Boat) still stream.
   const running =
     (await startStream(box, input, signal, "bytes")) ??
     (await startStream(box, input, signal, "text"));

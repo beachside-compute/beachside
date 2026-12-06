@@ -24,7 +24,6 @@ beforeEach(async () => {
   await mkdir(scope, { recursive: true });
   await symlink(join(import.meta.dir, "..", "..", "providers", "boxd"), join(scope, "boxd"));
   await symlink(join(import.meta.dir, "..", "..", "providers", "boat"), join(scope, "boat"));
-  await symlink(join(import.meta.dir, "..", "..", "providers", "runloop"), join(scope, "runloop"));
   await symlink(
     join(import.meta.dir, "..", "..", "providers", "freestyle"),
     join(scope, "freestyle"),
@@ -58,20 +57,18 @@ test("provider order and status marks follow the docs and the support matrix", (
     "upstash-box",
     "render",
     "boat",
-    "runloop",
     "exe-dev",
     "vercel",
     "modal",
   ]);
   expect(
     providers.filter((provider) => provider.experimental).map((provider) => provider.id),
-  ).toEqual(["boat", "runloop", "exe-dev", "vercel", "modal"]);
+  ).toEqual(["boat", "exe-dev", "vercel", "modal"]);
   expect(statusMark(descriptor("archil")!)).toBe("");
   expect(statusMark(descriptor("upstash-box")!)).toBe("");
   expect(statusMark(descriptor("render")!)).toBe("");
   expect(statusMark(descriptor("vercel")!)).toBe("experimental");
   expect(statusMark(descriptor("boat")!)).toBe("experimental");
-  expect(statusMark(descriptor("runloop")!)).toBe("experimental; winding down");
   expect(statusMark(descriptor("exe-dev")!)).toBe("experimental");
   expect(statusMark(descriptor("modal")!)).toBe("experimental");
 });
@@ -124,36 +121,6 @@ test("environment-only Boat setup needs only a key", async () => {
   );
 
   expect(bound.name).toBe("boat");
-});
-
-test("environment-only Runloop setup needs only a key and can opt into blocked egress", async () => {
-  const env = { HOME: home, RUNLOOP_API_KEY: "key" };
-
-  expect(missingEnv(await setupOf("runloop"), env)).toEqual([]);
-  expect(
-    (await resolveProfile({ provider: "runloop" }, await loadConfig(undefined, env), env, home))
-      .config,
-  ).toEqual({});
-
-  const ready = { ...env, RUNLOOP_NETWORK: "blocked" };
-
-  const profile = await resolveProfile(
-    { provider: "runloop" },
-    await loadConfig(undefined, ready),
-    ready,
-    home,
-  );
-
-  expect(profile.config).toEqual({ network: "blocked" });
-
-  const bound = await loadAdapter(
-    profile,
-    home,
-    ready,
-    new SecretReader(ready, new AbortController().signal),
-  );
-
-  expect(bound.name).toBe("runloop");
 });
 
 test("environment-only Freestyle setup needs only a key and can opt into blocked egress", async () => {

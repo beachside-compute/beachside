@@ -17,7 +17,6 @@ const packages = [
   ["@beachside/modal", "packages/providers/modal"],
   ["@beachside/boxd", "packages/providers/boxd"],
   ["@beachside/boat", "packages/providers/boat"],
-  ["@beachside/runloop", "packages/providers/runloop"],
   ["@beachside/freestyle", "packages/providers/freestyle"],
   ["@beachside/archil", "packages/providers/archil"],
   ["@beachside/exe-dev", "packages/providers/exe-dev"],
@@ -83,7 +82,6 @@ async function pack(directory) {
       "@beachside/e2b",
       "@beachside/boxd",
       "@beachside/boat",
-      "@beachside/runloop",
       "@beachside/freestyle",
       "@beachside/archil",
       "@beachside/exe-dev",
@@ -291,26 +289,6 @@ async function flow() {
   await box.readFile("/home/user/file");
   await box.destroy(); await client.close();
   return { preserve };
-}
-void flow;
-`;
-  else if (mode === "runloop")
-    source = `
-import { Beachside, Image } from "beachside";
-import { runloopAdapter } from "@beachside/runloop";
-async function flow() {
-  const client = await Beachside.connect({ adapter: runloopAdapter, config: { resources: { vcpus: 2 }, lifecycle: { idleSeconds: 600 } }, credentials: { apiKey: "fixture" } });
-  const box = await client.sandboxes.create({ environment: Image.prepared("runloop-default"), networkPolicy: "blocked" });
-  const { snapshot } = await box.snapshot();
-  const restored = await snapshot.restore();
-  const preview = await restored.preview(3000);
-  const url: string = preview.url;
-  await box.suspend(); await box.resume();
-  await box.exec(["true"]);
-  await box.writeFile("/home/user/file", new Uint8Array([0,255]), { overwrite: true });
-  await box.readFile("/home/user/file");
-  await snapshot.delete(); await restored.destroy(); await box.destroy(); await client.close();
-  return { url };
 }
 void flow;
 `;
@@ -1249,29 +1227,6 @@ console.log("Packed Boat imports and local validation passed without provider IO
 
   for (const runtime of ["node", "bun"])
     console.log(`${runtime}: ${run(runtime, ["consumer.mjs"], boat)}`);
-
-  const runloop = join(temporary, "runloop-consumer");
-  await consumer(
-    runloop,
-    { ...sdkDeps, "@beachside/runloop": archiveOverrides["@beachside/runloop"] },
-    archiveOverrides,
-    `
-import { Beachside } from "beachside";
-import { runloopAdapter } from "@beachside/runloop";
-if (runloopAdapter.name !== "runloop") throw Error("External adapter identity mismatch");
-if (runloopAdapter.config.parse({}).network !== "internet") throw Error("Egress must default to internet");
-try {
-  await Beachside.connect({ adapter: runloopAdapter, config: { lifecycle: { lifetimeSeconds: 600, idleSeconds: 300 } }, credentials: { apiKey: "fixture" } });
-  throw Error("Invalid configuration accepted");
-} catch (error) { if (error.code !== "INVALID_ARGUMENT") throw error; }
-console.log("Packed Runloop imports and local validation passed without provider IO");
-`,
-  );
-  await checkTypes(runloop, "runloop");
-  inspectGraph(runloop, ["beachside", "@beachside/runloop"]);
-
-  for (const runtime of ["node", "bun"])
-    console.log(`${runtime}: ${run(runtime, ["consumer.mjs"], runloop)}`);
 
   const freestyle = join(temporary, "freestyle-consumer");
   await consumer(
