@@ -75,6 +75,10 @@ Signed in with an org chosen, the CLI stores sandbox, image and snapshot records
 - **Usage.** The confirm also carries the sandbox's size (`resources`: vCPUs and memory, as the provider reports it, else as the profile requests it) and the provider's region label when known, so the dashboard can estimate cost from list prices. `beachside suspend <name>` and `beachside resume <name>` record `suspended` and `created`, so time asleep is not counted. If the provider confirms but Beachside Cloud cannot record the change, the command fails naming the sandbox and its provider state; run the same command again once Cloud is reachable to record it. The SDK reports the same fields (the size from `SandboxInfo.resources`, else the adapter config's `resources`; the region from the provider reference, else the create request's or the adapter config's `region`), and a confirmed `box.suspend()` or `box.resume()` on a sandbox it created.
 - **Outage behavior.** If Beachside Cloud is unreachable, `ls`, creates and lookups without a [recent cached copy](#cached-lookups) fail cleanly after retries and tell you how to use local state (`--state-dir` or `"state": { "kind": "fs" }`). `beachside rm` destroys the sandbox at the provider first and then deletes the Cloud record; if the Cloud delete fails after the provider destroy succeeds, it reports that the sandbox was destroyed and tells you to retry `beachside rm --force <name>` or `beachside archive <name>` once Cloud is reachable.
 
+### Org boards
+
+Signed in, `beachside board` and `create --board` use the org's hosted message boards instead of your beachbar config: `beachside create --board fix-auth` puts a sandbox on the org's `fix-auth` board and `beachside board tui fix-auth` opens it as you. See [Agent message boards](/docs/cli/boards/#org-boards).
+
 ### Cost estimates
 
 The dashboard's Usage page multiplies each sandbox's running hours by its size and the provider's list price. That only works for providers that bill on the size a running sandbox is allocated: Archil, Daytona, E2B and Freestyle.

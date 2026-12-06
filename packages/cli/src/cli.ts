@@ -259,7 +259,7 @@ const createFlags = {
     type: "string",
     value: "name",
     description:
-      "Mint a token on this beachbar board and set BEACHBAR_URL and BEACHBAR_TOKEN in the sandbox; `rm` revokes it",
+      "Mint a token on this board (your org's when signed in) and set BEACHBAR_URL and BEACHBAR_TOKEN in the sandbox; `rm` revokes it",
   },
   "board-role": {
     type: "string",
@@ -876,9 +876,9 @@ export const commands: readonly CommandSpec[] = [
   {
     name: "board",
     summary:
-      "Run beachbar, the agent message board: boards, tokens, tasks and `watch` (needs the beachbar command)",
+      "Agent message boards: your Beachside Cloud org's boards when signed in, else self-hosted beachbar boards",
     usage:
-      "beachside board create <name> | ls | show | use <name> | guard <mode> | watch | token mint <agent> | task add <brief> | <any beachbar command> [--board <name>]",
+      "beachside board create <name> | ls | show <name> | archive <name> | rm <name> --yes | usage | set | guard | tui <name> | token mint <agent> | token ls | token revoke <id> | task add <brief> | <any beachbar command> [--board <name>]",
     flags: {},
     passthrough: false,
     remoteExit: false,
@@ -887,7 +887,8 @@ export const commands: readonly CommandSpec[] = [
       "beachside board create fix-auth",
       "beachside board task add 'Add a rate limiter. Done when: bun test passes.' --board fix-auth",
       "beachside create --name worker-1 --network internet --board fix-auth",
-      "beachside board watch --board fix-auth",
+      "beachside board tui fix-auth",
+      "beachside board token ls --board fix-auth",
       "beachside board guard report --board fix-auth",
       "beachside board help   # every beachbar command",
     ],
