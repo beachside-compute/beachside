@@ -3,7 +3,8 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { basename, join, resolve } from "node:path";
 import type { Json } from "@beachside/adapter";
 import { z } from "zod";
-import { callCloud, offlineCloudOrgTarget, resolveCloudOrgRequest } from "./cloud";
+import { offlineCloudOrgTarget, resolveCloudOrgRequest } from "./cloud-auth";
+import { callCloud } from "./cloud-http";
 import {
   cacheHome,
   expandHome,

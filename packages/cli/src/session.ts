@@ -1,6 +1,7 @@
 import type { BeachsideClient, SandboxHandle } from "beachside";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
-import { cloudStateClient, cloudStateTarget, requireCloudStateClient } from "./cloud";
+import { cloudStateTarget } from "./cloud-auth";
+import { cloudStateClient, requireCloudStateClient } from "./cloud-state";
 import { CloudStateStore } from "./cloud-store";
 import { loadOrgConfig, readCachedOrgConfigState, type OrgConfigState } from "./org-config";
 import { CliError, registerSecret, type Output } from "./output";
