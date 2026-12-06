@@ -1027,6 +1027,9 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
               `Render sandbox ${reference.nativeId} was not found`,
             );
 
+          if (current.status === "suspended" || current.status === "suspending")
+            heldSandboxes.add(current.id);
+
           return toSandboxInfo(current, reference);
         },
 
@@ -1098,7 +1101,14 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
         exec: {
           finiteStdin: "bytes",
           async prepare(input) {
-            checkSandboxRef(input.sandbox);
+            const id = checkSandboxRef(input.sandbox);
+
+            if (heldSandboxes.has(id))
+              throw new AdapterError(
+                "CONFLICT",
+                "Render sandbox is suspended; resume it before running commands",
+              );
+
             checkEnv(input.env);
 
             if (input.command.kind === "argv" && input.command.argv.length === 0)
