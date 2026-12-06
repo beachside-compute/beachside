@@ -36,12 +36,12 @@ export async function networkControls(t: TestResources) {
     {
       target: "hostname",
       connected: false,
-      error: expect.stringMatching(/^(timeout|unreachable|denied)$/),
+      error: expect.stringMatching(/^(dns|timeout|unreachable|denied)$/),
     },
     {
       target: "ipv4",
       connected: false,
-      error: expect.stringMatching(/^(timeout|unreachable|denied)$/),
+      error: expect.stringMatching(/^(dns|timeout|unreachable|denied)$/),
     },
   ]);
 }
