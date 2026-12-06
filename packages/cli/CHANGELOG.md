@@ -1,5 +1,18 @@
 # @beachside/cli
 
+## 0.26.0
+
+### Minor Changes
+
+- [#323](https://github.com/beachside-compute/beachside/pull/323) [`e32b29b`](https://github.com/beachside-compute/beachside/commit/e32b29b716a35bcf5b0c0d688e0db5084c315d2a) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside board` and `create --board` use your Beachside Cloud org's hosted boards when the CLI is signed in, with no local setup and nothing saved to disk. `create --board <name>` mints the sandbox's token through the cloud API and `rm`, `run` and `gc` revoke it there; `board ls`, `show`, `create`, `archive`, `rm`, `usage`, `set`, `guard` and `token mint|ls|revoke` call the cloud API; `board tui <name>` and beachbar's agent commands (`task add`, `post`, `read`, ...) run as you with a 12-hour session token that is revoked when the command ends. Words with no hosted equivalent (`use`, `login`, `mcp`, `token renew`) fail and say so. Signed out, `beachside board` still runs beachbar against your self-hosted boards, and `board tui <name>` is new there too, as `watch --board <name>`.
+
+### Patch Changes
+
+- [#324](https://github.com/beachside-compute/beachside/pull/324) [`ed176a9`](https://github.com/beachside-compute/beachside/commit/ed176a9ffb0b74ab04dcdffa26387f8ff0b6fd3f) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Mark Archil supported and Vercel experimental in `beachside providers` and `init`, matching the provider support matrix.
+- Updated dependencies []:
+  - @beachside/adapter@0.26.0
+  - beachside@0.26.0
+
 ## 0.25.0
 
 ### Minor Changes
