@@ -1477,7 +1477,6 @@ describe("beachside CLI against the fake provider", () => {
         "upstash-box",
         "render",
         "boat",
-        "runloop",
         "exe-dev",
         "vercel",
         "modal",
@@ -1547,7 +1546,6 @@ describe("beachside CLI against the fake provider", () => {
       expect(text).not.toMatch(/^render\s.*experimental/m);
       expect(text).toMatch(/^vercel\s.*\(experimental\)$/m);
       expect(text).toMatch(/^boat\s.*\(experimental\)$/m);
-      expect(text).toMatch(/^runloop\s.*\(experimental; winding down\)$/m);
       expect(text).toMatch(/^exe-dev\s.*\(experimental\)$/m);
       expect(text).toMatch(/^modal\s.*\(experimental\)$/m);
 
@@ -1562,14 +1560,12 @@ describe("beachside CLI against the fake provider", () => {
         "upstash-box",
         "render",
         "boat",
-        "runloop",
         "exe-dev",
         "vercel",
         "modal",
       ]);
       expect(rows.find((row: { id: string }) => row.id === "archil").experimental).toBe(false);
       expect(rows.find((row: { id: string }) => row.id === "vercel").experimental).toBe(true);
-      expect(rows.find((row: { id: string }) => row.id === "runloop").note).toBe("winding down");
       expect(rows.find((row: { id: string }) => row.id === "boxd").note).toBeNull();
     });
 

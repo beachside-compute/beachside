@@ -33,7 +33,6 @@ for (const name of [
   "@beachside/vercel",
   "@beachside/boxd",
   "@beachside/boat",
-  "@beachside/runloop",
   "@beachside/freestyle",
   "@beachside/archil",
   "@beachside/exe-dev",
@@ -127,14 +126,6 @@ cases.push({
   overrides: [adapterName],
   runtime: `import { boatAdapter } from "@beachside/boat"; if (boatAdapter.name !== "boat") throw Error("Unexpected adapter");`,
   types: `import { boatAdapter } from "@beachside/boat"; const name: string = boatAdapter.name; void name;`,
-});
-
-cases.push({
-  name: "runloop",
-  packageName: "@beachside/runloop",
-  overrides: [adapterName],
-  runtime: `import { runloopAdapter } from "@beachside/runloop"; if (runloopAdapter.name !== "runloop") throw Error("Unexpected adapter");`,
-  types: `import { runloopAdapter } from "@beachside/runloop"; const name: string = runloopAdapter.name; void name;`,
 });
 
 cases.push({

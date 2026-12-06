@@ -54,7 +54,6 @@ const labels = new Map([
   ["e2b", "E2B"],
   ["vercel", "Vercel"],
   ["boat", "Boat"],
-  ["runloop", "Runloop"],
   ["archil", "Archil"],
   ["exe-dev", "exe.dev"],
   ["modal", "Modal"],

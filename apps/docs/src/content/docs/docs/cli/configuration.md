@@ -38,7 +38,6 @@ Set `BEACHSIDE_PROVIDER` (or pass `--provider`) and the provider's own variables
 | `freestyle`   | `FREESTYLE_API_KEY`; optional `FREESTYLE_NETWORK`                                                                                                                    |
 | `daytona`     | `DAYTONA_API_KEY`, `DAYTONA_TARGET`                                                                                                                                  |
 | `boat`        | `BOAT_API_KEY` (experimental)                                                                                                                                        |
-| `runloop`     | `RUNLOOP_API_KEY` (experimental; winding down); optional `RUNLOOP_NETWORK`                                                                                           |
 | `e2b`         | `E2B_API_KEY`                                                                                                                                                        |
 | `archil`      | `ARCHIL_API_KEY`; optional `ARCHIL_REGION` (`aws-us-east-1` by default, `aws-us-west-2` or `aws-eu-west-1`) and `ARCHIL_NETWORK` (`archil-managed` on the Free plan) |
 | `exe-dev`     | `EXE_API_KEY` (experimental)                                                                                                                                         |

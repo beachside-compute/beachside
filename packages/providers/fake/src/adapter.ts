@@ -155,7 +155,7 @@ export function createFakeAdapter(options: {
   /**
    * Stream seeded exec fixtures as sustained byte processes. The output arrives at start; the
    * process then stays running for `holdMs` (default 0) unless it is terminated, which exits 143.
-   * `textOnly` streams decoded text without declaring byte output, like Boat or Runloop.
+   * `textOnly` streams decoded text without declaring byte output, like Boat.
    */
   processes?: { holdMs?: number; textOnly?: boolean };
   /** Fork running sandboxes natively: the fork copies the source's image, files and env. */

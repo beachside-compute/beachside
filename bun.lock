@@ -46,7 +46,6 @@
         "@beachside/freestyle": "workspace:*",
         "@beachside/modal": "workspace:*",
         "@beachside/render": "workspace:*",
-        "@beachside/runloop": "workspace:*",
         "@beachside/upstash-box": "workspace:*",
         "@beachside/vercel": "workspace:*",
         "@playwright/test": "1.65.0",
@@ -111,7 +110,6 @@
         "@beachside/freestyle": "workspace:*",
         "@beachside/modal": "workspace:*",
         "@beachside/render": "workspace:*",
-        "@beachside/runloop": "workspace:*",
         "@beachside/vercel": "workspace:*",
         "@clack/prompts": "1.9.0",
       },
@@ -244,17 +242,6 @@
         "beachside": "workspace:*",
       },
     },
-    "packages/providers/runloop": {
-      "name": "@beachside/runloop",
-      "version": "0.26.0",
-      "dependencies": {
-        "@beachside/adapter": "workspace:*",
-        "zod": "4.6.6",
-      },
-      "devDependencies": {
-        "beachside": "workspace:*",
-      },
-    },
     "packages/providers/upstash-box": {
       "name": "@beachside/upstash-box",
       "version": "0.26.0",
@@ -312,7 +299,6 @@
         "@beachside/exe-dev": "workspace:*",
         "@beachside/freestyle": "workspace:*",
         "@beachside/render": "workspace:*",
-        "@beachside/runloop": "workspace:*",
         "@beachside/upstash-box": "workspace:*",
         "@beachside/vercel": "workspace:*",
       },
@@ -450,8 +436,6 @@
     "@beachside/modal": ["@beachside/modal@workspace:packages/providers/modal"],
 
     "@beachside/render": ["@beachside/render@workspace:packages/providers/render"],
-
-    "@beachside/runloop": ["@beachside/runloop@workspace:packages/providers/runloop"],
 
     "@beachside/upstash-box": ["@beachside/upstash-box@workspace:packages/providers/upstash-box"],
 

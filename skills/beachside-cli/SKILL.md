@@ -1,6 +1,6 @@
 ---
 name: beachside-cli
-description: Create, use and clean up cloud sandboxes from the shell with the `beachside` CLI (boxd, Freestyle, Daytona, E2B, Boat, Runloop, Archil, exe.dev (exe-dev), Render (render), Vercel, Modal, Upstash Box (upstash-box)). Use when you need an isolated machine to run untrusted or generated code, try a build or test in a clean environment, or manage sandboxes someone created with beachside; prefer it over provider-specific CLIs.
+description: Create, use and clean up cloud sandboxes from the shell with the `beachside` CLI (boxd, Freestyle, Daytona, E2B, Boat, Archil, exe.dev (exe-dev), Render (render), Vercel, Modal, Upstash Box (upstash-box)). Use when you need an isolated machine to run untrusted or generated code, try a build or test in a clean environment, or manage sandboxes someone created with beachside; prefer it over provider-specific CLIs.
 ---
 
 # Use sandboxes with the beachside CLI
@@ -65,7 +65,7 @@ beachside rm --json job-1
 - Give sandboxes a `--name` so you can find them again; names are lowercase letters, digits and dashes. `--if-not-exists` reuses a live sandbox with that name instead of failing.
 - `exec` takes an argv after `--`; no shell runs. Use `sh` only when you need pipes, redirects or `&&`. For a script that starts with `-`, put it after `--`: `beachside sh job-1 -- '-n ...'`.
 - `--env K=V` (repeatable), `--env-file <path>`, `--cwd`, `--stdin` or `--stdin-file <path>` (no size limit on Daytona, E2B and Vercel, where it streams and can stay open; other providers take at most 1 MiB), `--timeout 30s|5m|1h`, `--max-output 1m`.
-- Without `--json`, output streams live on every provider (Boat and Runloop as UTF-8 text). With `--json` it is always captured into the one document, limited by `--max-output`.
+- Without `--json`, output streams live on every provider (Boat as UTF-8 text). With `--json` it is always captured into the one document, limited by `--max-output`.
 - On `create`, `--env K=V` and `--env-file <path>` set variables for every later `exec`/`sh` in that sandbox; a command's own `--env` wins. For a secret, pass `--env NAME` (no value) to copy it from your environment instead of typing it. Values are never stored or printed. Providers that cannot keep sandbox variables (boxd) fail with exit 4 and `UNSUPPORTED` before creating anything; pass `--env` on each `exec` there. On `run`, `--env` applies to its one command and works everywhere.
 - `--ttl 30m|2h` on `create` or `run` sets how long the provider keeps that sandbox before removing it, a backstop if you are interrupted before `rm`. Without it the profile's lifetime applies (15 minutes by default), so pass a longer `--ttl` for long jobs and keep it above `--timeout`. A provider that cannot apply it fails with exit 4 and `UNSUPPORTED` before creating anything.
 - `--retry 5m` on `create` or `run` keeps trying, with growing waits, while the provider refuses before creating anything (exit 7: rate limit, capacity, unavailable). It never retries an unknown outcome (exit 6). Use it when many jobs start at once.

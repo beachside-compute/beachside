@@ -14,7 +14,6 @@ const provider = z.enum([
   "e2b",
   "boxd",
   "vercel",
-  "runloop",
   "freestyle",
   "archil",
   "exe-dev",

@@ -107,7 +107,7 @@ steps:
 
 The first job builds the cache: it pushes the checkout, runs `npm ci` in it, snapshots the sandbox, then runs the tests. Later jobs restore that snapshot, push the checkout on top, and go straight to the tests. A lockfile change is a new cache key, so the next job rebuilds it. A cache older than its `maxAge` (7 days by default) is rebuilt too, and the old snapshot is deleted once the new one exists.
 
-The cache records live in the state folder, which starts empty on a hosted runner, so `actions/cache` carries them between jobs. Its key changes every run so the newest records are always saved. On providers that label snapshots (Runloop), a runner with an empty state folder finds the cache by its label, and the `actions/cache` step can go.
+The cache records live in the state folder, which starts empty on a hosted runner, so `actions/cache` carries them between jobs. Its key changes every run so the newest records are always saved. On providers that label snapshots natively, a runner with an empty state folder finds the cache by its label, and the `actions/cache` step can go.
 
 Snapshots stay on the provider until deleted, and some providers charge for storage. To prune stale caches, add `beachside setup cache prune` after the `actions/cache` step, so it sees the same records. `beachside setup cache ls` and `setup cache rm <setup>` manage caches by hand. See [Cache a setup](/docs/cli/setup/#cache-a-setup) for the details.
 
