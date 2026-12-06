@@ -15,6 +15,7 @@ import {
   assertResourceScope,
   DEFAULT_LIFETIME_SECONDS,
   defineAdapter,
+  listedLabels,
   listedTime,
   MountSpec as MountSpecSchema,
   Preserve,
@@ -170,10 +171,12 @@ const Configuration = z
     resources: ResourceMinimums.optional(),
     lifecycle: z
       .strictObject({
-        /** Each powered-on session's budget (`max_ttl_seconds`); expiry pauses the sandbox. */
+        /** Each powered-on session's budget (`max_ttl_seconds`). */
         lifetimeSeconds: Lifetime.default(DEFAULT_LIFETIME_SECONDS),
-        /** Pause after this long without a process connection; omitted, idle expiry is off. */
+        /** Pause or delete after this long without a process connection; omitted, idle expiry is off. */
         idleSeconds: Lifetime.optional(),
+        /** What happens when either TTL runs out: `"pause"` (default) or `"delete"`. */
+        onTimeout: z.enum(["pause", "delete"]).optional(),
         suspension: z
           .strictObject({
             /** `filesystem+memory` pauses; `filesystem` stops and later cold-boots. */
@@ -215,6 +218,28 @@ const Id = z
 
 const Name = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
 
+/** Archil label limits: up to 32 entries, keys 1-63 of `A-Za-z0-9._/:-`, values at most 256 UTF-8 bytes. */
+const Labels = z
+  .record(
+    z
+      .string()
+      .min(1)
+      .max(63)
+      .regex(/^[A-Za-z0-9._/:-]+$/),
+    z
+      .string()
+      .refine((value) => Buffer.byteLength(value, "utf8") <= 256, "Label exceeds 256 bytes"),
+  )
+  .refine((labels) => Object.keys(labels).length <= 32, "At most 32 labels");
+
+function checkLabels(labels: Record<string, string> | undefined): void {
+  if (labels && !Labels.safeParse(labels).success)
+    throw new AdapterError(
+      "INVALID_ARGUMENT",
+      "Archil labels allow at most 32 entries, keys 1 to 63 of A-Za-z0-9._/:- and values up to 256 bytes",
+    );
+}
+
 /** The control plane's sandbox record; unknown fields pass through to the SDK. */
 const Wire = z.looseObject({
   sandbox_id: Id,
@@ -224,7 +249,9 @@ const Wire = z.looseObject({
   mem_size_mib: z.number(),
   max_ttl_seconds: z.number().optional(),
   idle_ttl_seconds: z.number().optional(),
+  on_timeout: z.enum(["pause", "delete"]).optional(),
   base_image: z.string().max(1024).optional(),
+  labels: z.record(z.string(), z.string()).optional(),
   mounts: z
     .array(
       z.looseObject({
@@ -251,14 +278,16 @@ type CreateBody = {
   mem_size_mib: number;
   max_ttl_seconds: number;
   idle_ttl_seconds: number;
+  on_timeout?: "pause" | "delete";
   image_id?: string;
   base_image?: string;
+  labels?: Record<string, string>;
   env?: Record<string, string>;
   network?: { egress: { default: "deny"; allow?: string[] } };
   mounts?: NativeMount[];
 };
 
-type ForkBody = { name: string; checkpoint: string };
+type ForkBody = { name: string; checkpoint: string; labels?: Record<string, string> };
 
 type ImageRequest = { source: string; registry_auth?: { username: string; password: string } };
 
@@ -675,11 +704,14 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
         return wire.data.status === "deleted" ? null : wire.data;
       };
 
-      /** Every sandbox in the region, oldest first; Archil has no filter or pagination. */
-      const listAll = async (ctx: ReadContext): Promise<Wire[]> => {
+      /** Sandboxes in the region, oldest first; optionally filtered by exact name. */
+      const listAll = async (ctx: ReadContext, name?: string): Promise<Wire[]> => {
+        const path =
+          name !== undefined ? `/api/sandboxes?name=${encodeURIComponent(name)}` : "/api/sandboxes";
+
         const data = z
           .looseObject({ sandboxes: z.array(z.unknown()).max(100_000).optional() })
-          .safeParse(await read("GET", "/api/sandboxes", ctx));
+          .safeParse(await read("GET", path, ctx));
 
         if (!data.success) throw new AdapterError("UNAVAILABLE", "Archil sandbox list is invalid");
 
@@ -691,7 +723,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
       };
 
       const findByName = async (name: string, ctx: ReadContext): Promise<Wire | null> => {
-        const matches = (await listAll(ctx)).filter((wire) => wire.name === name);
+        const matches = (await listAll(ctx, name)).filter((wire) => wire.name === name);
 
         if (matches.length > 1)
           throw new AdapterError("CONFLICT", "Archil returned several sandboxes for one name");
@@ -760,6 +792,9 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           : null;
       };
 
+      const timeoutAction = (wire: Wire) =>
+        wire.on_timeout === "delete" ? ("destroy" as const) : ("suspend" as const);
+
       const observation = (wire: Wire, ref: SandboxReference | null): SandboxInfo => ({
         reference: ref,
         state: state(wire.status),
@@ -774,13 +809,18 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
                 reason: `Archil reports a ${wire.max_ttl_seconds ?? "default"}s session budget, not the session deadline`,
               }
             : { status: "none" },
-        idleStop: {
-          status: "known",
-          value:
-            wire.idle_ttl_seconds && wire.idle_ttl_seconds > 0
-              ? { seconds: wire.idle_ttl_seconds, action: "suspend" }
-              : null,
-        },
+        idleStop:
+          wire.idle_ttl_seconds && wire.idle_ttl_seconds > 0
+            ? wire.on_timeout === "delete"
+              ? {
+                  status: "unknown",
+                  reason: `Archil deletes the sandbox after ${wire.idle_ttl_seconds}s idle`,
+                }
+              : {
+                  status: "known",
+                  value: { seconds: wire.idle_ttl_seconds, action: "suspend" },
+                }
+            : { status: "known", value: null },
         resources:
           wire.vcpu_count > 0 && Number.isSafeInteger(wire.mem_size_mib) && wire.mem_size_mib > 0
             ? { status: "known", value: { vcpus: wire.vcpu_count, memoryMiB: wire.mem_size_mib } }
@@ -788,14 +828,19 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
       });
 
       /** A running sandbox's deadline right after a timeout, resume or start this adapter sent. */
-      const renewed = (info: SandboxInfo, sent: number, seconds: number): SandboxInfo =>
+      const renewed = (
+        info: SandboxInfo,
+        sent: number,
+        seconds: number,
+        action: "suspend" | "destroy" = "suspend",
+      ): SandboxInfo =>
         info.state === "running"
           ? {
               ...info,
               expires: {
                 status: "known",
                 at: new Date(sent + seconds * 1000).toISOString(),
-                action: "suspend",
+                action,
                 scope: "running-session",
               },
             }
@@ -1744,10 +1789,14 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           idle_ttl_seconds: config.lifecycle.idleSeconds ?? 0,
         };
 
+        if (config.lifecycle.onTimeout) body.on_timeout = config.lifecycle.onTimeout;
+
         if (input.image.kind === "prepared") body.image_id = input.image.value;
         else body.base_image = input.image.value;
 
         if (input.env && Object.keys(input.env).length) body.env = input.env;
+
+        if (input.labels && Object.keys(input.labels).length) body.labels = input.labels;
 
         // Omitted, Archil leaves egress open on paid plans; Free plans refuse any policy.
         if (input.networkPolicy === "blocked") body.network = { egress: { default: "deny" } };
@@ -1786,7 +1835,9 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           executionIdentity: unknownSandboxFacts().execution,
           connections: "dropped" as const,
           observation:
-            sentAt !== undefined && budget && budget > 0 ? renewed(info, sentAt, budget) : info,
+            sentAt !== undefined && budget && budget > 0
+              ? renewed(info, sentAt, budget, timeoutAction(wire))
+              : info,
         };
       };
 
@@ -1829,8 +1880,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
                 `This Archil connection creates sandboxes in ${config.region}`,
               );
 
-            if (input.labels && Object.keys(input.labels).length)
-              throw new AdapterError("UNSUPPORTED", "Archil sandboxes carry no labels");
+            checkLabels(input.labels);
 
             if (input.requirements && input.mounts?.length)
               throw new AdapterError(
@@ -1901,8 +1951,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
               id: wire.sandbox_id,
               state: state(wire.status),
               reference: listedReference(wire),
-              // Archil sandboxes carry no labels.
-              labels: null,
+              labels: listedLabels(wire.labels, () => false),
               createdAt: listedTime(wire.created_at),
             })),
             nextCursor: listed.nextCursor,
@@ -2538,7 +2587,12 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
               requested: { forSeconds: input.forSeconds },
               acknowledged: true,
               observation: wire
-                ? renewed(observation(wire, input.sandbox.reference), sent, input.forSeconds)
+                ? renewed(
+                    observation(wire, input.sandbox.reference),
+                    sent,
+                    input.forSeconds,
+                    timeoutAction(wire),
+                  )
                 : null,
             };
           },
@@ -2659,7 +2713,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
             interruption: "pause",
             execution: "resume",
             independentLifecycle: false,
-            options: {},
+            options: { labels: true },
           },
           async prepare(input, ctx) {
             const source = await requireWire(input.sandbox, ctx);
@@ -2681,6 +2735,11 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
                 "CONFLICT",
                 "Archil sandbox is already being snapshotted or forked",
               );
+
+            if (input.request.labels) {
+              checkLabels(input.request.labels);
+              checkLabels({ ...source.labels, ...input.request.labels });
+            }
 
             // The fork inherits the source's egress, so a custom policy is refused before any effect.
             if (!policyOf(await network(source.sandbox_id, readContext(ctx.signal))))
@@ -2744,10 +2803,15 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
               let resumed = false;
 
               try {
+                const body: ForkBody = { name: token.name, checkpoint };
+
+                if (input.request.labels)
+                  body.labels = { ...paused.wire.labels, ...input.request.labels };
+
                 result = await launch(
                   {
                     path: sandboxPath(source, "/fork"),
-                    body: { name: token.name, checkpoint },
+                    body,
                   },
                   forkToken,
                   ctx,
@@ -2807,7 +2871,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
         },
         snapshotRestore: {
           recovery: { version: 1, token: CreateToken },
-          options: {},
+          options: { labels: true },
           async prepare(input, ctx) {
             if (input.request.resources || input.request.mounts?.length)
               throw new AdapterError(
@@ -2819,6 +2883,11 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
 
             if (holder.status !== "paused" && !stoppedStates.has(holder.status))
               throw new AdapterError("CONFLICT", `Archil snapshot is ${holder.status}, not ready`);
+
+            if (input.request.labels) {
+              checkLabels(input.request.labels);
+              checkLabels({ ...holder.labels, ...input.request.labels });
+            }
 
             if (policyOf(await network(holder.sandbox_id, ctx)) !== input.request.networkPolicy)
               throw new AdapterError(
@@ -2836,10 +2905,14 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
 
             const name = restoreName(ctx.submissionId, holder.sandbox_id);
 
+            const body: ForkBody = { name, checkpoint: holder.checkpoint };
+
+            if (input.request.labels) body.labels = { ...holder.labels, ...input.request.labels };
+
             return launch(
               {
                 path: sandboxPath(holder.sandbox_id, "/fork"),
-                body: { name, checkpoint: holder.checkpoint },
+                body,
               },
               {
                 name,

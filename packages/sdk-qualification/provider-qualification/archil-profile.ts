@@ -61,7 +61,7 @@ const featureIds = Object.keys(features) as (keyof typeof features)[];
 
 export default defineProviderProfile({
   id: "archil",
-  nativeVersion: "disk SDK 1.12.0",
+  nativeVersion: "disk SDK 1.19.0",
   configuredEnvironment: true,
   fileNoClobber: true,
   credentialVariables: ["BEACHSIDE_ARCHIL_API_KEY"],

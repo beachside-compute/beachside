@@ -162,26 +162,29 @@ test("fork pauses the source, forks its checkpoint into a running sandbox and re
   const path = suitePath();
 
   try {
-    const source = await client.sandboxes.create();
+    const source = await client.sandboxes.create({ labels: { team: "core", role: "source" } });
     await source.writeFile(path, Uint8Array.of(1, 2, 3), { overwrite: true });
 
     expect((await source.capabilities()).fork).toMatchObject({
       status: "supported",
-      value: { preserve: "filesystem+memory", execution: "resume", independentLifecycle: false },
+      value: {
+        preserve: "filesystem+memory",
+        execution: "resume",
+        independentLifecycle: false,
+        options: { labels: true },
+      },
     });
 
-    const forked = await source.fork();
+    const forked = await source.fork({ labels: { role: "fork" } });
     expect(forked.id).not.toBe(source.id);
     expect(fixture.sandboxes.get(forked.id)?.parent).toBe(source.id);
     expect(fixture.sandboxes.get(forked.id)?.status).toBe("running");
     expect(fixture.sandboxes.get(source.id)?.status).toBe("running");
+    expect(fixture.sandboxes.get(forked.id)?.labels).toEqual({ team: "core", role: "fork" });
     expect([...(await forked.readFile(path))]).toEqual([1, 2, 3]);
 
-    // Archil applies no labels or lifetime to a fork, so those reject first.
+    // Archil applies no lifetime to a fork, so lifetimeSeconds rejects before any POST.
     const calls = fixture.calls.length;
-    await expect(source.fork({ labels: { a: "b" } })).rejects.toMatchObject({
-      code: "UNSUPPORTED",
-    });
     await expect(source.fork({ lifetimeSeconds: 60 })).rejects.toMatchObject({
       code: "UNSUPPORTED",
     });

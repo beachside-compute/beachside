@@ -1,5 +1,12 @@
 import { afterEach } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  ClientFrameSchema,
+  Exit_Status,
+  Limits,
+  ServerFrameSchema,
+} from "@archildata/api-types/process";
 import { Beachside } from "beachside";
 import { createArchilAdapter } from "./adapter";
 import type { Json } from "@beachside/adapter";
@@ -8,19 +15,21 @@ import { z } from "zod";
 
 /**
  * Deterministic Archil control plane and process runtime. HTTP answers the REST API the
- * adapter calls; the WebSocket speaks `archil.connect.v1` to the official SDK's `Sandbox`.
+ * adapter calls; the WebSocket speaks `archil.connect.v2` to the official SDK's `Sandbox`.
  * Commands run through the local `sh`, so output frames carry the real bytes.
  */
 
-type Frame = { stream: 1 | 2; offset: number; data: Uint8Array };
+type Frame = { stream: "stdout" | "stderr"; offset: number; data: Uint8Array };
+
+type Viewer = { socket: ServerWebSocket<SocketData>; channelId: number };
 
 type FixtureProcess = {
   id: string;
   child: Subprocess<"pipe", "pipe", "pipe">;
   frames: Frame[];
   cursor: number;
-  exit?: { status: string; exit_code?: number };
-  sockets: Set<ServerWebSocket<SocketData>>;
+  exit?: { status: Exit_Status; exitCode?: number };
+  viewers: Set<Viewer>;
   killed: boolean;
   timedOut: boolean;
 };
@@ -34,8 +43,10 @@ export type FixtureSandbox = {
   memory: number;
   maxTtl: number;
   idleTtl: number;
+  onTimeout: string;
   image: string;
   env: Record<string, string>;
+  labels: Record<string, string>;
   network: Json | undefined;
   managed: boolean;
   mounts: Json[];
@@ -59,7 +70,7 @@ type FixtureDisk = {
 
 type FixtureImage = { id: string; source: string; status: string; polls: number };
 
-type SocketData = { sandbox: string; process?: string };
+type SocketData = { sandbox: string; channels: Map<number, string> };
 
 export type Call = { method: string; path: string; body?: Json };
 
@@ -84,13 +95,10 @@ function failure(status: number, code: string, message = `${code} happened`): Re
   });
 }
 
-function frame(value: Frame): Uint8Array {
-  const bytes = new Uint8Array(9 + value.data.byteLength);
-  bytes[0] = value.stream;
-  new DataView(bytes.buffer).setBigUint64(1, BigInt(value.offset));
-  bytes.set(value.data, 9);
+type ServerFrameBody = NonNullable<Parameters<typeof create<typeof ServerFrameSchema>>[1]>["body"];
 
-  return bytes;
+function encodeFrame(channelId: number, body: ServerFrameBody): Uint8Array {
+  return toBinary(ServerFrameSchema, create(ServerFrameSchema, { channelId, body }));
 }
 
 const Text = z.string().optional();
@@ -104,9 +112,11 @@ const Body = z
     mem_size_mib: Count,
     max_ttl_seconds: Count,
     idle_ttl_seconds: Count,
+    on_timeout: Text,
     base_image: Text,
     image_id: Text,
     env: z.record(z.string(), z.string()).optional(),
+    labels: z.record(z.string(), z.string()).optional(),
     network: z.json().optional(),
     mounts: z.array(z.json()).optional(),
     checkpoint: Text,
@@ -119,21 +129,6 @@ const Body = z
 type Body = z.infer<typeof Body>;
 
 const MountRef = z.looseObject({ disk_id: Text });
-
-const Message = z.looseObject({
-  type: z.string(),
-  process_id: Text,
-  offset: Count,
-});
-
-const StartMessage = z.looseObject({
-  command: z.string(),
-  cwd: z.string().nullish(),
-  env: z.record(z.string(), z.string()).nullish(),
-  timeout_seconds: z.number().nullish(),
-});
-
-type StartMessage = z.infer<typeof StartMessage>;
 
 export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
   const sandboxes = new Map<string, FixtureSandbox>();
@@ -160,8 +155,10 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
       mem_size_mib: box.memory,
       max_ttl_seconds: box.maxTtl,
       idle_ttl_seconds: box.idleTtl,
+      on_timeout: box.onTimeout,
       max_concurrent_execs: 32,
       base_image: box.image,
+      labels: box.labels,
       enable_service_ingress: false,
       mounts: box.mounts,
       created_at: box.createdAt,
@@ -183,7 +180,7 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
 
   const disconnect = (box: FixtureSandbox) => {
     for (const proc of box.processes.values())
-      for (const socket of proc.sockets) socket.close(1001, "paused");
+      for (const viewer of proc.viewers) viewer.socket.close(1001, "paused");
   };
 
   const terminate = (box: FixtureSandbox) => {
@@ -216,8 +213,10 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
       memory: from?.memory ?? body.mem_size_mib ?? 2048,
       maxTtl: from?.maxTtl ?? body.max_ttl_seconds ?? 86_400,
       idleTtl: from?.idleTtl ?? body.idle_ttl_seconds ?? 1800,
+      onTimeout: from?.onTimeout ?? body.on_timeout ?? "pause",
       image: from?.image ?? body.base_image ?? body.image_id ?? "node:24-bookworm",
       env: from?.env ?? body.env ?? {},
+      labels: body.labels !== undefined ? { ...body.labels } : { ...from?.labels },
       network: from ? from.network : (nextNetwork ?? body.network),
       managed: from ? from.managed : plan === "free",
       mounts: from ? [] : (body.mounts ?? []),
@@ -246,15 +245,23 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
     const method = request.method;
 
     if (parts[0] === "sandboxes") {
-      if (parts.length === 1 && method === "GET")
+      if (parts.length === 1 && method === "GET") {
+        const nameFilter = url.searchParams.get("name");
+        const prefixFilter = url.searchParams.get("name_prefix");
+
         return json(200, {
           sandboxes: [...sandboxes.values()].flatMap((box) => {
             if (box.account !== account) return [];
+
+            if (nameFilter !== null && box.name !== nameFilter) return [];
+
+            if (prefixFilter !== null && !box.name.startsWith(prefixFilter)) return [];
             advance(box);
 
             return [view(box)];
           }),
         });
+      }
 
       if (parts.length === 1 && method === "POST") {
         const name = body.name ?? "";
@@ -526,27 +533,63 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
     allowSandboxMount: true,
   });
 
-  const send = (socket: ServerWebSocket<SocketData>, value: Json) =>
-    socket.send(JSON.stringify(value));
-
-  const replay = (socket: ServerWebSocket<SocketData>, proc: FixtureProcess, offset: number) => {
-    for (const item of proc.frames)
-      if (item.offset + item.data.byteLength > offset) socket.send(frame(item));
-
-    if (proc.exit) send(socket, { type: "exit", ...proc.exit, cursor: proc.cursor });
+  const sendFrame = (
+    socket: ServerWebSocket<SocketData>,
+    channelId: number,
+    body: ServerFrameBody,
+  ) => {
+    try {
+      socket.send(encodeFrame(channelId, body));
+    } catch {
+      /* Socket closed before frame was sent. */
+    }
   };
 
-  const start = (socket: ServerWebSocket<SocketData>, message: StartMessage) => {
+  const sendOutput = (viewer: Viewer, item: Frame) => {
+    sendFrame(viewer.socket, viewer.channelId, {
+      case: item.stream,
+      value: { offset: BigInt(item.offset), data: item.data },
+    });
+  };
+
+  const replay = (viewer: Viewer, proc: FixtureProcess, offset: number) => {
+    for (const item of proc.frames)
+      if (item.offset + item.data.byteLength > offset) sendOutput(viewer, item);
+
+    if (proc.exit)
+      sendFrame(viewer.socket, viewer.channelId, {
+        case: "exit",
+        value: {
+          status: proc.exit.status,
+          exitCode: proc.exit.exitCode,
+          cursor: BigInt(proc.cursor),
+        },
+      });
+  };
+
+  const start = (
+    socket: ServerWebSocket<SocketData>,
+    channelId: number,
+    message: {
+      command: string;
+      cwd?: string;
+      env: Record<string, string>;
+      timeoutSeconds?: number;
+    },
+  ) => {
     const box = sandboxes.get(socket.data.sandbox);
 
     if (!box || box.status !== "running") {
-      send(socket, { type: "error", error: "sandbox_not_running", message: "not running" });
+      sendFrame(socket, channelId, {
+        case: "error",
+        value: { code: "sandbox_not_running", message: "not running" },
+      });
 
       return;
     }
 
     const child = Bun.spawn(["sh", "-c", message.command], {
-      cwd: message.cwd ?? undefined,
+      cwd: message.cwd || undefined,
       env: {
         ...process.env,
         ...box.env,
@@ -557,57 +600,72 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
       stderr: "pipe",
     });
 
+    const viewer: Viewer = { socket, channelId };
+
     const proc: FixtureProcess = {
       id: randomUUID(),
       child,
       frames: [],
       cursor: 0,
-      sockets: new Set([socket]),
+      viewers: new Set([viewer]),
       killed: false,
       timedOut: false,
     };
 
     box.processes.set(proc.id, proc);
-    socket.data.process = proc.id;
-    send(socket, { type: "started", process_id: proc.id });
+    socket.data.channels.set(channelId, proc.id);
+    sendFrame(socket, channelId, { case: "started", value: { processId: proc.id } });
 
-    const timeout = message.timeout_seconds;
+    const timeout = message.timeoutSeconds;
 
-    if (timeout !== undefined && timeout !== null)
+    if (timeout !== undefined && timeout > 0)
       setTimeout(() => {
         if (proc.exit) return;
         proc.timedOut = true;
         child.kill(9);
       }, timeout * 1000);
 
-    const pump = async (stream: ReadableStream<Uint8Array>, id: 1 | 2) => {
+    const pump = async (stream: ReadableStream<Uint8Array>, id: "stdout" | "stderr") => {
       const reader = stream.getReader();
 
       for (let next = await reader.read(); !next.done; next = await reader.read()) {
         const chunk = next.value;
-        const item = { stream: id, offset: proc.cursor, data: chunk.slice() };
-        proc.cursor += chunk.byteLength;
-        proc.frames.push(item);
 
-        for (const viewer of proc.sockets) viewer.send(frame(item));
+        for (let pos = 0; pos < chunk.byteLength; pos += Limits.MAX_DATA_BYTES) {
+          const slice = chunk.slice(pos, pos + Limits.MAX_DATA_BYTES);
+          const item: Frame = { stream: id, offset: proc.cursor, data: slice };
+          proc.cursor += slice.byteLength;
+          proc.frames.push(item);
+
+          for (const v of proc.viewers) sendOutput(v, item);
+        }
       }
     };
 
-    void Promise.all([pump(child.stdout, 1), pump(child.stderr, 2), child.exited]).then(
-      ([, , code]) => {
-        proc.exit = proc.timedOut
-          ? { status: "timed_out" }
-          : proc.killed
-            ? { status: "cancelled" }
-            : child.signalCode
-              ? // Archil reports a signalled process as exit code -1.
-                { status: "failed", exit_code: -1 }
-              : { status: code === 0 ? "completed" : "failed", exit_code: code };
+    void Promise.all([
+      pump(child.stdout, "stdout"),
+      pump(child.stderr, "stderr"),
+      child.exited,
+    ]).then(([, , code]) => {
+      proc.exit = proc.timedOut
+        ? { status: Exit_Status.TIMED_OUT }
+        : proc.killed
+          ? { status: Exit_Status.CANCELLED }
+          : child.signalCode
+            ? // Archil reports a signalled process as exit code -1.
+              { status: Exit_Status.FAILED, exitCode: -1 }
+            : { status: code === 0 ? Exit_Status.COMPLETED : Exit_Status.FAILED, exitCode: code };
 
-        for (const viewer of proc.sockets)
-          send(viewer, { type: "exit", ...proc.exit, cursor: proc.cursor });
-      },
-    );
+      for (const v of proc.viewers)
+        sendFrame(v.socket, v.channelId, {
+          case: "exit",
+          value: {
+            status: proc.exit.status,
+            exitCode: proc.exit.exitCode,
+            cursor: BigInt(proc.cursor),
+          },
+        });
+    });
   };
 
   const findProcess = (sandbox: string, id: string) => sandboxes.get(sandbox)?.processes.get(id);
@@ -625,13 +683,13 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
         const token = protocols.find((value) => value.startsWith("archil.token."))?.slice(13);
         const sandbox = token ? tokens.get(token) : undefined;
 
-        if (!sandbox || !protocols.includes("archil.connect.v1"))
+        if (!sandbox || !protocols.includes("archil.connect.v2"))
           return new Response("forbidden", { status: 403 });
         tokens.delete(token ?? "");
 
         return bun.upgrade(request, {
-          data: { sandbox },
-          headers: { "Sec-WebSocket-Protocol": "archil.connect.v1" },
+          data: { sandbox, channels: new Map() },
+          headers: { "Sec-WebSocket-Protocol": "archil.connect.v2" },
         })
           ? undefined
           : new Response("upgrade failed", { status: 400 });
@@ -641,55 +699,110 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
     },
     websocket: {
       message(socket, message) {
-        if (message instanceof Uint8Array) {
-          const proc = findProcess(socket.data.sandbox, socket.data.process ?? "");
+        if (!(message instanceof Uint8Array)) return;
+        const decoded = fromBinary(ClientFrameSchema, message);
+        const channelId = decoded.channelId;
+        const { body } = decoded;
 
-          // The child may already have exited; a late frame must not crash the fixture.
-          try {
-            proc?.child.stdin.write(message);
-            void Promise.resolve(proc?.child.stdin.flush()).catch(() => undefined);
-          } catch {
-            // Writing to an exited child raises EPIPE; ignore it like a closed pipe.
+        switch (body.case) {
+          case "start":
+            start(socket, channelId, {
+              command: body.value.command,
+              cwd: body.value.cwd,
+              env: body.value.env,
+              timeoutSeconds:
+                body.value.timeoutSeconds !== undefined
+                  ? Number(body.value.timeoutSeconds)
+                  : undefined,
+            });
+            break;
+          case "attach": {
+            const proc = findProcess(socket.data.sandbox, body.value.processId);
+
+            if (!proc) {
+              sendFrame(socket, channelId, {
+                case: "error",
+                value: { code: "process_not_found", message: "unknown process" },
+              });
+
+              return;
+            }
+
+            const viewer: Viewer = { socket, channelId };
+            socket.data.channels.set(channelId, proc.id);
+            proc.viewers.add(viewer);
+            sendFrame(socket, channelId, { case: "attached", value: { processId: proc.id } });
+            replay(viewer, proc, Number(body.value.offset));
+            break;
           }
 
-          return;
-        }
+          case "stdin": {
+            const procId = socket.data.channels.get(channelId);
+            const proc = procId ? findProcess(socket.data.sandbox, procId) : undefined;
+            const bytes = body.value;
 
-        const raw = JSON.parse(message);
-        const parsed = Message.parse(raw);
+            try {
+              proc?.child.stdin.write(bytes);
+              void Promise.resolve(proc?.child.stdin.flush()).catch(() => undefined);
+            } catch {
+              // Writing to an exited child raises EPIPE; ignore it like a closed pipe.
+            }
 
-        if (parsed.type === "start") start(socket, StartMessage.parse(raw));
-        else if (parsed.type === "attach") {
-          const proc = findProcess(socket.data.sandbox, parsed.process_id ?? "");
-
-          if (!proc) {
-            send(socket, { type: "error", error: "process_not_found", message: "unknown process" });
-            socket.close(1000);
-
-            return;
+            sendFrame(socket, channelId, {
+              case: "windowUpdate",
+              value: { bytes: Math.max(bytes.byteLength, Limits.MIN_DATA_COST) },
+            });
+            break;
           }
 
-          socket.data.process = proc.id;
-          proc.sockets.add(socket);
-          send(socket, { type: "attached", process_id: proc.id });
-          replay(socket, proc, parsed.offset ?? 0);
-        } else if (parsed.type === "kill" || parsed.type === "resize") {
-          const proc = findProcess(socket.data.sandbox, parsed.process_id ?? "");
-
-          if (parsed.type === "kill" && proc && !proc.exit) {
-            proc.killed = true;
-            proc.child.kill(9);
+          case "closeStdin": {
+            const procId = socket.data.channels.get(channelId);
+            const proc = procId ? findProcess(socket.data.sandbox, procId) : undefined;
+            void Promise.resolve(proc?.child.stdin.end()).catch(() => undefined);
+            break;
           }
 
-          send(socket, { type: parsed.type === "kill" ? "killed" : "resized" });
-        } else if (parsed.type === "close_stdin") {
-          const proc = findProcess(socket.data.sandbox, socket.data.process ?? "");
+          case "detach": {
+            const procId = socket.data.channels.get(channelId);
+            socket.data.channels.delete(channelId);
+            const proc = procId ? findProcess(socket.data.sandbox, procId) : undefined;
 
-          void Promise.resolve(proc?.child.stdin.end()).catch(() => undefined);
+            if (proc)
+              for (const v of proc.viewers)
+                if (v.socket === socket && v.channelId === channelId) proc.viewers.delete(v);
+            sendFrame(socket, channelId, { case: "detached", value: {} });
+            break;
+          }
+
+          case "kill": {
+            const proc = findProcess(socket.data.sandbox, body.value.processId);
+
+            if (proc && !proc.exit) {
+              proc.killed = true;
+              proc.child.kill(9);
+            }
+
+            sendFrame(socket, channelId, { case: "killed", value: {} });
+            break;
+          }
+
+          case "resize":
+            sendFrame(socket, channelId, { case: "resized", value: {} });
+            break;
+          default:
+            break;
         }
       },
       close(socket) {
-        findProcess(socket.data.sandbox, socket.data.process ?? "")?.sockets.delete(socket);
+        for (const [channelId, procId] of socket.data.channels) {
+          const proc = findProcess(socket.data.sandbox, procId);
+
+          if (proc)
+            for (const v of proc.viewers)
+              if (v.socket === socket && v.channelId === channelId) proc.viewers.delete(v);
+        }
+
+        socket.data.channels.clear();
       },
     },
   });

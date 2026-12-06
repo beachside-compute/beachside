@@ -97,13 +97,13 @@ test("a rotated key for the same account reopens a saved sandbox reference", asy
   }
 });
 
-test("labels, other regions and oversized resources are refused before any create", async () => {
+test("invalid labels, other regions and oversized resources are refused before any create", async () => {
   const { fixture, connect } = setup();
   const client = await connect();
 
   try {
-    await expect(client.sandboxes.create({ labels: { job: "x" } })).rejects.toMatchObject({
-      code: "UNSUPPORTED",
+    await expect(client.sandboxes.create({ labels: { "bad key": "x" } })).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
     });
     expect(creates(fixture)).toHaveLength(0);
   } finally {
@@ -113,6 +113,44 @@ test("labels, other regions and oversized resources are refused before any creat
   await expect(connect({ resources: { vcpus: 64 } })).rejects.toMatchObject({
     code: "UNSUPPORTED",
   });
+});
+
+test("labels round-trip on create and sandboxes.list, and onTimeout delete reports destroy action", async () => {
+  const { fixture, connect } = setup();
+
+  const client = await connect({
+    lifecycle: { lifetimeSeconds: 900, idleSeconds: 120, onTimeout: "delete" },
+  });
+
+  try {
+    const box = await client.sandboxes.create({
+      labels: { env: "ci", "beachside.run/run": "abc-123" },
+    });
+
+    expect(creates(fixture).at(-1)?.body).toMatchObject({
+      on_timeout: "delete",
+      labels: { env: "ci", "beachside.run/run": "abc-123" },
+    });
+    const listed = await client.sandboxes.list();
+    expect(listed.items.find((item) => item.id === box.id)?.labels).toEqual({
+      env: "ci",
+      "beachside.run/run": "abc-123",
+    });
+    const inspected = await box.inspect();
+    expect(inspected.idleStop).toEqual({
+      status: "unknown",
+      reason: "Archil deletes the sandbox after 120s idle",
+    });
+    const renewed = await box.renew({ forSeconds: 600 });
+    expect(renewed.observation?.expires).toMatchObject({
+      status: "known",
+      action: "destroy",
+      scope: "running-session",
+    });
+    await box.destroy();
+  } finally {
+    await client.close();
+  }
 });
 
 test("a Free-plan policy refusal is UNSUPPORTED, and a managed allowlist never passes as internet", async () => {
