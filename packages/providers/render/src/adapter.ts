@@ -597,10 +597,19 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
         }
       }
 
+      function assertNotHeld(id: string) {
+        if (heldSandboxes.has(id))
+          throw new AdapterError(
+            "CONFLICT",
+            "Render sandbox is suspended; resume it before accessing the guest",
+          );
+      }
+
       const guestRunnerFor =
         (sandbox: Sandbox): GuestRunner =>
         async (script, ctx) => {
           const id = checkSandboxRef(sandbox);
+          assertNotHeld(id);
           const remainingMs = Math.max(1000, ctx.deadline - Date.now());
           const signal = combinedSignal(ctx.signal, remainingMs);
           const result = await rawExec(id, script, signal);
@@ -736,10 +745,12 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
       const files = createRenderFiles({
         async upload(sandbox, path, bytes, signal) {
           const id = checkSandboxRef(sandbox);
+          assertNotHeld(id);
           await render.sandboxes.upload(id, path, bytes, ownerId, { signal });
         },
         async uploadStream(sandbox, path, bytes, signal) {
           const id = checkSandboxRef(sandbox);
+          assertNotHeld(id);
           let total = 0;
 
           async function* counted() {
@@ -756,6 +767,7 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
         },
         async download(sandbox, path, maxBytes, signal) {
           const id = checkSandboxRef(sandbox);
+          assertNotHeld(id);
 
           const result = await render.sandboxes.download(id, path, ownerId, {
             maxSizeBytes: maxBytes,
