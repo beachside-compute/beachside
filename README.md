@@ -21,6 +21,7 @@ Each provider is a separately installed adapter, and you can bring your own.
 | Boat (exp) | `@beachside/boat` |
 | Runloop (exp) | `@beachside/runloop` |
 | exe.dev (exp) | `@beachside/exe-dev` |
+| Render (exp) | `@beachside/render` |
 | Vercel (exp) | `@beachside/vercel` |
 | Modal (exp) | `@beachside/modal` |
 | Your adapter | [`@beachside/adapter`](https://beachside.run/docs/guides/write-an-adapter/) |

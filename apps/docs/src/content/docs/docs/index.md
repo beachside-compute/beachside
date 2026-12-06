@@ -48,6 +48,7 @@ The [Tested provider support](/docs/providers/support/) matrix shows which opera
 | [Boat](/docs/providers/boat/)               | Experimental. Full Ubuntu VMs with commands, files, archive/resume, snapshots and renewal.                                  |
 | [Runloop](/docs/providers/runloop/)         | Experimental; winding down. Devboxes with blocked egress, snapshots and previews.                                           |
 | [exe.dev](/docs/providers/exe-dev/)         | Experimental. Persistent Linux VMs with pause/resume, VM copies as forks and HTTPS previews.                                |
+| [Render](/docs/providers/render/)           | Experimental. Render Sandboxes with binary exec, processes, atomic files, egress allowlists, suspend/resume, snapshots and OCI imports. |
 | [Vercel Sandbox](/docs/providers/vercel/)   | Experimental. Short-lived Node 24 sandboxes with commands and files.                                                        |
 | [Modal](/docs/direct-quickstart/)           | Experimental. Commands, files and processes in Modal sandboxes.                                                             |
 
