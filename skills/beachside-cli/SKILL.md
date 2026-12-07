@@ -18,7 +18,7 @@ beachside profile ls --json  # configured profiles (org and local), default, and
 ```
 
 - If `beachside` is not on PATH, stop and tell the user; do not install it yourself.
-- Profile resolution: `--profile` / `BEACHSIDE_PROFILE`, then `--provider` / `BEACHSIDE_PROVIDER`, then `default` in `~/.config/beachside/beachside.json` (or the signed-in org's default profile). Do not edit `beachside.json`, switch defaults (`profile use`), or remove profiles (`profile rm`) unless the user asks.
+- Profile resolution: `--profile`, then `--provider` (suppresses `BEACHSIDE_PROFILE`), then `BEACHSIDE_PROFILE`, then `BEACHSIDE_PROVIDER`, then `default` in `~/.config/beachside/beachside.json` (or the signed-in org's default profile). Do not edit `beachside.json`, switch defaults (`profile use`), or remove profiles (`profile rm`) unless the user asks.
 - A missing adapter (exit 4, `ADAPTER_NOT_INSTALLED`; user installs with `beachside adapter add <provider>`, manages with `adapter ls|rm`), a broken adapter (exit 4, `ADAPTER_LOAD_FAILED`), a missing credential (exit 2), or a rejected key (exit 5, `UNAUTHENTICATED`/`FORBIDDEN`) is the user's to fix. Report `error.hint`; `beachside profile show <name> --json` shows where each setting resolves without printing secrets.
 - When nothing is set up, tell the user to run `beachside init` in their terminal. Set up a provider yourself only when asked: `beachside init <provider> --api-key env:<VAR> [--set key=value]... --json` (`--try` proves a sandbox works; never pass a raw key on the command line—use `env:NAME` or a password-manager reference).
 
@@ -64,7 +64,7 @@ beachside rm --json job-1
 
 - **Naming & idempotency:** Give sandboxes a lowercase `--name` (letters, digits, dashes). `--if-not-exists` reuses a live sandbox with that name instead of failing.
 - **`exec` vs `sh`:** `exec` passes argv after `--` with no shell. Use `sh` only for pipes, redirects, or `&&` (put scripts starting with `-` after `--`).
-- **Command options:** `--env K=V` (repeatable), `--env-file <path>`, `--cwd`, `--stdin` / `--stdin-file <path>` (streams on Daytona, E2B, Vercel; 1 MiB max elsewhere), `--timeout 30s|5m|1h`, `--max-output 1m`.
+- **Command options:** `--env K=V` (repeatable), `--env-file <path>`, `--cwd`, `--timeout 30s|5m|1h`, `--max-output 1m`. On `exec` and `sh` only: `--stdin` / `--stdin-file <path>` (streams on Daytona, E2B, Vercel; 1 MiB max elsewhere).
 - **Create-time env & secrets:** `--env K=V`, `--env-file <path>`, and `--env-set <name>` apply to every later `exec`/`sh` (command `--env` wins). Pass `--env NAME` with no value to copy a secret from your environment without typing it. Providers without sandbox-level env (boxd) exit 4 before creating anything; pass `--env` on each `exec` instead.
 - **Lifetimes & retries:** `--ttl 30m|2h` sets a provider backstop (default 15m; keep it above `--timeout`). `--retry 5m` retries transient pre-create refusals (exit 7) with backoff and never retries unknown outcomes (exit 6).
 - **Files:** `cp` copies any file (`--no-clobber` refuses overwrite); `cp -r` copies directories (`--exclude <glob>`). `push <sandbox>[:/dir] [path]` sends tracked + unignored git files (`--include-ignored` sends all). Directory copy requires `tar` in the sandbox.
@@ -81,7 +81,7 @@ beachside rm --json job-1
 - `--setup <name|./script.sh>` (repeatable, comma-separated) and `--setup-cmd '<shell>'` run after start (on `run`, after `--push`); `--startup` / `--startup-cmd` also rerun after snapshot restores. `beachside setup ls` lists named setups.
 - Profile default setups run first unless `--no-default-setup`. `.beachside/setup.json` is read only when `projectSetups: true` or `BEACHSIDE_PROJECT_SETUPS=1`; never enable it for untrusted repos.
 - Failed steps exit **9** (`SETUP_FAILED`) and keep the sandbox (`error.known.sandbox`) unless `--rm-on-failure`. Fix and rerun missing steps with `beachside setup <sandbox>` (`--force` reruns all).
-- `"cache": true` or `--cache` snapshots after setup and restores on matching steps/image/`cache.files` (`--no-cache`, `--refresh-cache`, `setup cache ls|rm|prune`). When signed in to Beachside Cloud, setup caches are shared across the org.
+- `"cache": true` or `--cache` snapshots after setup and restores on matching steps/image/`cache.files` (`--no-cache`, `--refresh-cache`, `setup cache ls|rm|prune`). When signed in to Beachside Cloud, setup caches are shared org-wide: cached snapshot contents are visible to teammates' org sandboxes, so never bake secrets into a cached setup (caches are refused when setup env reads secrets unless opted in).
 
 ### Listing, adopting & garbage collection
 
@@ -156,21 +156,21 @@ Once signed in with an active org (or using `BEACHSIDE_TOKEN` / GitHub Actions O
 | 8    | partial: some steps succeeded                       | inspect `error.known` and `error.details`    |
 | 9    | setup or startup step failed                        | inspect stderr; `beachside setup <sandbox>`  |
 
-- **Never repeat `create` after exit 6 (`outcome: "unknown"`):** check `beachside ls --json`, then `beachside rm <name>` (it checks the provider without replaying `create`). Use `rm --force` only if the user confirms it is gone.
+- **Never repeat `create` after exit 6 (`outcome: "unknown"`):** the store keeps the name in status `unknown`; check `beachside ls --json`. `beachside rm <name>` first asks the provider how that create ended (never resending it) and destroys the sandbox if one exists. If `rm` still exits 4 because the outcome is unknown, and the user agrees it is gone, `beachside rm --force <name>` drops the record.
 - **`run` exits 125 with `CLEANUP_FAILED`:** command output is in `error.known.exec`, but the sandbox is still live—run the `rm` in `error.hint`.
 - **`STORE_WRITE_FAILED`:** save `error.known.reference` to a file and destroy with `beachside rm @file.json`.
 - **Interrupts:** Ctrl-C / SIGTERM during `run` still destroys the sandbox (exits 130/143 with `INTERRUPTED`); a second signal exits immediately.
 
 ## Terminal workspaces & sandbox servers (Rex, Herdr)
 
-- **Inside Rex (`REX_SESSION` set):** Run long Beachside commands in a split pane with `rex split -s "$REX_SESSION" --split=right --keep-open --focus=false --json -- beachside ...`, then wait/capture its output. Run `rex __internal skill` (or `rex --help`) for Rex's current commands.
+- **Inside Rex (`REX_SESSION` set):** Run long Beachside commands in a split pane with `rex split -s "$REX_SESSION" --split=right --keep-open --focus=false --json -- beachside ...`, then wait/capture its output. Trust `rex --help` (and `rex skill show` where available) for Rex's current commands.
 - **Inside Herdr (`HC_TERMINAL_ID` set):** Run long commands in a background terminal with `hc run --bg --json --name <name> -- beachside ...`, then `hc wait` / `hc read` / `hc rm`. Run `hc --skill` for `hc`'s full guide.
 - **Servers inside a sandbox (`--with rex|herdr`):**
   ```sh
   beachside create --name web --with rex --json   # or --with herdr, or both
   ```
   Requires `TAILSCALE_AUTH_KEY` in the environment (ask the user if missing; tailnet setup is at https://beachside.run/docs/cli/rex.md) and implies `--network internet`. Prints connection details in `data.addons[].connect` and SSH host keys in `data.addons[].knownHosts` (`inspect <name> --json` shows them again).
-  - Never pin or reuse SSH host keys across sandboxes—always read them from this sandbox's latest `create` or `inspect`, and get the user's OK before editing `~/.ssh/known_hosts` or running `ssh-keygen -R`.
+  - Never pin or reuse SSH host keys across sandboxes—always read them from this sandbox's latest `create` or `inspect`. If `inspect` notes the keys changed or `ssh` reports a changed host identification, show the user the old and new fingerprints and get their OK before running `ssh-keygen -R` or appending `knownHosts`. If no fingerprint and no `knownHosts` are returned, `ssh-keygen` is absent in the sandbox—tell the user the host key could not be read rather than bypassing verification.
   - If `create` exits 8 after starting the sandbox, fix or `rm` it. When removing a sandbox added to Herdr, follow the exact `hc machine rm <name>` and `ssh-keygen -R` lines printed by `rm`/`gc`.
 
 ## Discover more

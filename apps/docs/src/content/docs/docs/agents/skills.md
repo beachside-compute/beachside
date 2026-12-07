@@ -22,11 +22,10 @@ beachside skill status           # where it is installed, and whether it is curr
 beachside skill remove           # remove what setup installed
 ```
 
-`beachside skill setup` writes a short stub into `.agents/skills/beachside-cli/` (read by Codex, OpenCode, Pi, Antigravity, Cursor, and most other skill-aware agents) and `.claude/skills/beachside-cli/` when Claude Code is detected (`CLAUDE_CONFIG_DIR` is honored). The stub tells the agent to run `beachside skill`, so the guide always matches your installed CLI version and upgrades require no rerun.
+`beachside skill setup` writes a short stub into `.agents/skills/beachside-cli/` (read by Codex, OpenCode, Pi, Antigravity, Cursor, and most other skill-aware agents) and `.claude/skills/beachside-cli/` when Claude Code is detected (`CLAUDE_CONFIG_DIR` is honored). The stub tells the agent to run `beachside skill`, so once the stub is installed, CLI upgrades keep the guide current with no rerun (full-guide copies written by older CLIs show as `outdated` in `beachside skill status` until you run `beachside skill setup` once).
 
 - Pass `--agent claude|codex|opencode|pi` to target specific agents, or `--dry-run` to preview changes.
 - Setup and remove never touch a `beachside-cli` skill installed another way; pass `--force` to replace one.
-- Once installed, the same skill covers both standalone local sandboxes and stepping into Beachside Cloud (`beachside login`, org profiles/setups/env sets, hosted broker grants, shared setup caches, and agent boards).
 
 ## Build with the TypeScript SDK
 
@@ -49,4 +48,4 @@ Beachside skills never store credentials. The SDK skill reads keys from environm
 ## Contributor and self-hosting skills
 
 - **Writing a provider adapter:** Install `add-provider` in your adapter repo (`npx skills add beachside-compute/beachside --skill add-provider`) or follow [Write an adapter](/docs/guides/write-an-adapter/) and the [provider integration prompt](/docs/agents/build-a-provider/).
-- **Self-hosting a credential broker:** If you deploy your own broker instead of using Beachside Cloud's hosted broker, the [credential broker](/docs/credential-broker/) repository ships `broker-setup` and `broker-grants` (`npx skills add beachside-compute/credential-broker --skill broker-setup --skill broker-grants`).
+- **Self-hosting a credential broker:** If you deploy your own broker instead of using Beachside Cloud's hosted broker, the [credential broker](/docs/credential-broker/) repository ships `broker-setup` and `broker-grants` (`npx skills add beachside-compute/credential-broker --skill broker-setup --skill broker-grants`). `broker-setup` never runs `deploy:setup`, prints `.env.deploy`, or pipes upstream keys; `broker-grants` keeps grant tokens in variables and out of agent output.
