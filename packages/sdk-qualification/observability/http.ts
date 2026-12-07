@@ -2,11 +2,19 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { context, trace, SpanKind } from "@opentelemetry/api";
+import { context, propagation, SpanKind, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
 import { HttpInstrumentation } from "@opentelemetry/instrumentation-http";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { Beachside, Image } from "beachside";
 import { fixtureAdapter } from "./adapter";
 
@@ -14,9 +22,17 @@ const manager = new AsyncLocalStorageContextManager().enable();
 
 const exporter = new InMemorySpanExporter();
 
-const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
 
-provider.register({ contextManager: manager });
+context.setGlobalContextManager(manager);
+
+propagation.setGlobalPropagator(
+  new CompositePropagator({
+    propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+  }),
+);
+
+trace.setGlobalTracerProvider(provider);
 
 const instrumentation = new HttpInstrumentation({
   ignoreIncomingRequestHook: () => true,
@@ -91,7 +107,8 @@ try {
 } finally {
   instrumentation.disable();
   await provider.shutdown();
+  trace.disable();
+  propagation.disable();
   context.disable();
-  manager.disable();
   await new Promise<void>((resolve) => server.close(() => resolve()));
 }

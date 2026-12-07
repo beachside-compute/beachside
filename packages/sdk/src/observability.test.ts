@@ -9,15 +9,15 @@ import {
   ROOT_CONTEXT,
   SpanStatusCode,
   type Context,
-  type TracerProvider,
+  type TracerProvider as ApiTracerProvider,
 } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import {
   AlwaysOffSampler,
   InMemorySpanExporter,
   SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { Beachside, Image, BeachsideError, diagnosticContext, OutcomeUnknownError } from "./index";
 import { Telemetry, parseTraceParent } from "./observability";
 import { fixtureAdapter } from "../../sdk-qualification/observability/adapter";
@@ -34,8 +34,8 @@ afterAll(() => {
 function setup(off = false) {
   const exporter = new InMemorySpanExporter();
 
-  const provider = new NodeTracerProvider({
-    spanProcessors: [new SimpleSpanProcessor(exporter)],
+  const provider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
     sampler: off ? new AlwaysOffSampler() : undefined,
   });
 
@@ -355,7 +355,7 @@ test("throwing tracer methods/context hooks cannot replay work, replace errors o
     getTracer() {
       throw new Error("CANARY_TRACER");
     },
-  } as TracerProvider;
+  } as ApiTracerProvider;
 
   const client = await Beachside.connect({
     adapter: fixture.adapter,
@@ -388,7 +388,7 @@ test("throwing tracer methods/context hooks cannot replay work, replace errors o
   };
 
   // SAFETY: This deliberately incomplete tracer tests failure isolation; only the named throwing methods are invoked.
-  const bad = { getTracer: () => ({ startSpan: () => span }) } as unknown as TracerProvider;
+  const bad = { getTracer: () => ({ startSpan: () => span }) } as unknown as ApiTracerProvider;
   const telemetry = new Telemetry({ tracing: { tracerProvider: bad } });
   const original = new BeachsideError("TIMEOUT", "CANARY_ERROR");
   let calls = 0;
@@ -563,7 +563,7 @@ test("throwing Context.setValue preserves SDK work, original errors and ended sp
 
     // Create real recording spans without asking the SDK provider to process the broken context.
     // This isolates Beachside's subsequent span/owner context updates from provider startSpan failures.
-    const faultProvider: TracerProvider = {
+    const faultProvider: ApiTracerProvider = {
       getTracer(name, version) {
         const tracer = provider.getTracer(name, version);
 

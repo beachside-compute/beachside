@@ -49,3 +49,42 @@ export function isParenthesized(node: ESTree.Node, sourceCode: SourceCode): bool
   const after = sourceCode.getTokenAfter(node);
   return before?.value === "(" && after?.value === ")";
 }
+
+
+/** Follow Oxlint's visitor order while skipping omitted children and fields without a range. */
+function findNodeAtOffset(
+  node: ESTree.Node,
+  offset: number,
+  visitorKeys: SourceCode["visitorKeys"],
+): ESTree.Node {
+  const fields = node as ESTree.Node & Record<string, ESTree.Node | ESTree.Node[] | null | undefined>;
+  for (const key of visitorKeys[node.type] ?? []) {
+    const value = fields[key];
+    const children = Array.isArray(value) ? value : [value];
+
+    for (const child of children) {
+      const range = child?.range;
+      if (child && range && range[0] <= offset && offset < range[1]) {
+        return findNodeAtOffset(child, offset, visitorKeys);
+      }
+    }
+  }
+
+  return node;
+}
+
+export function nodeAtOffset(sourceCode: SourceCode, offset: number): ESTree.Node | null {
+  try {
+    return sourceCode.getNodeByRangeIndex(offset);
+  } catch (error) {
+    // Oxlint 1.97 reads `start` from undefined for some omitted AST children.
+    if (!(error instanceof TypeError) || !error.message.includes("undefined (reading 'start')")) {
+      throw error;
+    }
+
+    const { ast, visitorKeys } = sourceCode;
+    if (offset < ast.range[0] || offset >= ast.range[1]) return null;
+
+    return findNodeAtOffset(ast, offset, visitorKeys);
+  }
+}

@@ -1,8 +1,8 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- Native server.address is checked before using its ephemeral port. */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import type { SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
+import type { SpanProcessor } from "@opentelemetry/sdk-trace";
 import { Beachside, Image, OutcomeUnknownError } from "beachside";
 import { fixtureAdapter } from "./adapter";
 import { startOpenTelemetry } from "./recipes";
@@ -19,7 +19,7 @@ for (const boundary of ["start", "end"] as const) {
     shutdown: () => Promise.resolve(),
   };
 
-  const provider = new NodeTracerProvider({ spanProcessors: [processor] });
+  const provider = new TracerProvider({ spanProcessors: [processor] });
   const fixture = fixtureAdapter();
 
   const client = await Beachside.connect({

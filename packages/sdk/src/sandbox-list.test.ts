@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import {
   AdapterError,
   defineAdapter,
@@ -22,7 +25,7 @@ function fixture(options: {
   page?: (input: InventoryInput) => SandboxListPage | Promise<SandboxListPage>;
   list?: false;
   inventory?: AdapterSession["inventory"];
-  tracing?: { tracerProvider: NodeTracerProvider };
+  tracing?: { tracerProvider: TracerProvider };
 }) {
   const requests: InventoryInput[] = [];
   const reopened: string[] = [];
@@ -258,8 +261,8 @@ test("operations.inventory derives from sandboxList and keeps a native inventory
 test("sandboxes.list records one beachside.sandbox.list span", async () => {
   const exporter = new InMemorySpanExporter();
 
-  const tracerProvider = new NodeTracerProvider({
-    spanProcessors: [new SimpleSpanProcessor(exporter)],
+  const tracerProvider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
   });
 
   const client = await fixture({ tracing: { tracerProvider } }).connect();

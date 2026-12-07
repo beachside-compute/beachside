@@ -1,9 +1,17 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { context, trace } from "@opentelemetry/api";
+import { context, propagation, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { Beachside, Image, diagnosticContext } from "beachside";
 import { acme, metrics } from "@acme/beachside-adapter";
 
@@ -11,9 +19,17 @@ const manager = new AsyncLocalStorageContextManager().enable();
 
 const exporter = new InMemorySpanExporter();
 
-const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
 
-provider.register({ contextManager: manager });
+context.setGlobalContextManager(manager);
+
+propagation.setGlobalPropagator(
+  new CompositePropagator({
+    propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+  }),
+);
+
+trace.setGlobalTracerProvider(provider);
 
 const client = await Beachside.connect({
   adapter: acme,
@@ -24,6 +40,21 @@ const client = await Beachside.connect({
 const tracer = trace.getTracer("application");
 
 const parents = [tracer.startSpan("request-a"), tracer.startSpan("request-b")];
+
+const outgoing = propagation.setBaggage(
+  trace.setSpan(ROOT_CONTEXT, parents[0]),
+  propagation.createBaggage({ fixture: { value: "packed" } }),
+);
+
+const carrier = {};
+
+propagation.inject(outgoing, carrier);
+
+const incoming = propagation.extract(ROOT_CONTEXT, carrier);
+
+assert.equal(trace.getSpanContext(incoming)?.spanId, parents[0].spanContext().spanId);
+
+assert.equal(propagation.getBaggage(incoming)?.getEntry("fixture")?.value, "packed");
 
 await Promise.all(
   parents.map((parent) =>
@@ -71,9 +102,11 @@ assert.equal(metrics.closes, 1);
 
 await provider.shutdown();
 
-context.disable();
+trace.disable();
 
-manager.disable();
+propagation.disable();
+
+context.disable();
 
 assert.equal(diagnosticContext(new Error("CANARY_MESSAGE")).recoveryAvailable, false);
 

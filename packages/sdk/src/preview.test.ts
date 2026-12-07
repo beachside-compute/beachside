@@ -1,13 +1,16 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { defineAdapter, type Preview } from "@beachside/adapter";
 import { Image, Beachside } from "./index";
 
 async function fixture(
   preview?: (port: number, signal: AbortSignal) => Promise<Preview>,
-  provider?: NodeTracerProvider,
+  provider?: TracerProvider,
 ) {
   const adapter = defineAdapter({
     name: "preview.fixture",
@@ -96,7 +99,7 @@ test("caller abort and client close promptly release local waiting without repla
 
 test("preview spans exclude returned URL and header credentials, and scrub unknown transport errors", async () => {
   const exporter = new InMemorySpanExporter();
-  const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
 
   const f = await fixture(
     async () => ({

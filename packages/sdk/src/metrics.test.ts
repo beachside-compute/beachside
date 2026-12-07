@@ -7,8 +7,11 @@ import {
   type DataPoint,
   type Histogram,
 } from "@opentelemetry/sdk-metrics";
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { AdapterError, defineAdapter } from "@beachside/adapter";
 import { z } from "zod";
 import { Beachside, Image, OutcomeUnknownError } from "./index";
@@ -178,8 +181,8 @@ test("errors outside the SDK vocabulary still carry the bounded INTERNAL code", 
 test("metrics: false suppresses a registered global provider while tracing stays on", async () => {
   const exporter = new InMemorySpanExporter();
 
-  const tracerProvider = new NodeTracerProvider({
-    spanProcessors: [new SimpleSpanProcessor(exporter)],
+  const tracerProvider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
   });
 
   const global = meters();

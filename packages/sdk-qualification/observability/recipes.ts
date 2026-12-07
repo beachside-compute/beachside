@@ -1,9 +1,17 @@
 /* oxlint-disable anti-slop/no-unknown-parameters -- An application may catch any thrown value; diagnosticContext narrows it to a safe public record. */
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { BatchSpanProcessor, TraceIdRatioBasedSampler } from "@opentelemetry/sdk-trace-base";
+import {
+  BatchSpanProcessor,
+  TraceIdRatioBasedSampler,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { context } from "@opentelemetry/api";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
+import { context, propagation, trace } from "@opentelemetry/api";
 import { captureBeachsideFailure } from "../../../apps/docs/examples/observability-sentry-capture";
 import * as SentryNode from "@sentry/node";
 import * as SentryBun from "@sentry/bun";
@@ -16,11 +24,12 @@ export function startOpenTelemetry(
 ) {
   const manager = new AsyncLocalStorageContextManager().enable();
 
-  const provider = new NodeTracerProvider({
+  const provider = new TracerProvider({
     // A local budget sampler does not trust remote sampling decisions.
     sampler: new TraceIdRatioBasedSampler(sampleRate),
     spanProcessors: [
-      new BatchSpanProcessor(new OTLPTraceExporter({ url, headers, timeoutMillis: 1000 }), {
+      new BatchSpanProcessor({
+        exporter: new OTLPTraceExporter({ url, headers, timeoutMillis: 1000 }),
         maxQueueSize: 256,
         maxExportBatchSize: 64,
         exportTimeoutMillis: 1500,
@@ -28,7 +37,13 @@ export function startOpenTelemetry(
     ],
   });
 
-  provider.register({ contextManager: manager });
+  context.setGlobalContextManager(manager);
+  propagation.setGlobalPropagator(
+    new CompositePropagator({
+      propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+    }),
+  );
+  trace.setGlobalTracerProvider(provider);
 
   return {
     provider,
@@ -44,8 +59,9 @@ export function startOpenTelemetry(
         ]);
       } finally {
         if (timer) clearTimeout(timer);
+        trace.disable();
+        propagation.disable();
         context.disable();
-        manager.disable();
       }
     },
   };

@@ -4,8 +4,8 @@ import { ExportResultCode, W3CTraceContextPropagator } from "@opentelemetry/core
 import { OTLPTraceExporter as JsonTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { OTLPTraceExporter as ProtobufTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { resourceFromAttributes } from "@opentelemetry/resources";
-import { BasicTracerProvider, BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import type { SpanExporter } from "@opentelemetry/sdk-trace-base";
+import { TracerProvider, BatchSpanProcessor } from "@opentelemetry/sdk-trace";
+import type { SpanExporter } from "@opentelemetry/sdk-trace";
 
 export const traceContext = new W3CTraceContextPropagator();
 
@@ -64,10 +64,11 @@ export function tracing(
     shutdown: () => exporter.shutdown(),
   };
 
-  const provider = new BasicTracerProvider({
+  const provider = new TracerProvider({
     resource: resourceFromAttributes({ "service.name": service }),
     spanProcessors: [
-      new BatchSpanProcessor(trackedExporter, {
+      new BatchSpanProcessor({
+        exporter: trackedExporter,
         scheduledDelayMillis: 30_000,
         exportTimeoutMillis: 6_000,
       }),
