@@ -1,67 +1,51 @@
 ---
 title: Agent skills
-description: Install Beachside skills so coding agents know how to build with the SDK and drive sandboxes from the shell.
+description: Install Beachside skills so coding agents can drive sandboxes with the CLI (local or Beachside Cloud) and build apps with the TypeScript SDK.
 ---
 
-Beachside ships three agent skills from its repository: `beachside` and `beachside-cli` in [`skills/`](https://github.com/beachside-compute/beachside/tree/main/skills), and `add-provider` in [`.agents/skills/`](https://github.com/beachside-compute/beachside/tree/main/.agents/skills/add-provider). A skill is a `SKILL.md` file that an agent loads when a task needs it, so the guidance stays out of your prompt until it is useful.
+Beachside ships two user-facing agent skills so coding agents load the right guidance only when a task needs it:
 
-| Skill           | Teaches an agent to                                                                                                                                                                                                                                 |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `beachside`     | Write application code with `beachside` and a provider adapter: connect, create and clean up sandboxes, run commands, move files, and handle uncertain outcomes without repeating work.                                                             |
-| `beachside-cli` | Create, use and remove sandboxes from the shell with the `beachside` command, read its JSON output and exit codes, and clean up after failures.                                                                                                     |
-| `add-provider`  | Write a provider adapter with `@beachside/adapter`: verify the account, map the shared setup options, implement create and destroy, test with `adapterSuite`, then package and document it. See [Write an adapter](/docs/guides/write-an-adapter/). |
+| Skill           | Use it for                                                                                                                                                                                                  | Install                                                           |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `beachside-cli` | Drive sandboxes from the shell with `beachside`—locally or with Beachside Cloud (orgs, shared profiles/setups/env sets, hosted broker grants, agent boards), JSON output, exit codes, and failure recovery. | `beachside skill setup`                                           |
+| `beachside`     | Write Node.js or Bun application code with the `beachside` TypeScript SDK and `@beachside/<provider>` adapters.                                                                                             | `npx skills add beachside-compute/beachside --skill beachside -g` |
 
-## Install
+## Use the CLI (local or Beachside Cloud)
 
-### The CLI skill
-
-If you use the `beachside` command, install `beachside-cli` with the CLI itself. It installs a short skill that tells the agent to read the guide with `beachside skill`, so the guide always matches your installed CLI and upgrading the CLI needs no rerun:
+Ask your agent to read [`https://beachside.run/setup.md`](https://beachside.run/setup.md) to install and configure Beachside locally, or install `@beachside/cli` and run `beachside skill setup` yourself:
 
 ```sh
+npm install -g @beachside/cli
 beachside skill setup            # for you, in every project
 beachside skill setup --project  # for this repository only
 beachside skill status           # where it is installed, and whether it is current
 beachside skill remove           # remove what setup installed
 ```
 
-Setup writes `.agents/skills/beachside-cli/`, which Codex, OpenCode, Pi and most other agents read, and `.claude/skills/beachside-cli/` when Claude Code is set up (it honors `CLAUDE_CONFIG_DIR`). `--agent claude|codex|opencode|pi` picks agents yourself, and `--dry-run` reports what would change. A copy written by an older CLI shows as `outdated`, and setup updates it. Setup and remove never touch a `beachside-cli` skill installed another way, such as with `npx skills add`; `setup --force` replaces it.
+`beachside skill setup` writes a short stub into `.agents/skills/beachside-cli/` (read by Codex, OpenCode, Pi, Antigravity, Cursor, and most other skill-aware agents) and `.claude/skills/beachside-cli/` when Claude Code is detected (`CLAUDE_CONFIG_DIR` is honored). The stub tells the agent to run `beachside skill`, so once the stub is installed, CLI upgrades keep the guide current with no rerun (full-guide copies written by older CLIs show as `outdated` in `beachside skill status` until you run `beachside skill setup` once).
 
-### The SDK and adapter skills
+- Pass `--agent claude|codex|opencode|pi` to target specific agents, or `--dry-run` to preview changes.
+- Setup and remove never touch a `beachside-cli` skill installed another way; pass `--force` to replace one.
 
-Install `beachside` and `add-provider` with the [`skills`](https://github.com/vercel-labs/skills) installer, which supports Claude Code, Codex, Cursor and other agents:
+## Build with the TypeScript SDK
+
+When your agent is writing TypeScript application code that imports `beachside` and a provider adapter, install the `beachside` skill with the [`skills`](https://github.com/vercel-labs/skills) installer:
 
 ```sh
 npx skills add beachside-compute/beachside --skill beachside -g
-npx skills add beachside-compute/beachside --skill add-provider
 ```
 
-`-g` installs the skill for your user. Leave it out to install into the current project instead, so everyone working in the repository gets it; that suits `add-provider`, which belongs in the adapter's repository.
+`-g` installs the skill for your user; omit it to install into the current repository so teammates share it. For agents without a skill system, copy [`skills/beachside/SKILL.md`](https://github.com/beachside-compute/beachside/blob/main/skills/beachside/SKILL.md) into project instructions or paste the [SDK prompt](/docs/agents/build-with-sdk/).
 
-The installer can also add `beachside-cli` (`npx skills add beachside-compute/beachside --skill beachside-cli -g`), for example before the CLI is installed. That copy holds the whole guide from the repository's main branch rather than your installed version, and the guide tells the agent to trust `beachside <command> --help` when they differ. Use `beachside skill setup` once the CLI is installed.
+## Reading docs as Markdown
 
-For an agent without a skill system, copy the `SKILL.md` contents into its project or user instructions.
-
-Agents can also read these docs as Markdown. [`/llms.txt`](https://beachside.run/llms.txt) lists every page, and each page is at its address with `.md` in place of the trailing slash, such as `https://beachside.run/docs/agents/skills.md`.
-
-## Credential broker skills
-
-The [credential broker](/docs/credential-broker/) repository ships two more skills, for the trusted machine that runs the broker and launches sandboxes. Sandboxes never need them.
-
-| Skill           | Teaches an agent to                                                                                                                                     |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `broker-setup`  | Deploy or update the broker on Cloudflare, add upstream integrations and set the issuance policy, leaving every key-handling step to you.               |
-| `broker-grants` | Issue a short-lived grant for a sandbox job, pass it to the sandbox's tools and revoke it when the job ends, with an issuer key or GitHub Actions OIDC. |
-
-```sh
-npx skills add beachside-compute/credential-broker --skill broker-setup --skill broker-grants
-```
-
-With the `beachside` CLI, `beachside-cli` already covers sandboxes with grants (`create --grant`), so only `broker-setup` is needed.
-
-`broker-setup` leaves deployment keys and upstream credentials to you: the agent never runs `deploy:setup`, prints `.env.deploy` or pipes a key itself. `broker-grants` keeps grant tokens in variables and out of the agent's output.
+Agents can read every Beachside documentation page as Markdown. [`/llms.txt`](https://beachside.run/llms.txt) lists every page, and each page is available with `.md` in place of its trailing slash (for example `https://beachside.run/docs/agents/skills.md`).
 
 ## What the skills do not do
 
-The Beachside skills never hold credentials. The SDK skill reads keys from environment variables; the CLI skill uses your existing `beachside.json` profiles and tells the agent to leave configuration to you. Both tell the agent that live sandboxes cost money, to clean up what it creates, and never to retry an operation whose outcome is unknown.
+Beachside skills never store credentials. The SDK skill reads keys from environment variables; the CLI skill uses your configured profiles and secret references and leaves credential setup to you. Both remind agents that live sandboxes cost money, to clean up what they create, and never to replay an operation whose outcome is unknown.
 
-For one-off tasks you can still paste the [SDK prompt](/docs/agents/build-with-sdk/) or the [provider integration prompt](/docs/agents/build-a-provider/) instead.
+## Contributor and self-hosting skills
+
+- **Writing a provider adapter:** Install `add-provider` in your adapter repo (`npx skills add beachside-compute/beachside --skill add-provider`) or follow [Write an adapter](/docs/guides/write-an-adapter/) and the [provider integration prompt](/docs/agents/build-a-provider/).
+- **Self-hosting a credential broker:** If you deploy your own broker instead of using Beachside Cloud's hosted broker, the [credential broker](/docs/credential-broker/) repository ships `broker-setup` and `broker-grants` (`npx skills add beachside-compute/credential-broker --skill broker-setup --skill broker-grants`). `broker-setup` never runs `deploy:setup`, prints `.env.deploy`, or pipes upstream keys; `broker-grants` keeps grant tokens in variables and out of agent output.

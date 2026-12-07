@@ -9,7 +9,7 @@ Beachside is one TypeScript API over several sandbox providers. The application 
 
 ## Before writing code
 
-1. Check installed versions (`package.json`, lockfile). Install `beachside` and one adapter from npm with matching versions; never `0.0.0`, which is an empty placeholder. If an API here does not type-check against the installed version, follow the package's types and the TypeScript reference below.
+1. Check installed versions (`package.json`, lockfile). Install `beachside` and one adapter from npm; never `0.0.0`, which is an empty placeholder. If an API here does not type-check against the installed version, follow the package's types and the TypeScript reference below.
 2. Pick the provider the user named, then read its setup page: https://beachside.run/docs/providers/support/
 3. The SDK runs server-side only (Node.js or Bun). Read credentials from environment variables; never hard-code, log or send them to a browser.
 
@@ -33,7 +33,7 @@ Every adapter uses this same `{ adapter, credentials, config }` shape, including
 
 `connect` verifies credentials with read-only calls and allocates nothing. Put provider choices (region, network policy, defaults) in this setup, not in every call.
 
-Sandboxes reach the internet by default (Daytona keeps its tier-managed `"daytona-default"`); set `network: "blocked"` in that setup to cut them off. To let sandboxes reach only some destinations, set `network: { allow: ["registry.npmjs.org", "*.github.com", "10.0.0.0/8"] }` in that setup: host names (`*.` wildcards cover subdomains; Daytona and Modal also let them match the bare name) and IPv4 ranges, everything else blocked. E2B, Vercel, Modal, boxd (public ranges only) and Archil (paid plans) take both; Daytona (Tier 3+) takes hosts or ranges, not both in one list; Freestyle takes IPv4 ranges only; Boat rejects allowlists. A connection with an allowlist creates every sandbox with it.
+Sandboxes reach the internet by default (Daytona keeps its tier-managed `"daytona-default"`); set `network: "blocked"` in that setup to cut them off. To let sandboxes reach only some destinations, set `network: { allow: ["registry.npmjs.org", "*.github.com", "10.0.0.0/8"] }` in that setup: host names (`*.` wildcards cover subdomains; Daytona and Modal also let them match the bare name) and IPv4 ranges, everything else blocked. E2B, Vercel, Modal, boxd (public ranges only) and Archil (paid plans) take both; Daytona (Tier 3+) takes hosts or ranges, not both in one list; Render takes HTTPS hostnames only; Freestyle takes IPv4 ranges only; Boat rejects allowlists. A connection with an allowlist creates every sandbox with it.
 
 ## The default shape
 
@@ -109,32 +109,35 @@ Every failure is a `BeachsideError` with `code` and `effect`. The rule that matt
 
 `with()` throws `SandboxCleanupError` when destroy fails; it carries `callbackOutcome`, `cleanupError` and `sandboxReference`. Report the reference so the sandbox can be cleaned up later.
 
-## Keeping a sandbox across processes
+## Keeping, pausing, and forking sandboxes
 
-Save `box.reference` (JSON, contains no credentials) in your own storage, then reopen with a fresh connection configured for the same provider and scope:
+- **Reopen across processes:** Save `box.reference` (JSON, contains no credentials) in your own storage, then reopen with a fresh connection configured for the same provider and scope:
+  ```ts
+  const reference = box.reference ?? (await box.inspect()).reference;
+  if (!reference) throw new Error("Sandbox identity is not available");
+  await save(JSON.stringify(reference));
+  // later, in another process
+  const reopened = await freshClient.sandboxes.get(JSON.parse(await load()));
+  ```
+  Never build a reference by hand from a sandbox id. `get()` never creates or resumes anything.
+- **Suspend & resume:** Where supported (`(await client.capabilities()).suspension`), call `box.suspend()` and `box.resume()` to pause a sandbox between turns without destroying it.
+- **Native fork:** `box.fork({ labels?, lifetimeSeconds? })` copies a running sandbox using the provider's native fork (never emulated with snapshot+restore; other adapters throw `UNSUPPORTED`). Check `box.checkFork()` and `(await box.capabilities()).fork.value` for `preserve`, `execution`, and `independentLifecycle`. Today boxd, E2B, and Archil fork natively with memory and processes; Archil retains the source until its forks are destroyed, and E2B forks inherit source metadata (setting `labels` on an E2B fork rejects with `UNSUPPORTED`). Destroy forks you no longer need.
 
-```ts
-const reference = box.reference ?? (await box.inspect()).reference;
-if (!reference) throw new Error("Sandbox identity is not available");
-await save(JSON.stringify(reference));
-// later, in another process
-const reopened = await freshClient.sandboxes.get(JSON.parse(await load()));
-```
+## Beachside Cloud sync & broker credentials (optional)
 
-Never build a reference by hand from a sandbox id. `get()` never creates or resumes anything.
-
-## Forking a sandbox
-
-`box.fork({ labels?, lifetimeSeconds? })` copies a running sandbox with the provider's native fork; use it to branch an agent or try several approaches from one state. It is native only: other adapters reject with `UNSUPPORTED`, and Beachside never substitutes a snapshot and restore. Check first with `box.checkFork()`; `(await box.capabilities()).fork.value` says whether memory and processes carry over (`preserve`, `execution`) and whether the source can be deleted while forks exist (`independentLifecycle`). Today boxd, E2B and Archil fork natively, all with memory and running processes; Archil keeps the source until its forks are destroyed, and an E2B fork carries its source's metadata (labels can't be set on it). Destroy forks you no longer need.
+- **Fleet sync:** Setting `BEACHSIDE_TOKEN` (or `cloud: { token }` in `Beachside.connect`, or GitHub Actions OIDC with `id-token: write` in a trusted workflow) reports `create`, `with`, `fork`, `restore`, `suspend`, `resume`, and `destroy` to your org's Beachside Cloud fleet—including size and region, never keys, env values, or commands. Creates register before calling the provider; `destroy` always runs at the provider first. Pass `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0` to disable sync (or `cloud: { githubActionsOidc: false }` to turn off OIDC auto-detection); without a token or enabled OIDC, the SDK makes no Cloud calls.
+- **Broker grants:** Pair `create({ grant: broker.sandbox({ ... }) })` with `@beachside/credential-client` so sandboxes receive short-lived, revocable broker tokens instead of upstream API keys (`box.grant()` inspects status, `box.renewGrant()` renews before expiry, `destroy()` revokes).
 
 ## Provider differences to respect
 
 - **Daytona:** set the network policy at connection (`"daytona-default"`, or `"internet"` on higher tiers). Omitting it means `"daytona-default"`. Create from an active snapshot in the chosen region. `preview(port)` returns a URL plus an `x-daytona-preview-token` header (a sandbox-wide credential); `preview: { access: "public" }` returns an expiring signed URL for that port instead, with `expiresAt`.
 - **E2B:** the `base` template works out of the box; use `/home/user`.
-- **boxd:** needs an org; `region` (such as `nyc`) picks a region per connection. Labels work on create and restore (lowercase keys, no `boxd/` prefix). Files over 1 MiB stream underneath, and writes need `overwrite: true`.
+- **boxd:** needs an org; `region` (such as `nyc`) picks a region per connection. Labels work on create and restore (lowercase keys, no `boxd/` prefix). Files over 1 MiB stream underneath, and writes need `overwrite: true`. `preview: { access: "protected" }` returns a short-lived machine-scoped `bxdm_` Bearer token; `public` is the default when `preview.access` is omitted (routing `preview.ports`, default `[3000]`).
 - **Boat (experimental):** egress is always open; files live under `/home/user` or `/tmp`, are capped at 5 MiB and need `overwrite: true`. Sandboxes get none of the Boat account's secrets unless `environment` names one. `suspend()` archives the disk; `resume()` starts a fresh machine. `preview(port)` hosts the port on a public URL anyone holding it can open.
 - **Freestyle:** `network: "blocked"` creates the VM with an empty Freestyle firewall. Images are Freestyle snapshots such as `freestyle/ubuntu-sm`, not OCI images. Snapshots keep memory and disk, and a restore resumes the captured processes. `suspend()` pauses the VM with its memory and `resume()` continues the same processes. Streamed processes, terminals and file streams work; file copy, move, stat and no-clobber writes need Python 3 in the image (the Ubuntu bases are expected to have it). Previews are public `style.dev` URLs, published on first use.
-- **Archil:** needs a `region` (`aws-us-east-1`, `aws-us-west-2` or `aws-eu-west-1`) and `network: "archil-managed"` on the Free plan, which refuses the custom `internet` (default) and `blocked` policies and gives every sandbox Archil's managed allowlist. Default image is OCI `node:24-bookworm`; no labels. `lifecycle.lifetimeSeconds` is per powered-on session and expiry pauses rather than deletes. `suspend()` pauses with memory. Snapshots fork a retained holder sandbox, so `restore()` needs `requireIndependentLifecycle: false`, and a source or snapshot cannot be deleted while things forked from it exist. Volumes are Archil disks. `preview(port)` returns a URL plus an `X-Archil-Token` header unless `preview.access` is `"public"`.
+- **Archil:** needs a `region` (`aws-us-east-1`, `aws-us-west-2` or `aws-eu-west-1`) and `network: "archil-managed"` on the Free plan, which refuses custom `internet` (default) and `blocked` policies and gives every sandbox Archil's managed allowlist. Default image is OCI `node:24-bookworm`; native labels are supported (up to 32 entries). `lifecycle.lifetimeSeconds` counts powered-on time and `lifecycle.onTimeout` chooses `"pause"` (default) or `"delete"`. `suspend()` pauses with memory. Snapshots fork a retained holder sandbox, so `restore()` needs `requireIndependentLifecycle: false`, and a source or snapshot cannot be deleted while things forked from it exist. Volumes are Archil disks. `preview(port)` returns a URL plus an `X-Archil-Token` header unless `preview.access` is `"public"`.
+- **Render:** needs `workspaceId` (`tea-...`; optional `sandboxGroupId`). Defaults to Debian `"default"` image and `1c-2g` up to `8c-16g`; supports OCI image builds. Network allowlists match HTTPS hostnames only (no IPv4 CIDRs). Supports `lifecycle.lifetimeSeconds` and optional `lifecycle.idleSeconds`; no `renew()`. Previews are opt-in public ports (`preview: { access: "public", ports }`).
+- **Upstash Box:** defaults to `boxKind: "ephemeral"` in AWS `us-east-1` (TTL up to 259,200s); use `boxKind: "regular"` for HTTP previews and longer-lived workspaces. Work under `/workspace/home`.
 - **exe.dev (experimental):** needs a `token` and/or an Ed25519 `sshKey` (protected previews need the key). VMs persist until destroyed (no lifetime), so destroy them or run `beachside gc`; each is tagged `beachside` and labels live in the 200-byte VM comment. No terminals, snapshots or volumes; every command with its env must fit one 64 KB request. Prefer exe.dev integrations (GitHub, LLM, HTTP proxy) attached to `tag:beachside` over putting credentials in `env`.
 - **Modal (experimental):** needs an existing deployed Modal App (`appName`); the default image is OCI `python:3.12-slim`. `network: "blocked"` sets Modal's `blockNetwork`; an allowlist allows only those destinations. `preview(port)` returns a URL plus a bearer `Authorization` header (a Modal connect token); `preview: { access: "public", ports: [3000] }` publishes those ports as public tunnels at create instead, and needs `network: "internet"` or an allowlist (Modal refuses tunnels on a blocked network). Snapshots capture the filesystem only, and there is no renewal.
 - **Vercel (experimental):** disposable Node 24 sandboxes; no stdin, process streams, snapshots or volumes; files need `overwrite: true`.

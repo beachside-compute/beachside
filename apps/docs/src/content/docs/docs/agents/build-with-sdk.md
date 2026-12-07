@@ -7,7 +7,7 @@ Replace the bracketed fields, then copy the prompt into your coding agent. Give 
 
 ```text wrap title="Application prompt"
 Build [describe the feature] in this project using the Beachside TypeScript SDK.
-Use [boxd, Freestyle, Daytona, E2B, Archil or Upstash Box] as the sandbox provider.
+Use [boxd, Freestyle, Daytona, E2B, Archil, Render or Upstash Box] as the sandbox provider.
 Experimental adapters (Boat, exe.dev, Vercel and Modal) are listed in the support matrix.
 Read that provider's setup guide and supported operations before choosing a workflow.
 
@@ -20,8 +20,8 @@ Read these docs first:
 - https://github.com/beachside-compute/beachside/blob/main/examples/README.md
 
 Inspect the project and installed package versions before changing code.
-Install "beachside" and the selected adapter package from npm at matching
-versions, never a 0.0.0 placeholder.
+Install "beachside" and the selected adapter package from npm,
+never a 0.0.0 placeholder.
 
 Use Beachside and Image from "beachside", and the adapter definition from
 the selected package: boxdAdapter from "@beachside/boxd", freestyleAdapter
