@@ -112,7 +112,7 @@ jobs:
       - name: Restore the base snapshot record
         if: inputs.warm-base
         id: base
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/beachside/state/snapshots
           key: beachside-live-base-${{ matrix.provider }}-${{ hashFiles('bun.lock', '.github/live-ci/prepare.sh') }}

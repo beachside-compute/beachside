@@ -62,7 +62,7 @@ jobs:
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
           BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
       # Review jobs restore the newest pr-review-image-* entry, so each build replaces the last.
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         with:
           path: .pr-review/image-id
           key: pr-review-image-${{ github.run_id }}-${{ github.run_attempt }}

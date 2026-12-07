@@ -39,7 +39,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build:packages
       - name: Find the prepared review image
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .pr-review/image-id
           key: pr-review-image-${{ github.run_id }}
