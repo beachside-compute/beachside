@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@beachside/boxd": "workspace:*",
-    "@beachside/credential-client": "0.2.0",
+    "@beachside/credential-client": "0.6.0",
     "@beachside/daytona": "workspace:*",
     "@beachside/e2b": "workspace:*",
     "@beachside/freestyle": "workspace:*",
