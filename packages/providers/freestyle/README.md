@@ -50,7 +50,7 @@ Freestyle authorizes every call with the current API key, so the scope is the Fr
 - **Preview** returns the `style.dev` URL for a port, publishing it on first use; the rule names the VM, so Freestyle deletes it with the VM.
 - **SSH** returns Freestyle's SSH gateway (`beta-ssh.freestyle.sh`) with the VM id as username and a short-lived token minted on a VM-scoped identity (deleted when this client destroys the VM).
 - **Destroy** deletes the VM and waits until Freestyle no longer returns it.
-- Unsupported: OCI images and builds, volumes, mounts and regions (Freestyle has none). Host-name egress allowlists. Protected previews (Freestyle offers forward auth and browser login rather than Beachside's programmatic protected preview contract) are not wired.
+- Unsupported: OCI images and builds, volumes, mounts and regions (Freestyle has none), host-name egress allowlists (Freestyle firewalls match IPv4 ranges only), and protected previews (Freestyle offers forward auth through your own service, which is not wired).
 
 Every mutation is sent once. The SDK replays only bodyless reads, follows Freestyle background requests for slow calls, and this adapter adds no retries. 4xx refusals become ordinary errors; lost responses, 5xx and `VM_NON_RESPONSIVE` become `OUTCOME_UNKNOWN` and are never replayed.
 
