@@ -1,5 +1,15 @@
 # beachside
 
+## 0.27.0
+
+### Patch Changes
+
+- [#331](https://github.com/beachside-compute/beachside/pull/331) [`cdc07f4`](https://github.com/beachside-compute/beachside/commit/cdc07f422c9e7e9baf08e5873110981e9958c76c) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Remove the `@beachside/runloop` adapter package and CLI/documentation references now that Runloop has wound down.
+
+- [#329](https://github.com/beachside-compute/beachside/pull/329) [`0cd413d`](https://github.com/beachside-compute/beachside/commit/0cd413d964ab0579807a7895fa7824d0772dfd11) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Add the `@beachside/render` adapter for Render Sandboxes (lifecycle, binary exec with finite stdin, durable processes, atomic files and streaming directories, blocked egress and HTTPS host allowlists, public previews, memory-preserving suspend/resume, filesystem/runtime snapshots, and OCI image imports).
+- Updated dependencies []:
+  - @beachside/adapter@0.27.0
+
 ## 0.26.0
 
 ### Patch Changes

@@ -1,5 +1,16 @@
 # @beachside/boxd
 
+## 0.27.0
+
+### Minor Changes
+
+- [#334](https://github.com/beachside-compute/beachside/pull/334) [`b030756`](https://github.com/beachside-compute/beachside/commit/b03075624c4fff80402960b615151146e52eb194) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Update `@boxd-sh/sdk` to `0.3.9` (and `@grpc/grpc-js` to `1.14.7`), add protected HTTP previews via per-route proxy auth and machine-scoped `bxdm_` Bearer tokens, set explicit `auth: "off"` on public preview routes, pass `snapshotVersion` on snapshot restores, and refresh boxd documentation and qualification metadata.
+
+### Patch Changes
+
+- Updated dependencies []:
+  - @beachside/adapter@0.27.0
+
 ## 0.26.0
 
 ### Patch Changes
