@@ -19,11 +19,13 @@
     "build": "rm -rf dist && bun build src/index.ts --target node --format esm --outdir dist --external @beachside/adapter --external disk --external zod && tsc -p tsconfig.build.json --noEmit false --declaration --emitDeclarationOnly --outDir dist && bun ../../../scripts/rewrite-declarations.mjs"
   },
   "dependencies": {
-    "disk": "1.12.0",
+    "disk": "1.19.0",
     "zod": "4.6.6",
     "@beachside/adapter": "workspace:*"
   },
   "devDependencies": {
+    "@archildata/api-types": "^0.0.111",
+    "@bufbuild/protobuf": "^2.16.0",
     "beachside": "workspace:*"
   },
   "license": "Apache-2.0",

@@ -14,7 +14,7 @@ for (const preserve of [Preserve.FILESYSTEM_AND_MEMORY, Preserve.FILESYSTEM]) {
     const path = suitePath();
 
     try {
-      const source = await client.sandboxes.create();
+      const source = await client.sandboxes.create({ labels: { team: "core", role: "source" } });
       await source.writeFile(path, Uint8Array.of(0, 255, 10), { overwrite: true });
 
       const plan = await source.checkSnapshot();
@@ -41,8 +41,17 @@ for (const preserve of [Preserve.FILESYSTEM_AND_MEMORY, Preserve.FILESYSTEM]) {
 
       // Restores are forks of the holder, so a caller opts out of independent lifecycle.
       await expect(reopened.restore()).rejects.toThrow(/Independent lifecycle/);
-      const restored = await reopened.restore({ requireIndependentLifecycle: false });
+
+      const restored = await reopened.restore({
+        requireIndependentLifecycle: false,
+        labels: { role: "restored" },
+      });
+
       expect(restored.id).not.toBe(source.id);
+      expect(fixture.sandboxes.get(restored.id)?.labels).toEqual({
+        team: "core",
+        role: "restored",
+      });
       expect([...(await restored.readFile(path))]).toEqual([0, 255, 10]);
     } finally {
       await client.close();
@@ -162,26 +171,29 @@ test("fork pauses the source, forks its checkpoint into a running sandbox and re
   const path = suitePath();
 
   try {
-    const source = await client.sandboxes.create();
+    const source = await client.sandboxes.create({ labels: { team: "core", role: "source" } });
     await source.writeFile(path, Uint8Array.of(1, 2, 3), { overwrite: true });
 
     expect((await source.capabilities()).fork).toMatchObject({
       status: "supported",
-      value: { preserve: "filesystem+memory", execution: "resume", independentLifecycle: false },
+      value: {
+        preserve: "filesystem+memory",
+        execution: "resume",
+        independentLifecycle: false,
+        options: { labels: true },
+      },
     });
 
-    const forked = await source.fork();
+    const forked = await source.fork({ labels: { role: "fork" } });
     expect(forked.id).not.toBe(source.id);
     expect(fixture.sandboxes.get(forked.id)?.parent).toBe(source.id);
     expect(fixture.sandboxes.get(forked.id)?.status).toBe("running");
     expect(fixture.sandboxes.get(source.id)?.status).toBe("running");
+    expect(fixture.sandboxes.get(forked.id)?.labels).toEqual({ team: "core", role: "fork" });
     expect([...(await forked.readFile(path))]).toEqual([1, 2, 3]);
 
-    // Archil applies no labels or lifetime to a fork, so those reject first.
+    // Archil applies no lifetime to a fork, so lifetimeSeconds rejects before any POST.
     const calls = fixture.calls.length;
-    await expect(source.fork({ labels: { a: "b" } })).rejects.toMatchObject({
-      code: "UNSUPPORTED",
-    });
     await expect(source.fork({ lifetimeSeconds: 60 })).rejects.toMatchObject({
       code: "UNSUPPORTED",
     });
