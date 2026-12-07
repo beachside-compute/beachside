@@ -39,13 +39,13 @@ Put provider credentials in the job's `env`, as above, rather than on one step. 
 
 `setup-beachside` installs the CLI and your adapters, then removes the sandboxes the job created when the job ends.
 
-| Input       | Default      | What it does                                                                                      |
-| ----------- | ------------ | ------------------------------------------------------------------------------------------------- |
-| `version`   | `latest`     | CLI version to install. Pin it, for example `0.8.0`, so every run uses the same CLI and adapters. |
-| `adapters`  | none         | Provider ids to install, such as `e2b` or `daytona e2b`, at the CLI's version.                    |
-| `provider`  | none         | Sets `BEACHSIDE_PROVIDER` for later steps, for jobs without a `beachside.json` profile.           |
-| `state-dir` | job temp dir | Where the CLI records sandboxes, images and snapshots. Exported as `BEACHSIDE_STATE_DIR`.         |
-| `cleanup`   | `true`       | At the end of the job, even after a failure or cancellation, run `beachside rm --all`.            |
+| Input       | Default      | What it does                                                                                                              |
+| ----------- | ------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `version`   | `latest`     | CLI version to install. Pin it, for example `0.8.0`, so every run uses the same CLI version.                              |
+| `adapters`  | none         | Provider ids or packages to install, such as `e2b` or `daytona@0.26.0 e2b` (latest by default; append `@version` to pin). |
+| `provider`  | none         | Sets `BEACHSIDE_PROVIDER` for later steps, for jobs without a `beachside.json` profile.                                   |
+| `state-dir` | job temp dir | Where the CLI records sandboxes, images and snapshots. Exported as `BEACHSIDE_STATE_DIR`.                                 |
+| `cleanup`   | `true`       | At the end of the job, even after a failure or cancellation, run `beachside rm --all`.                                    |
 
 Each job gets its own state folder, so the cleanup step only ever reaches sandboxes that job created, even on a shared self-hosted runner. Cleanup never fails the job; if a removal fails, it shows a warning and the sandbox's lifetime still applies. The action has two outputs, `version` and `state-dir`.
 

@@ -57,7 +57,7 @@ try {
 
   if (provider) exportVariable("BEACHSIDE_PROVIDER", provider);
 
-  // `adapter add` installs each official adapter at the CLI's version and skips npm when nothing changed.
+  // `adapter add` installs each adapter (latest by default, or the pinned version) and skips npm when an exact version is already installed.
   if (adapters.length) run(beachside, ["adapter", "add", ...adapters]);
 
   const installed = run(beachside, ["--version"], true);

@@ -43,10 +43,10 @@ function splitVersion(text: string): { name: string; version: string | null } {
 }
 
 /**
- * Official ids map to `@beachside/<id>` at this CLI's version, since adapters are released in
- * lockstep with it. Other adapters receive credentials too, so a bare unknown name is refused rather
- * than sent to npm, where a typo could install someone else's package: third-party adapters are
- * named by their scoped package name or with an explicit `npm:` prefix.
+ * Official ids map to `@beachside/<id>` (latest unless a version, range or dist-tag is given).
+ * Other adapters receive credentials too, so a bare unknown name is refused rather than sent to
+ * npm, where a typo could install someone else's package: third-party adapters are named by their
+ * scoped package name or with an explicit `npm:` prefix.
  */
 function parseTarget(input: string, versioned: boolean): Target {
   const explicit = input.startsWith("npm:");
@@ -66,8 +66,7 @@ function parseTarget(input: string, versioned: boolean): Target {
     (explicit ? undefined : descriptor(name)) ??
     providers.find((provider) => provider.module === name);
 
-  if (official)
-    return { input, package: official.module, official, version: version ?? manifest.version };
+  if (official) return { input, package: official.module, official, version };
 
   if (!PackageName.test(name)) throw usage(`${input} is not a provider id or a package name`);
 
@@ -280,11 +279,6 @@ export async function installAdapters(
     const exports = await verify(dir, target);
     const previous = before[index] ?? null;
 
-    if (target.official && version !== manifest.version && !options.quiet)
-      out.note(
-        `warning: ${target.package}@${version} differs from this CLI (${manifest.version}); official adapters are released with the CLI`,
-      );
-
     results.push({
       package: target.package,
       provider: target.official?.id ?? null,
@@ -326,7 +320,7 @@ type ListedAdapter = {
   /** The version range recorded in the folder's package.json, if it was installed with npm there. */
   requested: string | null;
   version: string | null;
-  status: "ok" | "missing" | "version-mismatch";
+  status: "ok" | "missing";
 };
 
 async function listAdapters(session: Session): Promise<number> {
@@ -357,12 +351,7 @@ async function listAdapters(session: Session): Promise<number> {
         provider: official?.id ?? null,
         requested: recorded[name] ?? null,
         version,
-        status:
-          version === null
-            ? "missing"
-            : official && version !== manifest.version
-              ? "version-mismatch"
-              : "ok",
+        status: version === null ? "missing" : "ok",
       };
     }),
   );

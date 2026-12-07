@@ -6,10 +6,10 @@ branding:
   color: blue
 inputs:
   version:
-    description: CLI version to install, e.g. 0.8.0. Pin it so adapters and the CLI stay in step.
+    description: CLI version to install, e.g. 0.8.0.
     default: latest
   adapters:
-    description: Provider ids to install, separated by spaces, commas or new lines (e.g. "e2b daytona").
+    description: Provider ids or packages to install, optionally pinned with @version, separated by spaces, commas or new lines (e.g. "e2b daytona").
     default: ""
   provider:
     description: Provider to use when no profile is configured; sets BEACHSIDE_PROVIDER for later steps.

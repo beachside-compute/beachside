@@ -1671,9 +1671,6 @@ describe("beachside CLI against the fake provider", () => {
   describe("adapter", () => {
     const adapters = () => join(dir, ".config", "beachside", "adapters");
 
-    const version = async (): Promise<string> =>
-      JSON.parse(await readFile(join(import.meta.dir, "..", "package.json"), "utf8")).version;
-
     /** Put the stand-in npm (and bun, which runs it) on an otherwise empty PATH. */
     async function fakeNpm(extra: Record<string, string> = {}) {
       const bin = join(dir, "bin");
@@ -1697,9 +1694,8 @@ describe("beachside CLI against the fake provider", () => {
       }
     }
 
-    test("add installs an official adapter at the CLI's version and reruns without npm", async () => {
+    test("add installs an official adapter at latest by default, and pinned reruns skip npm", async () => {
       const env = await fakeNpm();
-      const cliVersion = await version();
 
       const added = await cli(["adapter", "add", "e2b", "--json"], env);
 
@@ -1710,7 +1706,7 @@ describe("beachside CLI against the fake provider", () => {
           {
             package: "@beachside/e2b",
             provider: "e2b",
-            version: cliVersion,
+            version: "9.9.9",
             previous: null,
             result: "installed",
           },
@@ -1718,6 +1714,7 @@ describe("beachside CLI against the fake provider", () => {
       });
       expect(envelope(added).data.adapters[0].exports).toContain("e2bAdapter");
       expect(added.stderr).toContain("changed 1 packages");
+      expect(added.stderr).not.toContain("differs from this CLI");
       expect(await npmCalls()).toEqual([
         {
           args: [
@@ -1727,23 +1724,46 @@ describe("beachside CLI against the fake provider", () => {
             "--no-audit",
             "--no-fund",
             "--save-exact",
-            `@beachside/e2b@${cliVersion}`,
+            "@beachside/e2b",
           ],
           cwd: adapters(),
         },
       ]);
       expect(JSON.parse(await readFile(join(adapters(), "package.json"), "utf8"))).toMatchObject({
         private: true,
-        dependencies: { "@beachside/e2b": cliVersion },
+        dependencies: { "@beachside/e2b": "9.9.9" },
       });
 
-      const again = await cli(["adapter", "add", "e2b"], env);
+      const pinned = await cli(["adapter", "add", "e2b@1.2.3", "--json"], env);
+
+      expect(pinned.code).toBe(0);
+      expect(pinned.stderr).not.toContain("differs from this CLI");
+      expect(envelope(pinned).data.adapters).toMatchObject([
+        {
+          package: "@beachside/e2b",
+          provider: "e2b",
+          version: "1.2.3",
+          previous: "9.9.9",
+          result: "updated",
+        },
+      ]);
+      expect((await npmCalls())[1]!.args.at(-1)).toBe("@beachside/e2b@1.2.3");
+
+      const again = await cli(["adapter", "add", "e2b@1.2.3"], env);
 
       expect(again).toMatchObject({
         code: 0,
-        stdout: `unchanged @beachside/e2b@${cliVersion} (e2b)\n`,
+        stdout: "unchanged @beachside/e2b@1.2.3 (e2b)\n",
       });
-      expect(await npmCalls()).toHaveLength(1);
+      expect(await npmCalls()).toHaveLength(2);
+
+      const tagged = await cli(["adapter", "add", "e2b@next", "@beachside/daytona@^1.0"], env);
+
+      expect(tagged.code).toBe(0);
+      expect((await npmCalls())[2]!.args.slice(-2)).toEqual([
+        "@beachside/e2b@next",
+        "@beachside/daytona@^1.0",
+      ]);
     });
 
     test("an added third-party adapter loads from a profile", async () => {
@@ -1813,7 +1833,7 @@ describe("beachside CLI against the fake provider", () => {
       expect(envelope(missing).error.code).toBe("ADAPTER_INSTALLER_MISSING");
     });
 
-    test("ls reports versions that differ from the CLI, and rm is idempotent", async () => {
+    test("ls reports installed official and third-party adapters independently of CLI version, and rm is idempotent", async () => {
       const env = await fakeNpm();
 
       expect((await cli(["adapter", "ls"], env)).stdout).toContain("no adapters in");
@@ -1821,7 +1841,7 @@ describe("beachside CLI against the fake provider", () => {
       const old = await cli(["adapter", "add", "daytona@0.0.1"], env);
 
       expect(old.code).toBe(0);
-      expect(old.stderr).toContain("differs from this CLI");
+      expect(old.stderr).not.toContain("differs from this CLI");
       await cli(["adapter", "add", "@acme/beachside-fake"], env);
 
       const listed = await cli(["adapter", "ls", "--json"], env);
@@ -1839,9 +1859,24 @@ describe("beachside CLI against the fake provider", () => {
           provider: "daytona",
           requested: "0.0.1",
           version: "0.0.1",
-          status: "version-mismatch",
+          status: "ok",
         },
       ]);
+
+      await rm(join(adapters(), "node_modules", "@beachside", "daytona"), {
+        recursive: true,
+        force: true,
+      });
+
+      const withMissing = await cli(["adapter", "ls", "--json"], env);
+
+      expect(envelope(withMissing).data.adapters).toContainEqual({
+        package: "@beachside/daytona",
+        provider: "daytona",
+        requested: "0.0.1",
+        version: null,
+        status: "missing",
+      });
 
       expect((await cli(["adapter", "rm", "daytona@0.0.1"], env)).code).toBe(2);
 
