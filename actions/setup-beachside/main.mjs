@@ -15,9 +15,9 @@ const VersionSpec = /^[0-9A-Za-z.^~<>=*+-]{1,64}$/;
 
 const ProviderId = /^[a-z][a-z0-9-]{0,63}$/;
 
-/** An official id, or a scoped package name with an optional version, as `adapter add` takes. */
+/** An official id, a scoped package name, or an explicit `npm:` package, with an optional version. */
 const AdapterName =
-  /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[0-9A-Za-z.^~<>=*+-]{1,64})?$/;
+  /^(?:npm:)?(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*(?:@[0-9A-Za-z.^~<>=*+-]{1,64})?$/;
 
 try {
   const version = input("version", "latest");
@@ -57,7 +57,7 @@ try {
 
   if (provider) exportVariable("BEACHSIDE_PROVIDER", provider);
 
-  // `adapter add` installs each adapter (latest by default, or the pinned version) and skips npm when an exact version is already installed.
+  // Forward adapters untouched; the action never pins adapter versions itself.
   if (adapters.length) run(beachside, ["adapter", "add", ...adapters]);
 
   const installed = run(beachside, ["--version"], true);

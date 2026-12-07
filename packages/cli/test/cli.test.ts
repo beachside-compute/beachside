@@ -1734,6 +1734,15 @@ describe("beachside CLI against the fake provider", () => {
         dependencies: { "@beachside/e2b": "9.9.9" },
       });
 
+      const rerun = await cli(["adapter", "add", "e2b"], env);
+
+      expect(rerun).toMatchObject({
+        code: 0,
+        stdout: "unchanged @beachside/e2b@9.9.9 (e2b)\n",
+      });
+      expect(await npmCalls()).toHaveLength(2);
+      expect((await npmCalls())[1]!.args.at(-1)).toBe("@beachside/e2b");
+
       const pinned = await cli(["adapter", "add", "e2b@1.2.3", "--json"], env);
 
       expect(pinned.code).toBe(0);
@@ -1747,7 +1756,7 @@ describe("beachside CLI against the fake provider", () => {
           result: "updated",
         },
       ]);
-      expect((await npmCalls())[1]!.args.at(-1)).toBe("@beachside/e2b@1.2.3");
+      expect((await npmCalls())[2]!.args.at(-1)).toBe("@beachside/e2b@1.2.3");
 
       const again = await cli(["adapter", "add", "e2b@1.2.3"], env);
 
@@ -1755,12 +1764,23 @@ describe("beachside CLI against the fake provider", () => {
         code: 0,
         stdout: "unchanged @beachside/e2b@1.2.3 (e2b)\n",
       });
-      expect(await npmCalls()).toHaveLength(2);
+      expect(await npmCalls()).toHaveLength(3);
+
+      // If package.json's recorded version drifted from node_modules, an exact pin still reconciles via npm.
+      await writeFile(
+        join(adapters(), "package.json"),
+        JSON.stringify({ name: "beachside-adapters", private: true, dependencies: {} }, null, 2),
+      );
+      expect((await cli(["adapter", "add", "e2b@1.2.3"], env)).code).toBe(0);
+      expect(await npmCalls()).toHaveLength(4);
+      expect(JSON.parse(await readFile(join(adapters(), "package.json"), "utf8"))).toMatchObject({
+        dependencies: { "@beachside/e2b": "1.2.3" },
+      });
 
       const tagged = await cli(["adapter", "add", "e2b@next", "@beachside/daytona@^1.0"], env);
 
       expect(tagged.code).toBe(0);
-      expect((await npmCalls())[2]!.args.slice(-2)).toEqual([
+      expect((await npmCalls())[4]!.args.slice(-2)).toEqual([
         "@beachside/e2b@next",
         "@beachside/daytona@^1.0",
       ]);

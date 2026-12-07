@@ -96,6 +96,20 @@ describe("setup-beachside", () => {
     expect(await savedState()).toMatchObject({ STATE_stateDir: stateDir, STATE_cleanup: "true" });
   });
 
+  test("accepts pinned official ids, scoped packages and npm: packages", async () => {
+    const result = await step("main.mjs", {
+      INPUT_ADAPTERS: "e2b@1.2.3 @acme/beachside-adapter@1.0.0 npm:acme-beachside@2.0.0",
+    });
+
+    expect(result.code).toBe(0);
+    const stateDir = join(root, "temp", "beachside", "state");
+    const log = (await read("log")).trim().split("\n");
+
+    expect(log[1]).toBe(
+      `beachside adapter add e2b@1.2.3 @acme/beachside-adapter@1.0.0 npm:acme-beachside@2.0.0 state=${stateDir}`,
+    );
+  });
+
   test("refuses an input that is not a provider id before installing anything", async () => {
     const result = await step("main.mjs", { INPUT_ADAPTERS: "e2b; rm -rf /" });
 

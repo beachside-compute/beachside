@@ -252,12 +252,18 @@ export async function installAdapters(
   const targets = inputs.map((input) => parseTarget(input, true));
   const dir = adaptersDir(env);
 
+  const recorded = await dependencies(dir);
   const before = await Promise.all(targets.map((target) => installedVersion(dir, target.package)));
 
-  // An exact version that is already installed needs no npm call, so CI reruns are cheap.
+  // An exact version that is already installed and recorded needs no npm call, so CI reruns are cheap.
   const pending = targets.filter(
     (target, index) =>
-      !(target.version && ExactVersion.test(target.version) && before[index] === target.version),
+      !(
+        target.version &&
+        ExactVersion.test(target.version) &&
+        before[index] === target.version &&
+        recorded[target.package] === target.version
+      ),
   );
 
   if (pending.length) {
