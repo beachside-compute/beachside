@@ -4,6 +4,7 @@ import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   readlink,
@@ -785,8 +786,12 @@ export async function saveLocalFile(
     `.${basename(target)}.beachside-${crypto.randomUUID().slice(0, 8)}.part`,
   );
 
+  // Create the part file before streaming. A write stream opens it in the background, so a
+  // download that fails at once could create it after the cleanup below has run.
+  const handle = await open(part, "wx");
+
   try {
-    await pipeline(counted(), createWriteStream(part, { flags: "wx" }));
+    await pipeline(counted(), handle.createWriteStream());
     const existing = await stat(target).catch(() => null);
 
     if (existing?.isFile()) await chmod(part, existing.mode & 0o7777);
