@@ -88,8 +88,10 @@ try {
     await writeFile(
       providerWrapper,
       `
-      import { NodeTracerProvider as Provider } from ${JSON.stringify(import.meta.resolve("@opentelemetry/sdk-trace-node"))};
-      export class NodeTracerProvider extends Provider {
+      import * as SDK from ${JSON.stringify(import.meta.resolve("@opentelemetry/sdk-trace"))};
+      export const BatchSpanProcessor = SDK.BatchSpanProcessor;
+      export const ConsoleSpanExporter = SDK.ConsoleSpanExporter;
+      export class TracerProvider extends SDK.TracerProvider {
         async shutdown() {
           try { return await super.shutdown(); }
           finally { console.log("DOCUMENTATION_OTEL_SHUTDOWN"); }
@@ -118,7 +120,7 @@ try {
               };
             });
             builder.onResolve({ filter: /^beachside$/ }, () => ({ path: sdkWrapper }));
-            builder.onResolve({ filter: /^@opentelemetry\/sdk-trace-node$/ }, () => ({
+            builder.onResolve({ filter: /^@opentelemetry\/sdk-trace$/ }, () => ({
               path: providerWrapper,
             }));
             builder.onResolve({ filter: /^@sentry\/(node|bun)$/ }, () => ({ path: sentryWrapper }));

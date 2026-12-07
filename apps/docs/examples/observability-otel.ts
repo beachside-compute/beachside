@@ -1,17 +1,18 @@
-import { trace } from "@opentelemetry/api";
+import { context, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { BatchSpanProcessor, ConsoleSpanExporter } from "@opentelemetry/sdk-trace-base";
+import { BatchSpanProcessor, ConsoleSpanExporter, TracerProvider } from "@opentelemetry/sdk-trace";
 import { Beachside, Image } from "beachside";
 import { daytona } from "@beachside/daytona";
 
 const manager = new AsyncLocalStorageContextManager().enable();
 
-const provider = new NodeTracerProvider({
-  spanProcessors: [new BatchSpanProcessor(new ConsoleSpanExporter())],
+const provider = new TracerProvider({
+  spanProcessors: [new BatchSpanProcessor({ exporter: new ConsoleSpanExporter() })],
 });
 
-provider.register({ contextManager: manager });
+context.setGlobalContextManager(manager);
+
+trace.setGlobalTracerProvider(provider);
 
 try {
   const client = await Beachside.connect(
@@ -42,6 +43,7 @@ try {
   try {
     await provider.shutdown();
   } finally {
-    manager.disable();
+    trace.disable();
+    context.disable();
   }
 }

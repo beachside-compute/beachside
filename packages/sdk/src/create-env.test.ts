@@ -2,8 +2,11 @@ import { afterAll, expect, test } from "bun:test";
 import { z } from "zod";
 import { context } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import {
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+  TracerProvider,
+} from "@opentelemetry/sdk-trace";
 import {
   defineAdapter,
   sandboxReference,
@@ -117,7 +120,7 @@ function fixture(options: { createEnv: boolean; pending?: boolean }) {
 
   const saved: RecoveryReference[] = [];
   const exporter = new InMemorySpanExporter();
-  const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
 
   const connect = () =>
     Beachside.connect({

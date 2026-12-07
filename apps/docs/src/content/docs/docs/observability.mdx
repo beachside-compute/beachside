@@ -51,7 +51,7 @@ const provider = new tracer.TracerProvider();
 provider.register();
 ```
 
-Beachside spans now join the active Datadog request/job trace. Do not register another OTel SDK provider on this path. The bridge is tested with `dd-trace` 6.17.0 on Node 22. [Datadog's API bridge instructions](https://docs.datadoghq.com/opentelemetry/instrument/dd_sdks/api_support/) describe startup and custom instrumentation.
+Beachside spans now join the active Datadog request/job trace. Do not register another OTel SDK provider on this path. The bridge is tested with `dd-trace` 6.27.0 on Node 22. [Datadog's API bridge instructions](https://docs.datadoghq.com/opentelemetry/instrument/dd_sdks/api_support/) describe startup and custom instrumentation.
 
 For Bun, or an application already exporting OTel to Datadog, keep the OTel provider and use an Agent/Collector OTLP endpoint. The complete OTLP example below works on both runtimes.
 
@@ -66,7 +66,7 @@ Each complete example creates and destroys one Daytona sandbox inside a `beachsi
 Install the application's tracing dependencies:
 
 ```sh
-npm install beachside @beachside/daytona @opentelemetry/api@1.9.1 @opentelemetry/sdk-trace-node@2.11.0 @opentelemetry/sdk-trace-base@2.11.0 @opentelemetry/context-async-hooks@2.11.0
+npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @opentelemetry/sdk-trace@3.1.2 @opentelemetry/context-async-hooks@3.1.2
 ```
 
 <Code code={otel} lang="ts" title="observability-otel.ts" />
@@ -80,13 +80,13 @@ The console exporter prints the `beachside-demo` parent and `beachside.sandbox.c
 
 ### Sentry
 
-Install `beachside`, `@beachside/daytona`, `@opentelemetry/api@1.9.1` and the runtime's Sentry package. Set `SENTRY_DSN` as well as your Daytona key. These examples keep Sentry's default integrations and error reporting. They enable its OTel bridge and export SDK spans through Sentry's existing tracing pipeline.
+Install `beachside`, `@beachside/daytona`, `@opentelemetry/api@1.10.0` and the runtime's Sentry package. Set `SENTRY_DSN` as well as your Daytona key. These examples keep Sentry's default integrations and error reporting. They enable its OTel bridge and export SDK spans through Sentry's existing tracing pipeline.
 
 <Tabs>
   <TabItem label="Node">
 
 ```sh
-npm install beachside @beachside/daytona @opentelemetry/api@1.9.1 @sentry/node@11.1.0
+npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @sentry/node@11.1.0
 ```
 
 <Code code={sentryNode} lang="ts" title="observability-sentry-node.ts" />
@@ -99,7 +99,7 @@ SENTRY_DSN=your-dsn DAYTONA_API_KEY=your-key node observability-sentry-node.ts
   <TabItem label="Bun">
 
 ```sh
-bun add beachside @beachside/daytona @opentelemetry/api@1.9.1 @sentry/bun@11.1.0
+bun add beachside @beachside/daytona @opentelemetry/api@1.10.0 @sentry/bun@11.1.0
 ```
 
 <Code code={sentryBun} lang="ts" title="observability-sentry-bun.ts" />
@@ -118,7 +118,7 @@ Look for `beachside-demo` and its SDK child spans in your project's traces. Loca
 Run a Datadog Agent configured for APM. Keep `DD_SERVICE`, `DD_ENV`, sampling and Agent settings in your application's environment. Install:
 
 ```sh
-npm install beachside @beachside/daytona @opentelemetry/api@1.9.1 dd-trace@6.17.0
+npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 dd-trace@6.27.0
 ```
 
 <Code code={datadogNode} lang="ts" title="observability-datadog-node.ts" />
@@ -134,7 +134,7 @@ The OTel bridge sends `beachside-demo` and its SDK child spans through `dd-trace
 Enable your [Agent's OTLP HTTP receiver](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest_in_the_agent/) or use a trusted Collector that forwards to Datadog. Install:
 
 ```sh
-npm install beachside @beachside/daytona @opentelemetry/api@1.9.1 @opentelemetry/sdk-trace-node@2.11.0 @opentelemetry/sdk-trace-base@2.11.0 @opentelemetry/context-async-hooks@2.11.0 @opentelemetry/exporter-trace-otlp-http@0.222.0
+npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @opentelemetry/sdk-trace@3.1.2 @opentelemetry/context-async-hooks@3.1.2 @opentelemetry/exporter-trace-otlp-http@0.302.0
 ```
 
 <Code code={datadogOtlp} lang="ts" title="observability-datadog-otlp.ts" />
@@ -189,7 +189,7 @@ Every metric carries `beachside.operation.name`, `beachside.provider` and `beach
 This complete example registers only a meter provider, so it records metrics without traces. It creates and destroys one Daytona sandbox, like the tracing examples above:
 
 ```sh
-npm install beachside @beachside/daytona @opentelemetry/api@1.9.1 @opentelemetry/sdk-metrics@2.11.0
+npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @opentelemetry/sdk-metrics@3.1.2
 ```
 
 <Code code={metricsExample} lang="ts" title="observability-metrics.ts" />

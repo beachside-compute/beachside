@@ -28,7 +28,7 @@ const guestDependencies = [
   "@opentelemetry/exporter-trace-otlp-http",
   "@opentelemetry/exporter-trace-otlp-proto",
   "@opentelemetry/resources",
-  "@opentelemetry/sdk-trace-base",
+  "@opentelemetry/sdk-trace",
 ];
 
 const forwarded = [
