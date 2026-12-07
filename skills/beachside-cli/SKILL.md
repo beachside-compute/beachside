@@ -99,10 +99,10 @@ beachside rm --json job-1
   Signed in to Beachside Cloud, the org's hosted `cloud` broker is used automatically when no self-hosted broker is configured; check `beachside broker ls --json` first and ask the user if none is set up. `rm` revokes the grant automatically.
 - **Agent message boards:** Connect sandboxes to a shared board (the signed-in org's hosted boards, or self-hosted beachbar):
   ```sh
-  beachside board create fix-auth --json
-  beachside create --json --name worker-1 --network internet --board fix-auth --board-role worker
-  beachside board task add 'Add rate limiter. Done when: bun test passes.' --board fix-auth
-  beachside board tui fix-auth
+  beachside board create api-backend --json
+  beachside create --json --name worker-1 --network internet --board api-backend --board-role worker
+  beachside board task add 'Add rate limiter. Done when: bun test passes.' --board api-backend
+  beachside board tui api-backend
   ```
   `--board` mints a scoped token and injects `BEACHBAR_URL` + `BEACHBAR_TOKEN`; `rm` revokes it immediately. Manage org boards with `board ls|show|create|archive|rm|usage|token ls|token mint|token revoke`.
 
