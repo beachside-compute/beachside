@@ -102,4 +102,4 @@ beachside rm agent
 - [Use from the CLI](/docs/credential-broker/cli/): longer grants for always-on agents, renewal, and other integrations.
 - [Use from the SDK](/docs/credential-broker/sdk/).
 - [GitHub access](/docs/credential-broker/github/) for `git` and `gh` in sandboxes.
-- [Model gateway recipes](/docs/credential-broker/model-gateways/) for Kilo, Cloudflare, Vercel, OpenAI and Anthropic.
+- [Model gateway recipes](/docs/credential-broker/model-gateways/) for Kilo, Cloudflare, Vercel, OpenAI, Anthropic and Google Gemini.

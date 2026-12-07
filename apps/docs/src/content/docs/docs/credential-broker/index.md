@@ -43,6 +43,6 @@ On GitHub Actions you don't need the issuer key at all: a workflow can mint gran
 - [Set it up with your coding agent](/docs/credential-broker/quickstart/#set-it-up-with-your-coding-agent) using the broker's agent skills.
 - [Use from the CLI](/docs/credential-broker/cli/) and [use from the SDK](/docs/credential-broker/sdk/).
 - [GitHub access](/docs/credential-broker/github/), including GitHub Actions.
-- [Model gateway recipes](/docs/credential-broker/model-gateways/) for Kilo, Cloudflare, Vercel, OpenAI, Anthropic and custom APIs.
+- [Model gateway recipes](/docs/credential-broker/model-gateways/) for Kilo, Cloudflare, Vercel, OpenAI, Anthropic, Google Gemini and custom APIs.
 - [Operate the broker](/docs/credential-broker/operate/): rotate keys, list grants and run it locally.
 - [Canary tokens](/docs/credential-broker/canary-tokens/): plant decoy grants that alert Slack, email, incident.io or PagerDuty when used.
