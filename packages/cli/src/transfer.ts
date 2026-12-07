@@ -4,6 +4,7 @@ import {
   chmod,
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   readlink,
@@ -746,23 +747,21 @@ export async function saveLocalFile(
   }
 
   if (noClobber) {
-    let created = false;
-    const out = createWriteStream(local, { flags: "wx" });
-    out.once("open", () => {
-      created = true;
-    });
-
-    try {
-      await pipeline(counted(), out);
-    } catch (cause) {
-      if (created) await rm(local, { force: true });
-
+    // Open before streaming, so a failed download never creates the file after its cleanup ran.
+    const handle = await open(local, "wx").catch((cause: unknown) => {
       if (cause instanceof Error && "code" in cause && cause.code === "EEXIST")
         throw new CliError(
           "CONFLICT",
           `${local} already exists`,
           "drop --no-clobber to overwrite it",
         );
+      throw cause;
+    });
+
+    try {
+      await pipeline(counted(), handle.createWriteStream());
+    } catch (cause) {
+      await rm(local, { force: true });
       throw cause;
     }
 
@@ -785,8 +784,12 @@ export async function saveLocalFile(
     `.${basename(target)}.beachside-${crypto.randomUUID().slice(0, 8)}.part`,
   );
 
+  // Create the part file before streaming. A write stream opens it in the background, so a
+  // download that fails at once could create it after the cleanup below has run.
+  const handle = await open(part, "wx");
+
   try {
-    await pipeline(counted(), createWriteStream(part, { flags: "wx" }));
+    await pipeline(counted(), handle.createWriteStream());
     const existing = await stat(target).catch(() => null);
 
     if (existing?.isFile()) await chmod(part, existing.mode & 0o7777);
