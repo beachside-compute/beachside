@@ -1,5 +1,15 @@
 # @beachside/cli
 
+## 0.27.1
+
+### Patch Changes
+
+- [#340](https://github.com/beachside-compute/beachside/pull/340) [`fa19265`](https://github.com/beachside-compute/beachside/commit/fa19265a8bcd3c3997fcf265377e10131d8cf96a) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Update `@beachside/credential-client` to 0.10.0, so `--grant` with a Gemini integration sets `GEMINI_BASE_URL`, `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL`, and `beachside broker integration create --provider gemini` works.
+
+- [#338](https://github.com/beachside-compute/beachside/pull/338) [`5d02541`](https://github.com/beachside-compute/beachside/commit/5d0254170e1f23019fc019b7714587716dedc5b6) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Stop pinning `beachside adapter add` to the CLI version and drop `version-mismatch` from `beachside adapter ls` so official provider adapters can version independently of `@beachside/cli`.
+
+- [#338](https://github.com/beachside-compute/beachside/pull/338) [`5d02541`](https://github.com/beachside-compute/beachside/commit/5d0254170e1f23019fc019b7714587716dedc5b6) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside cp` no longer leaves a `.part` file, or with `--no-clobber` a new local file, behind when a download fails right away.
+
 ## 0.27.0
 
 ### Minor Changes
