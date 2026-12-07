@@ -25,3 +25,7 @@ test("groups adjacent single-line exported bindings", () => {
 test("separates a binding with a leading comment", () => {
   expect(reportsSpacing("export const a = 1;\n/** B */\nexport const b = 2;\n")).toBe(true);
 });
+
+test("reports missing padding after a global declaration", () => {
+  expect(reportsSpacing("declare global { var spacingProbe: string; }\nexport const probe = 1;\n")).toBe(true);
+});

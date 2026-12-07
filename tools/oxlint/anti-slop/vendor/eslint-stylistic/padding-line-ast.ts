@@ -49,3 +49,25 @@ export function isParenthesized(node: ESTree.Node, sourceCode: SourceCode): bool
   const after = sourceCode.getTokenAfter(node);
   return before?.value === "(" && after?.value === ")";
 }
+
+/** Find the innermost node at the offset within a statement. */
+export function nodeAtOffset(
+  node: ESTree.Node,
+  offset: number,
+  visitorKeys: SourceCode["visitorKeys"],
+): ESTree.Node {
+  // Oxlint 1.97's source-wide lookup can throw on an omitted AST child.
+  const fields = node as ESTree.Node & Record<string, ESTree.Node | ESTree.Node[] | null | undefined>;
+  for (const key of visitorKeys[node.type] ?? []) {
+    const value = fields[key];
+    const children = Array.isArray(value) ? value : [value];
+
+    for (const child of children) {
+      if (child && child.range[0] <= offset && offset < child.range[1]) {
+        return nodeAtOffset(child, offset, visitorKeys);
+      }
+    }
+  }
+
+  return node;
+}

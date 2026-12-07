@@ -17,6 +17,7 @@ import {
   isTokenOnSameLine,
   isTopLevelExpressionStatement,
   LINEBREAKS,
+  nodeAtOffset,
   skipChainExpression,
 } from './padding-line-ast.ts'
 
@@ -189,7 +190,7 @@ function isBlockLikeStatement(
   const lastToken = sourceCode.getLastToken(node, isNotSemicolonToken)
   const belongingNode
     = lastToken && isClosingBraceToken(lastToken)
-      ? sourceCode.getNodeByRangeIndex(lastToken.range[0])
+      ? nodeAtOffset(node, lastToken.range[0], sourceCode.visitorKeys)
       : null
 
   return (
