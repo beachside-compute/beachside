@@ -11,7 +11,7 @@ Start the setup wizard.
 beachside broker integration setup
 ```
 
-Select OpenRouter, Kilo AI Gateway, Cloudflare AI Gateway (OpenAI provider), Vercel AI Gateway, OpenAI, Anthropic, or Custom HTTPS endpoint. Enter an integration ID, or press Enter for the suggested one, and the requested upstream values. Every preset creates an HTTPS endpoint integration and allows grants for it. The Cloudflare preset asks for the gateway destination and both credentials. The custom option lets you enter your own URL and headers.
+Select OpenRouter, Kilo AI Gateway, Cloudflare AI Gateway (OpenAI provider), Vercel AI Gateway, OpenAI, Anthropic, Google Gemini, or Custom HTTPS endpoint. Enter an integration ID, or press Enter for the suggested one, and the requested upstream values. Every preset except Google Gemini creates an HTTPS endpoint integration, and the wizard allows grants for the new integration. Google Gemini creates the built-in `gemini` integration described [below](#google-gemini). The Cloudflare preset asks for the gateway destination and both credentials. The custom option lets you enter your own URL and headers.
 
 A sandbox with a grant for an HTTPS endpoint gets `<ID>_BASE_URL` and `<ID>_API_KEY`, so the suggested IDs give the variables those clients usually read: `openrouter` sets `OPENROUTER_*`, `openai` sets `OPENAI_*`, `anthropic` sets `ANTHROPIC_*`.
 
@@ -125,6 +125,28 @@ node -e 'console.log(JSON.stringify({
   } }
 }))' | beachside broker integration create anthropic --provider http --config-stdin --allow-issue
 ```
+
+### Google Gemini
+
+Gemini is a built-in integration rather than an HTTPS endpoint, because Gemini clients send their key in the `x-goog-api-key` header. A sandbox can present its grant in that header, and the broker sends the stored key upstream in the same header. The broker fixes the upstream to `https://generativelanguage.googleapis.com` and forwards model listing, `generateContent`, `streamGenerateContent`, `countTokens`, `embedContent` and `batchEmbedContents` under `/v1` and `/v1beta`. Grants in a `?key=` query parameter are refused. [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key).
+
+Export `GEMINI_API_KEY` and pipe it to the CLI.
+
+```sh
+printf '%s' "$GEMINI_API_KEY" | beachside broker integration create gemini --provider gemini --secret-stdin --allow-issue
+```
+
+A sandbox with a grant for it gets `GEMINI_API_KEY` and `GEMINI_BASE_URL`, plus `GOOGLE_GEMINI_BASE_URL`, the name Gemini CLI, the Antigravity CLI (`agy`) and the Google Gen AI SDKs read.
+
+```sh
+beachside create --name agent --network internet --grant gemini
+```
+
+To run `agy` through the broker, set `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json` inside the sandbox. `agy` then reads the grant from `GEMINI_API_KEY` and the broker URL from `GOOGLE_GEMINI_BASE_URL`.
+
+:::caution
+Use `agy` through the broker carefully and at your own risk. Google is quick to block API keys and accounts for `agy` use that looks unusual, and a block applies to the real key behind the broker.
+:::
 
 ### Custom HTTPS endpoint
 
