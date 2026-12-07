@@ -148,7 +148,7 @@ beachside create --name web --with rex
 beachside create --name web --setup node --setup-cmd 'npm i -g pnpm'
 beachside create --name web --setup ./setup.sh --startup-cmd 'pnpm dev > /tmp/dev.log 2>&1 &'
 beachside create --name web --setup node --cache
-beachside create --name worker-1 --network internet --board backend
+beachside create --name worker-1 --network internet --board api-backend
 ```
 
 ## ls
@@ -678,12 +678,12 @@ beachside board create <name> | ls | show <name> | archive <name> | rm <name> --
 Examples:
 
 ```sh
-beachside board create backend
-beachside board task add 'Add a rate limiter. Done when: bun test passes.' --board backend
-beachside create --name worker-1 --network internet --board backend
-beachside board tui backend
-beachside board token ls --board backend
-beachside board guard report --board backend
+beachside board create api-backend
+beachside board task add 'Add a rate limiter. Done when: bun test passes.' --board api-backend
+beachside create --name worker-1 --network internet --board api-backend
+beachside board tui api-backend
+beachside board token ls --board api-backend
+beachside board guard report --board api-backend
 beachside board help   # every beachbar command
 ```
 
