@@ -103,7 +103,7 @@
         "@beachside/archil": "workspace:*",
         "@beachside/boat": "workspace:*",
         "@beachside/boxd": "workspace:*",
-        "@beachside/credential-client": "0.8.0",
+        "@beachside/credential-client": "0.10.0",
         "@beachside/daytona": "workspace:*",
         "@beachside/e2b": "workspace:*",
         "@beachside/exe-dev": "workspace:*",
@@ -1999,7 +1999,7 @@
 
     "@aws-sdk/nested-clients/@smithy/node-http-handler": ["@smithy/node-http-handler@4.14.2", "", { "dependencies": { "@smithy/core": "^3.39.0", "@smithy/types": "^4.20.0", "tslib": "^2.6.2" } }, "sha512-i1uORV1v3qBqP43ayRKzIdm1q5x14tf8N4Dd06/QUX1Szm6VxHMrTsu20X5E63UFsaNZCRjI4SXG0jDmqYa+3w=="],
 
-    "@beachside/cli/@beachside/credential-client": ["@beachside/credential-client@0.8.0", "", { "dependencies": { "@clack/prompts": "1.9.0" }, "bin": { "beachside-broker": "dist/cli.js" } }, "sha512-X9/JrljB6U83ss4YH65+aU7MQheJSXO4INtwuxxJix4YNSxXaOgcA/ymmk/aX9uGnyr5uVAXwf4/eY1VGxc2jQ=="],
+    "@beachside/cli/@beachside/credential-client": ["@beachside/credential-client@0.10.0", "", { "dependencies": { "@clack/prompts": "1.9.0" }, "bin": { "beachside-broker": "dist/cli.js" } }, "sha512-1k6m4y0Lc7Og+0yFci+bfcO6COPQ1HdgmN5q96gp7Ir4XanRhqKNuh0t5Cdfo1P3BrJEFJu3GjXZIhimjIGFtQ=="],
 
     "@beachside/modal/@bufbuild/protobuf": ["@bufbuild/protobuf@2.0.0", "", {}, "sha512-sw2JhwJyvyL0zlhG61aDzOVryEfJg2PDZFSV7i7IdC7nAE41WuXCru3QWLGiP87At0BMzKOoKO/FqEGoKygGZQ=="],
 
