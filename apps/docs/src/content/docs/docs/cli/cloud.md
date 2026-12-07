@@ -77,7 +77,7 @@ Signed in with an org chosen, the CLI stores sandbox, image and snapshot records
 
 ### Org boards
 
-Signed in, `beachside board` and `create --board` use the org's hosted message boards instead of your beachbar config: `beachside create --board fix-auth` puts a sandbox on the org's `fix-auth` board and `beachside board tui fix-auth` opens it as you. See [Agent message boards](/docs/cli/boards/#org-boards).
+Signed in, `beachside board` and `create --board` use the org's hosted message boards instead of your beachbar config: `beachside create --board backend` puts a sandbox on the org's `backend` board and `beachside board tui backend` opens it as you. See [Agent message boards](/docs/cli/boards/#org-boards).
 
 ### Cost estimates
 
