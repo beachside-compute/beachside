@@ -1,7 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { Client, Metadata, credentials as grpcCredentials, status } from "@grpc/grpc-js";
-import { AccountNamespace, Disks, Machines, Orgs, Regions, Snapshots } from "@boxd-sh/sdk";
+import {
+  AccountNamespace,
+  Disks,
+  MachineTokens,
+  Machines,
+  Orgs,
+  Regions,
+  Snapshots,
+} from "@boxd-sh/sdk";
 import { AdapterError, type ReadContext } from "@beachside/adapter";
 import { z } from "zod";
 
@@ -561,6 +569,7 @@ export function createNativeClient(
 
   return {
     machines: new Machines(transport),
+    machineTokens: new MachineTokens(transport),
     disks: new Disks(transport),
     snapshots: new Snapshots(transport),
     account: new AccountNamespace(transport),

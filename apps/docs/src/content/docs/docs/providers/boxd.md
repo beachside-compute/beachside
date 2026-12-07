@@ -3,7 +3,7 @@ title: boxd
 description: Use the boxd adapter for microVMs booted from OCI images, with suspend/resume, independent disks and public previews.
 ---
 
-The `@beachside/boxd` package implements the public Beachside adapter interface for [boxd](https://docs.boxd.sh) microVMs. Install it with `npm install beachside @beachside/boxd`. Use Node 20+ or Bun. Native SDK version: `@boxd-sh/sdk@0.3.0`.
+The `@beachside/boxd` package implements the public Beachside adapter interface for [boxd](https://docs.boxd.sh) microVMs. Install it with `npm install beachside @beachside/boxd`. Use Node 20+ or Bun. Native SDK version: `@boxd-sh/sdk@0.3.9`.
 
 ```ts
 import { Beachside } from "beachside";
@@ -32,19 +32,19 @@ The package also exports `boxd()`, which takes credentials and config in one obj
 
 ## Setup
 
-| Setting                         | Default                          | Notes                                                                                                                                                                                                                                                                            |
-| ------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org`                           | required                         | The ID (`org-…`) of the org the key belongs to; `boxd auth --json` lists your orgs with their IDs. The CLI reads it from `BOXD_ORG`.                                                                                                                                             |
-| `network`                       | `internet`                       | `blocked` lets machines reach nothing outside; `internet` leaves egress open; `{ allow: [...] }` reaches only the listed hosts and public IPv4 ranges (see [Egress](#egress)). Machines are always isolated from peers and metadata services. Deprecated alias: `networkPolicy`. |
-| `region`                        | the org's home region            | A boxd region such as `fra` (Frankfurt) or `nyc` (New York) that is enabled for your org. Machines, disks and snapshots stay in it. The CLI reads it from `BOXD_REGION`.                                                                                                         |
-| `image`                         | cluster default image            | An OCI image reference. boxd boots it directly.                                                                                                                                                                                                                                  |
-| `resources`                     | account default size             | Minimum `{ vcpus, memoryMiB }`. Picks the smallest of 1, 2, 4 or 8 vCPUs with 4, 8, 16 or 32 GiB RAM. Deprecated alias: `size` (a vCPU count). The private disk is fixed at 100 GB.                                                                                              |
-| `lifecycle.lifetimeSeconds`     | 900                              | No maximum; values under 60 become 60. Also the default `renew()` window. `create({ lifecycle })` can override it per sandbox. Deprecated alias: top-level `lifetimeSeconds`.                                                                                                    |
-| `preview.access`                | `public`                         | `public` creates routes and turns off boxd's browser protection. `protected` keeps protection on and creates no routes. See [Public previews](#public-previews).                                                                                                                 |
-| `preview.ports`                 | `[3000]`                         | 1 to 16 distinct ports to route when `access` is `public`.                                                                                                                                                                                                                       |
-| `volumes.sizeBytes`             | 10 GiB                           | Size of each new disk, from 1 GiB to 1 TiB, subject to your quota.                                                                                                                                                                                                               |
-| `snapshots.preserve`            | `Preserve.FILESYSTEM_AND_MEMORY` | Snapshots always keep memory. `Preserve.FILESYSTEM` is rejected at connect.                                                                                                                                                                                                      |
-| `lifecycle.suspension.preserve` | `Preserve.FILESYSTEM_AND_MEMORY` | `suspend()` always keeps memory. `Preserve.FILESYSTEM` is rejected at connect.                                                                                                                                                                                                   |
+| Setting                         | Default                              | Notes                                                                                                                                                                                                                                                                            |
+| ------------------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`                           | required                             | The ID (`org-…`) of the org the key belongs to; `boxd auth --json` lists your orgs with their IDs. The CLI reads it from `BOXD_ORG`.                                                                                                                                             |
+| `network`                       | `internet`                           | `blocked` lets machines reach nothing outside; `internet` leaves egress open; `{ allow: [...] }` reaches only the listed hosts and public IPv4 ranges (see [Egress](#egress)). Machines are always isolated from peers and metadata services. Deprecated alias: `networkPolicy`. |
+| `region`                        | the org's home region                | A boxd region such as `fra` (Frankfurt) or `nyc` (New York) that is enabled for your org. Machines, disks and snapshots stay in it. The CLI reads it from `BOXD_REGION`.                                                                                                         |
+| `image`                         | cluster default image                | An OCI image reference. boxd boots it directly.                                                                                                                                                                                                                                  |
+| `resources`                     | 2 vCPUs, 8 GiB RAM (account default) | Minimum `{ vcpus, memoryMiB }`. Picks the smallest of 1, 2, 4 or 8 vCPUs with 4, 8, 16 or 32 GiB RAM. Deprecated alias: `size` (a vCPU count). The private disk is fixed at 100 GB.                                                                                              |
+| `lifecycle.lifetimeSeconds`     | 900                                  | No maximum; values under 60 become 60. Also the default `renew()` window. `create({ lifecycle })` can override it per sandbox. Deprecated alias: top-level `lifetimeSeconds`.                                                                                                    |
+| `preview.access`                | `public`                             | `public` pins routes with `auth: "off"` and turns off browser bot protection. `protected` pins routes with `auth: "on"`, turns off browser bot protection, and mints a short-lived machine-scoped `bxdm_` Bearer token on `preview(port)`. See [Previews](#previews).            |
+| `preview.ports`                 | `[3000]`                             | 1 to 16 distinct ports to route at create and restore.                                                                                                                                                                                                                           |
+| `volumes.sizeBytes`             | 10 GiB                               | Size of each new disk, from 1 GiB to 1 TiB, subject to your quota.                                                                                                                                                                                                               |
+| `snapshots.preserve`            | `Preserve.FILESYSTEM_AND_MEMORY`     | Snapshots always keep memory. `Preserve.FILESYSTEM` is rejected at connect.                                                                                                                                                                                                      |
+| `lifecycle.suspension.preserve` | `Preserve.FILESYSTEM_AND_MEMORY`     | `suspend()` always keeps memory. `Preserve.FILESYSTEM` is rejected at connect.                                                                                                                                                                                                   |
 
 `create({ labels })` and `restore({ labels })` set boxd machine labels, which `sandboxes.list()` returns. Keys are 1 to 63 characters of `a-z 0-9 . _ / -`, start and end with a letter or digit, and cannot use the `boxd/` prefix; values are up to 256 characters, and a machine holds at most 64. A restore merges its labels over the ones the snapshot captured. `create({ region })` must match the configured `region`; to use another region, connect with that `region`. A reference made in one region does not open from a connection to another.
 
@@ -60,25 +60,25 @@ Create-time `env` applies to every command and process, including after reopenin
 
 ## What works
 
-| Feature                      | Support                                                                                            | Live tested |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- | ----------- |
-| Sandbox lifecycle            | Create, inspect and destroy.                                                                       | Yes         |
-| Reconnect later              | Reopen a saved reference with credentials for the same org.                                        | Yes         |
-| Lifetime renewal             | `renew()` resets the expiry; at least 60 seconds, no maximum.                                      | No          |
-| Pause and resume             | Keeps memory, processes and sockets.                                                               | No          |
-| Commands                     | argv and shell, with `cwd`, `env` and create-time `env`; exact output bytes, up to 1 MiB combined. | Yes         |
-| Streaming output             | Live stdout/stderr as text or exact bytes; stop with `terminate()`. No terminals.                  | No          |
-| Command input                | Finite stdin up to 1 MiB.                                                                          | No          |
-| Files                        | Binary read and overwrite write up to 1 MiB; no-clobber writes; streams.                           | Yes         |
-| Directories                  | List, stat, exists, mkdir, remove, copy and move. Most need Python 3.                              | No          |
-| HTTP previews                | Public routes on configured ports. Protected previews are not supported.                           | No          |
-| Images                       | Boots OCI images. Image builds and image get, list and delete are not supported.                   | No          |
-| Network controls             | `internet` (the default), `blocked` and `{ allow: [...] }` allowlists.                             | No          |
-| Labels and regions           | Labels on create and restore, returned by listing. One region per connection.                      | No          |
-| Snapshots                    | Memory and disk capture, restore into a new machine, inspect, list and delete.                     | No          |
-| Fork                         | `box.fork()` copies a running machine's memory, disk and processes.                                | No          |
-| Volumes and mounts           | Independent disks: create, inspect, list, delete and whole-disk mounts at create.                  | No          |
-| Listing sandboxes and images | Lists every machine in the org, with no ownership claim. Images: not supported.                    | No          |
+| Feature                      | Support                                                                                                | Live tested    |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------ | -------------- |
+| Sandbox lifecycle            | Create, inspect and destroy.                                                                           | Yes            |
+| Reconnect later              | Reopen a saved reference with credentials for the same org.                                            | Yes            |
+| Lifetime renewal             | `renew()` resets the expiry; at least 60 seconds, no maximum.                                          | Yes            |
+| Pause and resume             | Keeps memory, processes and sockets.                                                                   | Yes            |
+| Commands                     | argv and shell, with `cwd`, `env` and create-time `env`; exact output bytes, up to 1 MiB combined.     | Yes            |
+| Streaming output             | Live stdout/stderr as text or exact bytes; stop with `terminate()`. No terminals.                      | No             |
+| Command input                | Finite stdin up to 1 MiB.                                                                              | Yes            |
+| Files                        | Binary read and overwrite write up to 1 MiB; no-clobber writes; streams.                               | Yes            |
+| Directories                  | List, stat, exists, mkdir, remove, copy and move. Most need Python 3.                                  | Yes            |
+| HTTP previews                | Public (`auth: "off"`) and protected (`auth: "on"` + `bxdm_` Bearer token) routes on configured ports. | Yes (public)   |
+| Images                       | Boots OCI images. Image builds and image get, list and delete are not supported.                       | Yes (OCI boot) |
+| Network controls             | `internet` (the default), `blocked` and `{ allow: [...] }` allowlists.                                 | Hand-checked   |
+| Labels and regions           | Labels on create and restore, returned by listing. One region per connection.                          | No             |
+| Snapshots                    | Memory and disk capture, version-pinned restore into a new machine, inspect, list and delete.          | Yes            |
+| Fork                         | `box.fork()` copies a running machine's memory, disk and processes.                                    | Hand-checked   |
+| Volumes and mounts           | Independent disks: create, inspect, list, delete and whole-disk mounts at create.                      | Yes            |
+| Listing sandboxes and images | Lists every machine in the org, with no ownership claim. Images: not supported.                        | No             |
 
 Live results cover the tested image, region and network setting; see [Provider support](/docs/providers/support/).
 
@@ -94,11 +94,11 @@ Copies and streamed writes without overwrite need hard links in the destination 
 
 boxd runs every command in its own process namespace, so anything a command leaves in the background (`nohup server &`, `setsid`, a double fork) stops when that command returns. To keep a server running, start it with `box.processes.start()` and `detach()`; it keeps running after `detach()`, even once your client closes, until it exits or the machine is destroyed. For a server that must survive restarts, use a service manager such as systemd inside the image.
 
-## Public previews
+## Previews
 
-Public previews are the default. To route more ports, set `preview: { access: "public", ports: [3000, 8080] }` when connecting. **These routes are open to anyone with the URL.** After starting a server, `box.preview(3000)` returns `{ access: "public", url }`. It only looks up the existing route on a running machine; it does not create routes or wake the machine, and the URL does not prove your server is ready.
+Public previews are the default (`preview: { access: "public", ports: [3000] }`). Every configured port is pinned at create with `auth: "off"` so org-wide proxy-auth defaults cannot silently require sign-in. **Public routes are open to anyone with the URL.** After starting a server, `box.preview(3000)` returns `{ access: "public", url }`. It only looks up the existing route on a running machine and verifies `auth` is off; it does not create routes or wake the machine, and the URL does not prove your server is ready.
 
-With `preview: { access: "protected" }`, preview lookup fails as unsupported. This does not make boxd's own ingress private: native traffic can still reach or wake a machine. See [preview access](/docs/guides/preview-access/).
+With `preview: { access: "protected", ports: [3000] }`, configured ports are pinned with `auth: "on"` so anonymous requests are rejected with `401`. Each `box.preview(3000)` call verifies the route still requires auth and mints a fresh short-lived machine-scoped token (`bxdm_…`, 1 hour expiry) returned as `{ access: "protected", url, headers: { Authorization: "Bearer …" }, expiresAt }`. Note that boxd machine tokens also permit exec, file and lifecycle operations on that single machine (never other machines, create/fork, egress or secrets). See [preview access](/docs/guides/preview-access/).
 
 ## SSH
 
@@ -108,7 +108,7 @@ With `preview: { access: "protected" }`, preview lookup fails as unsupported. Th
 
 `box.snapshot()` always saves memory and disk together; boxd has no filesystem-only capture, so `snapshots: { preserve: Preserve.FILESYSTEM }` fails at connect. boxd pauses the machine briefly and it keeps running; a restored machine resumes the captured processes under a new ID, with its own name, URL and private IP. Processes that cached the old hostname or address keep the stale value.
 
-boxd keeps only the latest version under a snapshot name, so every capture gets its own name and the reference remembers the captured version. If someone saves that snapshot again outside Beachside, `inspect()`, `restore()` and `delete()` fail with `CONFLICT` before changing anything. A restore keeps the captured size, applies the requested network policy, your configured lifetime and preview settings, and cannot attach disks. Snapshots do not expire, so delete them when you are done. See [snapshots and volumes](/docs/guides/snapshots-and-volumes/).
+Every capture gets its own name and the reference remembers the captured version. `restore()` passes `snapshotVersion` to boot that exact version natively and verifies the booted version afterwards; if someone saves that snapshot name again outside Beachside, `inspect()`, `restore()` and `delete()` fail with `CONFLICT` before changing anything. A restore keeps the captured size, applies the requested network policy, your configured lifetime and preview settings, and cannot attach disks. Snapshots do not expire, so delete them when you are done. See [snapshots and volumes](/docs/guides/snapshots-and-volumes/).
 
 ## Fork
 
@@ -127,7 +127,7 @@ A refused create carries a matching code and boxd's reason, for example `CAPACIT
 ## Limits
 
 - boxd sets egress on a machine created from an image once it exists, so the image's own startup can run for a moment with open egress before `blocked` or the allowlist applies. Restores carry their egress from the first boot.
-- Public previews are reachable by anyone with the URL, and protected previews are unsupported.
+- Public previews are reachable by anyone with the URL; protected previews mint machine-scoped `bxdm_` Bearer tokens that also allow exec/file/lifecycle access on that machine.
 - Snapshots of machines with mounted disks are rejected, and restores cannot attach disks or change the captured size.
 - Image builds and image management are unsupported, and restores take no `env`. Each connection works in one region.
 - Buffered command output, stdin and file transfers are limited to 1 MiB; most filesystem operations need Python 3.

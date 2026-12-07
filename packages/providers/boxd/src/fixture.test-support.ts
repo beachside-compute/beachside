@@ -16,7 +16,15 @@ import {
   type ServerUnaryCall,
   type sendUnaryData,
 } from "@grpc/grpc-js";
-import { AccountNamespace, Disks, Machines, Orgs, Regions, Snapshots } from "@boxd-sh/sdk";
+import {
+  AccountNamespace,
+  Disks,
+  MachineTokens,
+  Machines,
+  Orgs,
+  Regions,
+  Snapshots,
+} from "@boxd-sh/sdk";
 import { createNativeClient, type CallContext } from "./transport";
 
 type Transport = ConstructorParameters<typeof Machines>[0];
@@ -26,6 +34,9 @@ const Request = z.object({
   sourceVmId: z.string().default(""),
   vm: z.string().default(""),
   snapshot: z.string().default(""),
+  version: z.number().default(0),
+  machines: z.array(z.string()).default([]),
+  expiresInSecs: z.number().default(0),
   enabled: z.boolean().default(false),
   diskId: z.string().default(""),
   name: z.string().default(""),
@@ -48,7 +59,17 @@ const Request = z.object({
     .object({
       vcpu: z.number().default(0),
       network: z
-        .object({ proxies: z.array(z.object({ name: z.string(), port: z.number() })).default([]) })
+        .object({
+          proxies: z
+            .array(
+              z.object({
+                name: z.string(),
+                port: z.number(),
+                auth: z.string().default(""),
+              }),
+            )
+            .default([]),
+        })
         .optional(),
       volumes: z
         .array(z.object({ diskId: z.string(), mountPath: z.string(), readOnly: z.boolean() }))
@@ -69,7 +90,7 @@ type MachineRecord = {
   isolated: boolean;
   deleteAtMs: number;
   botProtection: boolean;
-  proxies: { name: string; port: number }[];
+  proxies: { name: string; port: number; auth?: string }[];
   egressAllow: string[];
   labels: Record<string, string>;
   sourceInfo?: { kind: string; name: string; version: number | null; id: string };
@@ -175,7 +196,8 @@ async function methods() {
     account = new AccountNamespace(capture),
     orgs = new Orgs(capture),
     regions = new Regions(capture),
-    snapshots = new Snapshots(capture);
+    snapshots = new Snapshots(capture),
+    machineTokens = new MachineTokens(capture);
 
   await Promise.allSettled([
     account.get(),
@@ -197,6 +219,7 @@ async function methods() {
     machines.pause("id"),
     machines.setBotProtection("id", false),
     machines.proxies.list("id"),
+    machineTokens.create({ machines: ["id"] }),
     machines.wake("id"),
     machines.setDeleteAfter("id", 900),
     disks.create("disk", 1024 ** 3),
@@ -597,6 +620,11 @@ export async function boxdFixture() {
               break;
             }
 
+            if (req.version > 0 && req.version !== record.version) {
+              callback({ code: status.NOT_FOUND, message: "snapshot version not found" });
+              break;
+            }
+
             // boxd takes isolation and labels in the spec when a restore sends one.
             if (req.spec && (req.isolated || Object.keys(req.labels).length)) {
               callback({
@@ -744,8 +772,29 @@ export async function boxdFixture() {
                   port: proxy.port,
                   effectivePort: proxy.port,
                   portMode: "locked",
+                  auth: proxy.auth === "on",
+                  authSetting: proxy.auth || "inherit",
+                  authSource: proxy.auth ? "proxy" : "org",
+                  authPreflight: false,
                 })),
               });
+            break;
+          }
+
+          case "CreateMachineToken": {
+            const ids = req.machines.filter((id) => machines.has(id));
+
+            if (!ids.length) missing();
+            else {
+              const ttl = req.expiresInSecs > 0 ? req.expiresInSecs : 3600;
+              ok({
+                token: `bxdm_${crypto.randomUUID().replaceAll("-", "")}`,
+                expiresAt: Math.floor(Date.now() / 1000) + ttl,
+                jti: crypto.randomUUID(),
+                machineIds: ids,
+              });
+            }
+
             break;
           }
 

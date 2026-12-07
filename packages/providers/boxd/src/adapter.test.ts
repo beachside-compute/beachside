@@ -853,7 +853,7 @@ test("native readiness retries a failed true probe while preserving the created 
   }
 });
 
-test("public preview pins configured routes at create, verifies identity and never mutates on lookup", async () => {
+test("public and protected previews pin configured routes with explicit auth and verify identity", async () => {
   const { fixture, adapter, connect } = await setup();
   const defaults = await connect();
 
@@ -861,12 +861,19 @@ test("public preview pins configured routes at create, verifies identity and nev
     const box = await defaults.sandboxes.create();
     expect(
       fixture.calls.filter((call) => call.method === "CreateVm").at(-1)?.request,
-    ).toMatchObject({ config: { network: { proxies: [{ name: "beachside-3000", port: 3000 }] } } });
+    ).toMatchObject({
+      config: { network: { proxies: [{ name: "beachside-3000", port: 3000, auth: "off" }] } },
+    });
     expect(fixture.machines.get(box.id)?.botProtection).toBe(false);
     expect(await box.preview(3000)).toMatchObject({
       access: "public",
       url: expect.stringContaining("https://beachside-3000."),
     });
+    // A public preview rejects if the route's auth was turned on outside Beachside.
+    const route = fixture.machines.get(box.id)?.proxies[0];
+
+    if (route) route.auth = "on";
+    (await expectRejection(box.preview(3000))).toMatchObject({ code: "CONFLICT" });
     await box.destroy();
   } finally {
     await defaults.close();
@@ -874,16 +881,37 @@ test("public preview pins configured routes at create, verifies identity and nev
 
   const protectedClient = await Beachside.connect({
     adapter,
-    config: { org: "main", networkPolicy: "internet", preview: { access: "protected" } },
+    config: { org: "main", network: "internet", preview: { access: "protected" } },
     credentials: { apiKey: "fixture-main" },
   });
 
   try {
     const box = await protectedClient.sandboxes.create();
-    expect(fixture.machines.get(box.id)?.botProtection).toBe(true);
+    expect(
+      fixture.calls.filter((call) => call.method === "CreateVm").at(-1)?.request,
+    ).toMatchObject({
+      config: { network: { proxies: [{ name: "beachside-3000", port: 3000, auth: "on" }] } },
+    });
+    expect(fixture.machines.get(box.id)?.botProtection).toBe(false);
     const before = fixture.calls.length;
-    (await expectRejection(box.preview(3000))).toMatchObject({ code: "UNSUPPORTED" });
-    expect(fixture.calls).toHaveLength(before);
+    const access = await box.preview(3000);
+    expect(Date.parse(access.expiresAt ?? "")).toBeGreaterThan(Date.now());
+    expect(access).toMatchObject({
+      access: "protected",
+      url: expect.stringContaining("https://beachside-3000."),
+      headers: { Authorization: expect.stringMatching(/^Bearer bxdm_/) },
+      expiresAt: expect.any(String),
+    });
+    expect(fixture.calls.slice(before).map((call) => call.method)).toEqual([
+      "GetVm",
+      "ListProxies",
+      "CreateMachineToken",
+    ]);
+    // A protected preview rejects if the route's auth was turned off outside Beachside.
+    const route = fixture.machines.get(box.id)?.proxies[0];
+
+    if (route) route.auth = "off";
+    (await expectRejection(box.preview(3000))).toMatchObject({ code: "CONFLICT" });
     await box.destroy();
   } finally {
     await protectedClient.close();
@@ -909,8 +937,8 @@ test("public preview pins configured routes at create, verifies identity and nev
         vcpu: 1,
         network: {
           proxies: [
-            { name: "beachside-3000", port: 3000 },
-            { name: "beachside-8080", port: 8080 },
+            { name: "beachside-3000", port: 3000, auth: "off" },
+            { name: "beachside-8080", port: 8080, auth: "off" },
           ],
         },
       },
@@ -1443,6 +1471,7 @@ test("snapshots capture memory under a unique name and restore that exact versio
     expect(restored.id).not.toBe(source.id);
     expect(snapshotCalls(fixture, "CreateVmFromSnapshot").at(-1)?.request).toMatchObject({
       snapshot: snapshot.reference.nativeId,
+      version: 1,
       org: "main",
       isolated: true,
     });

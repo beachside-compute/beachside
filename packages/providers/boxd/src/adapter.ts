@@ -819,7 +819,7 @@ export function createBoxdAdapter(
 
         if (!machine || machine.status !== "running") return null;
 
-        if (config.preview.access === "public" && machine.botProtection !== false) return null;
+        if (machine.botProtection !== false) return null;
 
         if (machine.name !== nativeName(creation.submission))
           throw new AdapterError(
@@ -937,10 +937,13 @@ export function createBoxdAdapter(
 
         const partial = partialFor(expected);
 
-        const proxies =
-          config.preview.access === "public"
-            ? config.preview.ports.map((port) => ({ name: `beachside-${port}`, port }))
-            : undefined;
+        // Pinned routes explicitly set auth ("off" for public, "on" for protected) so an
+        // org's default proxy-auth setting cannot silently flip a route's access model.
+        const proxies = config.preview.ports.map((port) => ({
+          name: `beachside-${port}`,
+          port,
+          auth: config.preview.access === "protected" ? ("on" as const) : ("off" as const),
+        }));
 
         let machine: Machine;
         let acknowledged: Created | undefined;
@@ -1005,6 +1008,7 @@ export function createBoxdAdapter(
                       : {
                           // A restore replays the captured size; boxd refuses sizing here.
                           fromSnapshot: source.snapshot.id,
+                          snapshotVersion: source.snapshot.version,
                           name: nativeName(ctx.submissionId),
                           org: org.slug,
                           deleteAfter: lifetimeSeconds,
@@ -1137,10 +1141,9 @@ export function createBoxdAdapter(
         try {
           await requireMachine({ id: token.id }, readContext(ctx.signal));
 
-          if (config.preview.access === "public")
-            await native.run(readContext(ctx.signal), () =>
-              native.machines.setBotProtection(token.id, false),
-            );
+          await native.run(readContext(ctx.signal), () =>
+            native.machines.setBotProtection(token.id, false),
+          );
           await native.run({ ...readContext(ctx.signal), maxBytes: 32 }, () =>
             native.machines.waitUntilReady(token.id, { timeout: 30000, pollInterval: 500 }),
           );
@@ -1737,12 +1740,6 @@ export function createBoxdAdapter(
           },
         },
         async preview(input, ctx) {
-          if (config.preview.access !== "public")
-            throw new AdapterError(
-              "UNSUPPORTED",
-              "boxd preview.access protected keeps browser protection on and exposes no preview routes; use preview.access public, the default",
-            );
-
           if (!config.preview.ports.includes(input.port))
             throw new AdapterError(
               "UNSUPPORTED",
@@ -1770,7 +1767,7 @@ export function createBoxdAdapter(
           if (!route)
             throw new AdapterError(
               "UNSUPPORTED",
-              "Configure a public preview port at adapter setup; no existing pinned route serves this port",
+              "Configure this preview port at adapter setup; no existing pinned route serves this port",
             );
 
           if (!/^[a-z0-9.-]+$/.test(route.domain) || !route.domain.endsWith(`.${zone}`))
@@ -1779,7 +1776,44 @@ export function createBoxdAdapter(
               "boxd preview domain differs from the verified cluster",
             );
 
-          return { access: "public", url: `https://${route.domain}` };
+          if (config.preview.access === "public") {
+            if (route.auth)
+              throw new AdapterError(
+                "CONFLICT",
+                "boxd public preview route requires authentication",
+              );
+
+            return { access: "public", url: `https://${route.domain}` };
+          }
+
+          if (!route.auth)
+            throw new AdapterError(
+              "CONFLICT",
+              "boxd protected preview route does not require authentication",
+            );
+
+          const minted = await native.run(ctx, () =>
+            native.machineTokens.create({ machines: [machine.id] }),
+          );
+
+          const token = z
+            .string()
+            .min(1)
+            .max(4096)
+            .regex(/^[^\s\r\n\0]+$/)
+            .safeParse(minted.token);
+
+          const expires = minted.expiresAt instanceof Date ? minted.expiresAt : null;
+
+          if (!token.success || !expires || !(expires.getTime() > Date.now()))
+            throw new AdapterError("UNAVAILABLE", "boxd returned an unusable preview token");
+
+          return {
+            access: "protected",
+            url: `https://${route.domain}`,
+            headers: { Authorization: `Bearer ${token.data}` },
+            expiresAt: expires.toISOString(),
+          };
         },
         files: {
           maxBytes: MAX_BYTES,
