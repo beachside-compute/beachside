@@ -895,6 +895,7 @@ test("public and protected previews pin configured routes with explicit auth and
     expect(fixture.machines.get(box.id)?.botProtection).toBe(false);
     const before = fixture.calls.length;
     const access = await box.preview(3000);
+    expect(Date.parse(access.expiresAt ?? "")).toBeGreaterThan(Date.now());
     expect(access).toMatchObject({
       access: "protected",
       url: expect.stringContaining("https://beachside-3000."),

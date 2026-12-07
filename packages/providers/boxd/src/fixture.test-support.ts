@@ -34,7 +34,7 @@ const Request = z.object({
   sourceVmId: z.string().default(""),
   vm: z.string().default(""),
   snapshot: z.string().default(""),
-  snapshotVersion: z.number().default(0),
+  version: z.number().default(0),
   machines: z.array(z.string()).default([]),
   expiresInSecs: z.number().default(0),
   enabled: z.boolean().default(false),
@@ -617,6 +617,11 @@ export async function boxdFixture() {
 
             if (record.version === 0) {
               callback({ code: status.FAILED_PRECONDITION, message: "snapshot is not ready" });
+              break;
+            }
+
+            if (req.version > 0 && req.version !== record.version) {
+              callback({ code: status.NOT_FOUND, message: "snapshot version not found" });
               break;
             }
 

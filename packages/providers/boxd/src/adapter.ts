@@ -1803,14 +1803,16 @@ export function createBoxdAdapter(
             .regex(/^[^\s\r\n\0]+$/)
             .safeParse(minted.token);
 
-          if (!token.success || Number.isNaN(minted.expiresAt.getTime()))
+          const expires = minted.expiresAt instanceof Date ? minted.expiresAt : null;
+
+          if (!token.success || !expires || !(expires.getTime() > Date.now()))
             throw new AdapterError("UNAVAILABLE", "boxd returned an unusable preview token");
 
           return {
             access: "protected",
             url: `https://${route.domain}`,
             headers: { Authorization: `Bearer ${token.data}` },
-            expiresAt: minted.expiresAt.toISOString(),
+            expiresAt: expires.toISOString(),
           };
         },
         files: {
