@@ -1,5 +1,13 @@
 # @beachside/freestyle
 
+## 0.27.0
+
+### Patch Changes
+
+- [#333](https://github.com/beachside-compute/beachside/pull/333) [`d71dd0a`](https://github.com/beachside-compute/beachside/commit/d71dd0ae743ac02091ff5012c98d5029956d6790) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Update the pinned `freestyle` SDK dependency to `0.2.24`, remove the stale `Experimental` prefix from package metadata, and refresh documentation.
+- Updated dependencies []:
+  - @beachside/adapter@0.27.0
+
 ## 0.26.0
 
 ### Patch Changes
