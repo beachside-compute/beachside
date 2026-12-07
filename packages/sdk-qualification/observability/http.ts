@@ -4,7 +4,11 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { context, propagation, SpanKind, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
 import { HttpInstrumentation } from "@opentelemetry/instrumentation-http";
 import {
   InMemorySpanExporter,
@@ -22,7 +26,11 @@ const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({
 
 context.setGlobalContextManager(manager);
 
-propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+propagation.setGlobalPropagator(
+  new CompositePropagator({
+    propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+  }),
+);
 
 trace.setGlobalTracerProvider(provider);
 

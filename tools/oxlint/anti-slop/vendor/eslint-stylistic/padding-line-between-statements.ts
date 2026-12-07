@@ -190,7 +190,7 @@ function isBlockLikeStatement(
   const lastToken = sourceCode.getLastToken(node, isNotSemicolonToken)
   const belongingNode
     = lastToken && isClosingBraceToken(lastToken)
-      ? nodeAtOffset(node, lastToken.range[0], sourceCode.visitorKeys)
+      ? nodeAtOffset(sourceCode, lastToken.range[0])
       : null
 
   return (

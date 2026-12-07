@@ -66,7 +66,7 @@ Each complete example creates and destroys one Daytona sandbox inside a `beachsi
 Install the application's tracing dependencies:
 
 ```sh
-npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @opentelemetry/sdk-trace@3.1.2 @opentelemetry/context-async-hooks@3.1.2
+npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @opentelemetry/sdk-trace@3.1.2 @opentelemetry/context-async-hooks@3.1.2 @opentelemetry/core@3.1.2
 ```
 
 <Code code={otel} lang="ts" title="observability-otel.ts" />
@@ -134,7 +134,7 @@ The OTel bridge sends `beachside-demo` and its SDK child spans through `dd-trace
 Enable your [Agent's OTLP HTTP receiver](https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest_in_the_agent/) or use a trusted Collector that forwards to Datadog. Install:
 
 ```sh
-npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @opentelemetry/sdk-trace@3.1.2 @opentelemetry/context-async-hooks@3.1.2 @opentelemetry/exporter-trace-otlp-http@0.302.0
+npm install beachside @beachside/daytona @opentelemetry/api@1.10.0 @opentelemetry/sdk-trace@3.1.2 @opentelemetry/context-async-hooks@3.1.2 @opentelemetry/core@3.1.2 @opentelemetry/exporter-trace-otlp-http@0.302.0
 ```
 
 <Code code={datadogOtlp} lang="ts" title="observability-datadog-otlp.ts" />

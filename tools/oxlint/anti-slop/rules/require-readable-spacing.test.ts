@@ -11,7 +11,9 @@ function reportsSpacing(source: string): boolean {
     const file = join(directory, "probe.ts");
     writeFileSync(file, source);
     const result = Bun.spawnSync([join(root, "node_modules/.bin/oxlint"), "--config", join(root, ".oxlintrc.json"), "--format", "json", file], { cwd: root, stdout: "pipe" });
-    const output = JSON.parse(new TextDecoder().decode(result.stdout)) as { diagnostics: Array<{ code: string }> };
+    const stdout = new TextDecoder().decode(result.stdout);
+    expect(stdout).not.toContain("Error running JS plugin");
+    const output = JSON.parse(stdout) as { diagnostics: Array<{ code: string }> };
     return output.diagnostics.some((diagnostic) => diagnostic.code === "anti-slop(require-readable-spacing)");
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -28,4 +30,22 @@ test("separates a binding with a leading comment", () => {
 
 test("reports missing padding after a global declaration", () => {
   expect(reportsSpacing("declare global { var spacingProbe: string; }\nexport const probe = 1;\n")).toBe(true);
+});
+
+test("requires padding after an arrow with a block body and an annotated sibling binding", () => {
+  expect(reportsSpacing(`export function fixture() {
+  const n: number = 1, callback = () => {};
+  process.stdout.write(String(n));
+  callback();
+}
+`)).toBe(true);
+});
+
+test("allows an object assignment before an adjacent call", () => {
+  expect(reportsSpacing(`export function fixture() {
+  let value = { count: 1 };
+  value = { count: 2 };
+  process.stdout.write(String(value.count));
+}
+`)).toBe(false);
 });

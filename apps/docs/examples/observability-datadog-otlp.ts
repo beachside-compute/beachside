@@ -1,5 +1,10 @@
-import { context, trace } from "@opentelemetry/api";
+import { context, propagation, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
 import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 import { Beachside, Image } from "beachside";
 import { daytona } from "@beachside/daytona";
@@ -19,6 +24,12 @@ const provider = new TracerProvider({
 });
 
 context.setGlobalContextManager(manager);
+
+propagation.setGlobalPropagator(
+  new CompositePropagator({
+    propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+  }),
+);
 
 trace.setGlobalTracerProvider(provider);
 
@@ -52,6 +63,7 @@ try {
     await provider.shutdown();
   } finally {
     trace.disable();
+    propagation.disable();
     context.disable();
   }
 }

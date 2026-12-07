@@ -1385,6 +1385,7 @@ console.log("Packed Render imports and local validation passed without provider 
       ...customDeps,
       "@opentelemetry/api": "1.10.0",
       "@opentelemetry/context-async-hooks": "3.1.2",
+      "@opentelemetry/core": "3.1.2",
       "@opentelemetry/sdk-trace": "3.1.2",
     },
     archiveOverrides,

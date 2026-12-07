@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { context, trace } from "@opentelemetry/api";
+import { context, propagation, ROOT_CONTEXT, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
@@ -18,6 +23,12 @@ const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({
 
 context.setGlobalContextManager(manager);
 
+propagation.setGlobalPropagator(
+  new CompositePropagator({
+    propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+  }),
+);
+
 trace.setGlobalTracerProvider(provider);
 
 const client = await Beachside.connect({
@@ -29,6 +40,21 @@ const client = await Beachside.connect({
 const tracer = trace.getTracer("application");
 
 const parents = [tracer.startSpan("request-a"), tracer.startSpan("request-b")];
+
+const outgoing = propagation.setBaggage(
+  trace.setSpan(ROOT_CONTEXT, parents[0]),
+  propagation.createBaggage({ fixture: { value: "packed" } }),
+);
+
+const carrier = {};
+
+propagation.inject(outgoing, carrier);
+
+const incoming = propagation.extract(ROOT_CONTEXT, carrier);
+
+assert.equal(trace.getSpanContext(incoming)?.spanId, parents[0].spanContext().spanId);
+
+assert.equal(propagation.getBaggage(incoming)?.getEntry("fixture")?.value, "packed");
 
 await Promise.all(
   parents.map((parent) =>
@@ -77,6 +103,8 @@ assert.equal(metrics.closes, 1);
 await provider.shutdown();
 
 trace.disable();
+
+propagation.disable();
 
 context.disable();
 

@@ -6,7 +6,12 @@ import {
 } from "@opentelemetry/sdk-trace";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { context, trace } from "@opentelemetry/api";
+import {
+  CompositePropagator,
+  W3CBaggagePropagator,
+  W3CTraceContextPropagator,
+} from "@opentelemetry/core";
+import { context, propagation, trace } from "@opentelemetry/api";
 import { captureBeachsideFailure } from "../../../apps/docs/examples/observability-sentry-capture";
 import * as SentryNode from "@sentry/node";
 import * as SentryBun from "@sentry/bun";
@@ -33,6 +38,11 @@ export function startOpenTelemetry(
   });
 
   context.setGlobalContextManager(manager);
+  propagation.setGlobalPropagator(
+    new CompositePropagator({
+      propagators: [new W3CTraceContextPropagator(), new W3CBaggagePropagator()],
+    }),
+  );
   trace.setGlobalTracerProvider(provider);
 
   return {
@@ -50,6 +60,7 @@ export function startOpenTelemetry(
       } finally {
         if (timer) clearTimeout(timer);
         trace.disable();
+        propagation.disable();
         context.disable();
       }
     },
