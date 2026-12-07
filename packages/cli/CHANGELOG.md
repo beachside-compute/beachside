@@ -1,5 +1,11 @@
 # @beachside/cli
 
+## 0.27.2
+
+### Patch Changes
+
+- [#341](https://github.com/beachside-compute/beachside/pull/341) [`0beb2de`](https://github.com/beachside-compute/beachside/commit/0beb2de9112d018c416dc7091fd4ce71b4b064fa) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Refresh the bundled `beachside-cli` agent skill to cover Beachside Cloud (sole org state store, org config/env sets, hosted broker, hosted boards), `suspend`/`resume`, updated Rex/Herdr commands, and cleaner scannable sections.
+
 ## 0.27.1
 
 ### Patch Changes
