@@ -1,5 +1,13 @@
 # @beachside/cli
 
+## 0.27.3
+
+### Patch Changes
+
+- [#355](https://github.com/beachside-compute/beachside/pull/355) [`4ac9727`](https://github.com/beachside-compute/beachside/commit/4ac97275f470bef32fa90533f53d7d6436dbabf6) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Board help examples use a topic-area board (`api-backend`) instead of a single fix, since a board holds a topic area or a bigger piece of work and its tasks are the small units.
+
+- [#344](https://github.com/beachside-compute/beachside/pull/344) [`0c40fbc`](https://github.com/beachside-compute/beachside/commit/0c40fbcf6bf6894b741500069316563c00a671ab) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Strip Base64 padding without a regular expression when registering credentials for CLI redaction.
+
 ## 0.27.2
 
 ### Patch Changes
