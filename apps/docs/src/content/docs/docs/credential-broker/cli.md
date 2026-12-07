@@ -51,6 +51,7 @@ Each `--grant` names an integration. The variables it sets depend on the integra
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | GitHub                                            | `git` and `gh` go through the broker. See [GitHub access](/docs/credential-broker/github/)                  |
 | Anthropic, OpenAI or OpenRouter kind              | `ANTHROPIC_*`, `OPENAI_*` or `OPENROUTER_*`: `_BASE_URL` and `_API_KEY`                                     |
+| Gemini kind                                       | `GEMINI_BASE_URL`, `GEMINI_API_KEY` and `GOOGLE_GEMINI_BASE_URL`                                            |
 | HTTPS endpoint, which `integration setup` creates | `<ID>_BASE_URL` and `<ID>_API_KEY`. The `openrouter` ID sets `OPENROUTER_*`, `kilo-work` sets `KILO_WORK_*` |
 
 To pick the names yourself, add them after the ID: `--grant openrouter=OPENAI_BASE_URL,OPENAI_API_KEY` points an OpenAI client at OpenRouter.
