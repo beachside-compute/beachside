@@ -12,7 +12,7 @@ Beachside ships two user-facing agent skills so coding agents load the right gui
 
 ## Use the CLI (local or Beachside Cloud)
 
-Install `@beachside/cli` and run `beachside skill setup`:
+Ask your agent to read [`https://beachside.run/setup.md`](https://beachside.run/setup.md) to install and configure Beachside locally, or install `@beachside/cli` and run `beachside skill setup` yourself:
 
 ```sh
 npm install -g @beachside/cli
