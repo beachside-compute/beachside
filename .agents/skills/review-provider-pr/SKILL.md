@@ -43,7 +43,7 @@ Build a coverage table for the Beachside surface below. For each row choose one 
 ### Package and repo wiring
 
 - `packages/providers/<name>/package.json`: ESM + declarations, depends on `@beachside/adapter` + pinned native SDK, **not** on `beachside` at runtime; correct `exports`; no private workspace imports in the artifact.
-- Root `package.json` `build:packages` / `check:built` chains; `scripts/release-packages.json`; fixed release group + changeset; `apps/docs` dependency if examples import it.
+- Root `package.json` `build:packages` / `check:built` chains; `scripts/release-packages.json` + changeset; `apps/docs` dependency if examples import it.
 - CLI descriptor in `packages/cli/src/providers.ts` (credentials/config → env vars) and its test.
 - `packages/sdk-qualification/provider-qualification/support.ts` + profile; `package-smoke.mjs`; installer checks.
 - Public exports: `<provider>Adapter`, `create<Provider>Adapter(options)` (injectable transport/timing), and `<provider>(options)` factory built with `bindAdapter`, all from `index.ts`.

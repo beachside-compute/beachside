@@ -224,11 +224,19 @@ try {
         type: "module",
         dependencies: { [scenario.packageName]: selected.get(scenario.packageName).tarball },
         overrides,
-        pnpm: { overrides },
       };
 
       mkdirSync(directory, { recursive: true });
       writeFileSync(join(directory, "package.json"), JSON.stringify(packageFile, null, 2));
+
+      if (installer === "pnpm" && Object.keys(overrides).length > 0) {
+        const lines = Object.entries(overrides).map(
+          ([name, value]) => `  ${JSON.stringify(name)}: ${JSON.stringify(value)}`,
+        );
+
+        writeFileSync(join(directory, "pnpm-workspace.yaml"), `overrides:\n${lines.join("\n")}\n`);
+      }
+
       writeFileSync(join(directory, "consumer.mjs"), scenario.runtime);
       writeFileSync(join(directory, "consumer.ts"), scenario.types);
 

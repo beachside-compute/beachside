@@ -18,8 +18,6 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 const temporary = mkdtempSync(join(tmpdir(), "beachside-release-fixture-"));
 
-let sdkName = "";
-
 function run(command, args, cwd = temporary, env = {}) {
   const result = spawnSync(command, args, {
     cwd,
@@ -44,11 +42,29 @@ function copyTree(source, destination) {
   });
 }
 
-function changeset(name, summary) {
-  writeFileSync(
-    join(temporary, ".changeset", `${name}.md`),
-    `---\n${JSON.stringify(sdkName)}: patch\n---\n\n${summary}\n`,
+function changeset(name, bumps, summary) {
+  const header = Object.entries(bumps)
+    .map(([pkg, bump]) => `${JSON.stringify(pkg)}: ${bump}`)
+    .join("\n");
+
+  writeFileSync(join(temporary, ".changeset", `${name}.md`), `---\n${header}\n---\n\n${summary}\n`);
+}
+
+function readVersions(paths) {
+  return Object.fromEntries(
+    paths.map((path) => {
+      const manifest = JSON.parse(readFileSync(join(temporary, path, "package.json"), "utf8"));
+
+      return [manifest.name, manifest.version];
+    }),
   );
+}
+
+function assertEqual(actual, expected, message) {
+  const left = JSON.stringify(actual);
+  const right = JSON.stringify(expected);
+
+  if (left !== right) throw new Error(`${message}\n  actual:   ${left}\n  expected: ${right}`);
 }
 
 try {
@@ -106,11 +122,7 @@ try {
       join(temporary, path, "CHANGELOG.md"),
       "# Changelog\n\n## 0.1.0\n\nFixture release.\n",
     );
-
-    if (path === "packages/sdk") sdkName = manifest.name;
   }
-
-  if (!sdkName) throw new Error("Fixture release graph has no SDK");
 
   const emptyStatus = join(temporary, "empty-changeset-status.json");
 
@@ -137,65 +149,41 @@ try {
   run("git", ["config", "user.email", "release-fixture@example.invalid"]);
   run("git", ["add", "."]);
   run("git", ["commit", "-m", "fixture baseline"]);
+  // Simulate the historical lockstep tag before switching to independent per-package releases.
+  run("git", ["tag", "v0.1.0"]);
+
+  const baselineArtifacts = join(temporary, "baseline-artifacts");
+
+  run("bun", ["scripts/release.mjs", "check"]);
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: baselineArtifacts,
+  });
+
+  const baselineMeta = JSON.parse(
+    readFileSync(join(baselineArtifacts, "release-metadata.json"), "utf8"),
+  );
+
+  assertEqual(
+    baselineMeta.packages.length,
+    paths.length,
+    "Baseline dry-run should pack all workspace packages",
+  );
+  assertEqual(
+    baselineMeta.releases,
+    [],
+    "Historical v0.1.0 lockstep tag should cover all baseline packages",
+  );
+  console.log("Historical v<version> cutover: baseline packages recognized as already released");
 
   const githubToken = process.env.GITHUB_TOKEN || run("gh", ["auth", "token"]);
 
-  changeset("fixture-stable", "Verify a stable fixture release.");
-  run("bunx", ["changeset", "version"], temporary, { GITHUB_TOKEN: githubToken });
-  run("bun", ["scripts/refresh-workspace-lock.mjs"]);
-  run("bun", ["install", "--frozen-lockfile"]);
-  run("bun", ["scripts/release.mjs", "check"]);
-
-  for (const [path, oldManifest] of privateBefore) {
-    const current = JSON.parse(readFileSync(join(temporary, path, "package.json"), "utf8"));
-
-    if (current.private !== oldManifest.private || current.version !== oldManifest.version)
-      throw new Error(`Private workspace was versioned: ${path}`);
-  }
-
-  const stableArtifacts = join(temporary, "stable-artifacts");
-
-  // Instrumentation scope versions are compiled from the manifest; qualify rebuilt versioned code.
-  run("bun", ["run", "build:packages"]);
-  run("bun", ["scripts/release.mjs", "dry-run"], temporary, { RELEASE_ARTIFACTS: stableArtifacts });
-  run("bun", ["scripts/check-installers.mjs"], temporary, { RELEASE_ARTIFACTS: stableArtifacts });
-  run("bun", ["packages/sdk-qualification/package-smoke.mjs"]);
-  console.log(
-    "Stable fixture: version, frozen lock, tarballs, npm/pnpm/Bun installs, Node/Bun consumers passed",
-  );
-
-  run("git", ["add", ".changeset", "packages", "package.json", "bun.lock"]);
-  run("git", ["commit", "-m", "version fixture packages"]);
-  run("git", ["update-ref", "refs/remotes/origin/main", run("git", ["rev-parse", "HEAD"])]);
-  run("git", ["tag", "v0.1.1"]);
-  rmSync(stableArtifacts, { recursive: true, force: true });
-  // Tagging and repacking leave the already-qualified stable source/manifests unchanged.
-  run("bun", ["scripts/release.mjs", "dry-run"], temporary, { RELEASE_ARTIFACTS: stableArtifacts });
-
-  const qualified = JSON.parse(
-    readFileSync(join(stableArtifacts, "release-metadata.json"), "utf8"),
-  );
-
   const registryFile = join(temporary, "fake-registry.json");
 
-  const releaseFile = join(temporary, "fake-github-release.json");
+  const releaseFile = join(temporary, "fake-github-releases.json");
 
   const fakeBin = join(temporary, "fake-bin");
 
-  const first = qualified.packages[0];
-
   mkdirSync(fakeBin);
-  writeFileSync(
-    registryFile,
-    JSON.stringify({
-      packages: { [first.name]: first.integrity },
-      tags: {
-        // Bootstrap placeholders hold latest until the first real release.
-        ...Object.fromEntries(qualified.packages.map((item) => [item.name, { latest: "0.0.0" }])),
-        [first.name]: { latest: "0.1.1" },
-      },
-    }),
-  );
   writeFileSync(
     join(fakeBin, "npm"),
     `#!/usr/bin/env node
@@ -205,19 +193,22 @@ const state = JSON.parse(fs.readFileSync(process.env.FAKE_REGISTRY_STATE, "utf8"
 const metadata = JSON.parse(fs.readFileSync(path.join(process.env.RELEASE_QUALIFIED_ARTIFACTS, "release-metadata.json"), "utf8"));
 const args = process.argv.slice(2);
 if (args[0] === "view") {
-  const name = args[2] === "dist-tags" ? args[1] : args[1].slice(0, args[1].lastIndexOf("@"));
   if (args[2] === "dist-tags") {
-    if (!state.tags[name]) { console.error("E404"); process.exit(1); }
-    console.log(JSON.stringify(state.tags[name]));
+    if (!state.tags[args[1]]) { console.error("E404"); process.exit(1); }
+    console.log(JSON.stringify(state.tags[args[1]]));
   } else {
-    if (!state.packages[name]) { console.error("E404"); process.exit(1); }
-    console.log(JSON.stringify(state.packages[name]));
+    if (!state.packages[args[1]]) { console.error("E404"); process.exit(1); }
+    console.log(JSON.stringify(state.packages[args[1]]));
   }
 } else if (args[0] === "publish") {
-  const item = metadata.packages.find(x => x.archive === path.basename(args[1]));
-  if (!item || state.packages[item.name]) process.exit(2);
-  state.packages[item.name] = item.integrity;
-  state.tags[item.name] = { [args[args.indexOf("--tag") + 1]]: metadata.version };
+  const item = metadata.releases.find(x => x.archive === path.basename(args[1]));
+  if (!item) process.exit(2);
+  const key = \`\${item.name}@\${item.version}\`;
+  if (state.packages[key]) process.exit(2);
+  const distTag = args[args.indexOf("--tag") + 1];
+  state.packages[key] = item.integrity;
+  state.tags[item.name] = { ...(state.tags[item.name] ?? {}), [distTag]: item.version };
+  state.publishedOrder.push(key);
   fs.writeFileSync(process.env.FAKE_REGISTRY_STATE, JSON.stringify(state));
 } else process.exit(3);
 `,
@@ -228,24 +219,259 @@ if (args[0] === "view") {
 import fs from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] !== "release") process.exit(3);
+const releases = fs.existsSync(process.env.FAKE_RELEASE_FILE)
+  ? JSON.parse(fs.readFileSync(process.env.FAKE_RELEASE_FILE, "utf8"))
+  : {};
 if (args[1] === "view") {
   if (process.env.FAKE_GH_VIEW_ERROR === "true") { console.error("transport unavailable"); process.exit(1); }
-  if (!fs.existsSync(process.env.FAKE_RELEASE_FILE)) { console.error("release not found"); process.exit(1); }
-  console.log(fs.readFileSync(process.env.FAKE_RELEASE_FILE, "utf8"));
+  const entry = releases[args[2]];
+  if (!entry) { console.error("release not found"); process.exit(1); }
+  console.log(JSON.stringify(entry));
 } else if (args[1] === "create") {
+  const tag = args[2];
   const file = args[args.indexOf("--notes-file") + 1];
-  fs.writeFileSync(process.env.FAKE_RELEASE_FILE, JSON.stringify({ body: fs.readFileSync(file, "utf8"), isDraft: false, isPrerelease: args.includes("--prerelease") }));
+  const titleIndex = args.indexOf("--title");
+  releases[tag] = {
+    title: titleIndex >= 0 ? args[titleIndex + 1] : tag,
+    body: fs.readFileSync(file, "utf8"),
+    isDraft: false,
+    isPrerelease: args.includes("--prerelease"),
+  };
+  fs.writeFileSync(process.env.FAKE_RELEASE_FILE, JSON.stringify(releases));
 } else process.exit(3);
 `,
   );
   chmodSync(join(fakeBin, "npm"), 0o755);
   chmodSync(join(fakeBin, "gh"), 0o755);
 
+  const initialVersions = readVersions(paths);
+
+  // 1. CLI-only change: bumps ONLY @beachside/cli, leaving all 13 other packages untouched.
+  changeset("fixture-cli-only", { "@beachside/cli": "patch" }, "Verify a CLI-only release.");
+  run("bunx", ["changeset", "version"], temporary, { GITHUB_TOKEN: githubToken });
+  run("bun", ["scripts/refresh-workspace-lock.mjs"]);
+  run("bun", ["install", "--frozen-lockfile"]);
+  run("bun", ["scripts/release.mjs", "check"]);
+
+  const afterCliVersions = readVersions(paths);
+
+  assertEqual(
+    afterCliVersions,
+    { ...initialVersions, "@beachside/cli": "0.1.1" },
+    "CLI-only changeset should bump only @beachside/cli",
+  );
+
+  for (const [path, oldManifest] of privateBefore) {
+    const current = JSON.parse(readFileSync(join(temporary, path, "package.json"), "utf8"));
+
+    if (current.private !== oldManifest.private || current.version !== oldManifest.version)
+      throw new Error(`Private workspace was versioned: ${path}`);
+  }
+
+  const cliArtifacts = join(temporary, "cli-artifacts");
+
+  // Instrumentation and CLI versions are compiled from manifests; rebuild before qualifying.
+  run("bun", ["run", "build:packages"]);
+  run("git", ["add", ".changeset", "packages", "package.json", "bun.lock"]);
+  run("git", ["commit", "-m", "version cli fixture package"]);
+  run("git", ["update-ref", "refs/remotes/origin/main", run("git", ["rev-parse", "HEAD"])]);
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, { RELEASE_ARTIFACTS: cliArtifacts });
+
+  const cliQualified = JSON.parse(
+    readFileSync(join(cliArtifacts, "release-metadata.json"), "utf8"),
+  );
+
+  assertEqual(
+    cliQualified.releases.map((entry) => entry.tag),
+    ["@beachside/cli@0.1.1"],
+    "CLI-only dry-run should target only @beachside/cli@0.1.1",
+  );
+  const cliNotes = readFileSync(join(cliArtifacts, cliQualified.releases[0].notesFile), "utf8");
+
+  if (!cliNotes.includes("Verify a CLI-only release."))
+    throw new Error("CLI per-package release notes missed its changelog summary");
+
+  run("bun", ["scripts/check-installers.mjs"], temporary, { RELEASE_ARTIFACTS: cliArtifacts });
+  run("bun", ["packages/sdk-qualification/package-smoke.mjs"]);
+
+  // Tag and publish CLI-only release, then verify tag-triggered manual workflow_dispatch dry-run + rerun.
+  run("git", ["tag", "@beachside/cli@0.1.1"]);
+  writeFileSync(
+    registryFile,
+    JSON.stringify({
+      // Prior v0.1.0 lockstep packages are already on npm; only @beachside/cli@0.1.1 is new.
+      packages: Object.fromEntries(
+        cliQualified.packages
+          .filter((item) => item.name !== "@beachside/cli")
+          .map((item) => [`${item.name}@${item.version}`, item.integrity]),
+      ),
+      tags: Object.fromEntries(
+        cliQualified.packages.map((item) => [
+          item.name,
+          { latest: item.name === "@beachside/cli" ? "0.1.0" : item.version },
+        ]),
+      ),
+      publishedOrder: [],
+    }),
+  );
+
+  const cliPublishEnv = {
+    PATH: `${fakeBin}:${process.env.PATH}`,
+    RELEASE_ARTIFACTS: join(temporary, "cli-publish-artifacts"),
+    RELEASE_QUALIFIED_ARTIFACTS: cliArtifacts,
+    RELEASE_TAGS: JSON.stringify(["@beachside/cli@0.1.1"]),
+    RELEASE_APPROVED: "true",
+    GITHUB_ACTIONS: "true",
+    FAKE_REGISTRY_STATE: registryFile,
+    FAKE_RELEASE_FILE: releaseFile,
+  };
+
+  run("bun", ["scripts/release.mjs", "publish"], temporary, cliPublishEnv);
+  const afterCliRegistry = JSON.parse(readFileSync(registryFile, "utf8"));
+  const afterCliReleases = JSON.parse(readFileSync(releaseFile, "utf8"));
+
+  assertEqual(
+    afterCliRegistry.publishedOrder,
+    ["@beachside/cli@0.1.1"],
+    "CLI-only publish should publish only @beachside/cli@0.1.1",
+  );
+  assertEqual(
+    Object.keys(afterCliReleases),
+    ["@beachside/cli@0.1.1"],
+    "CLI-only publish should create only the @beachside/cli@0.1.1 GitHub release",
+  );
+
+  // Tag-triggered manual workflow_dispatch (tag already exists -> explicit RELEASE_TAGS).
+  const cliManualArtifacts = join(temporary, "cli-manual-artifacts");
+
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: cliManualArtifacts,
+    RELEASE_TAGS: JSON.stringify(["@beachside/cli@0.1.1"]),
+  });
+  rmSync(cliPublishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
+  run("bun", ["scripts/release.mjs", "publish"], temporary, {
+    ...cliPublishEnv,
+    RELEASE_QUALIFIED_ARTIFACTS: cliManualArtifacts,
+  });
+  console.log(
+    "CLI-only independent release: single-package bump, mixed-version installers, tag, publish and tag-triggered rerun passed",
+  );
+
+  // 2. Provider-only change: bumps ONLY @beachside/daytona (devDependencies on daytona do not cascade).
+  changeset(
+    "fixture-daytona-only",
+    { "@beachside/daytona": "minor" },
+    "Verify a single-provider release.",
+  );
+  run("bunx", ["changeset", "version"], temporary, { GITHUB_TOKEN: githubToken });
+  run("bun", ["scripts/refresh-workspace-lock.mjs"]);
+  run("bun", ["install", "--frozen-lockfile"]);
+  run("bun", ["scripts/release.mjs", "check"]);
+
+  const afterDaytonaVersions = readVersions(paths);
+
+  assertEqual(
+    afterDaytonaVersions,
+    { ...afterCliVersions, "@beachside/daytona": "0.2.0" },
+    "Provider-only changeset should bump only @beachside/daytona",
+  );
+
+  const daytonaArtifacts = join(temporary, "daytona-artifacts");
+
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: daytonaArtifacts,
+  });
+
+  const daytonaQualified = JSON.parse(
+    readFileSync(join(daytonaArtifacts, "release-metadata.json"), "utf8"),
+  );
+
+  assertEqual(
+    daytonaQualified.releases.map((entry) => entry.tag),
+    ["@beachside/daytona@0.2.0"],
+    "Provider-only dry-run should target only @beachside/daytona@0.2.0",
+  );
+  console.log("Provider-only independent release: only @beachside/daytona@0.2.0 targeted");
+
+  // 3. @beachside/adapter bump cascades to all runtime dependents in topological order.
+  changeset(
+    "fixture-adapter-cascade",
+    { "@beachside/adapter": "minor" },
+    "Verify @beachside/adapter cascading release.",
+  );
+  run("bunx", ["changeset", "version"], temporary, { GITHUB_TOKEN: githubToken });
+  run("bun", ["scripts/refresh-workspace-lock.mjs"]);
+  run("bun", ["install", "--frozen-lockfile"]);
+  run("bun", ["scripts/release.mjs", "check"]);
+
+  const afterAdapterVersions = readVersions(paths);
+
+  const expectedCascadeVersions = Object.fromEntries(
+    Object.entries(afterDaytonaVersions).map(([name, version]) => {
+      if (name === "@beachside/adapter") return [name, "0.2.0"];
+      const [major, minor, patch] = version.split(".").map(Number);
+
+      return [name, `${major}.${minor}.${patch + 1}`];
+    }),
+  );
+
+  assertEqual(
+    afterAdapterVersions,
+    expectedCascadeVersions,
+    "@beachside/adapter minor bump should cascade a patch bump to all runtime dependents",
+  );
+
+  run("bun", ["run", "build:packages"]);
+  run("git", ["add", ".changeset", "packages", "package.json", "bun.lock"]);
+  run("git", ["commit", "-m", "version adapter cascade fixture packages"]);
+  run("git", ["update-ref", "refs/remotes/origin/main", run("git", ["rev-parse", "HEAD"])]);
+
+  const cascadeArtifacts = join(temporary, "cascade-artifacts");
+
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: cascadeArtifacts,
+  });
+
+  const qualified = JSON.parse(
+    readFileSync(join(cascadeArtifacts, "release-metadata.json"), "utf8"),
+  );
+
+  assertEqual(
+    qualified.releases.length,
+    paths.length,
+    "Adapter cascade should target all 14 public packages",
+  );
+  const releaseOrder = qualified.releases.map((entry) => entry.name);
+
+  if (
+    releaseOrder[0] !== "@beachside/adapter" ||
+    releaseOrder.indexOf("beachside") > releaseOrder.indexOf("@beachside/cli")
+  )
+    throw new Error(`Invalid topological release order: ${releaseOrder.join(", ")}`);
+
+  for (const entry of qualified.releases) run("git", ["tag", entry.tag]);
+
+  const first = qualified.releases[0];
+  const last = qualified.releases.at(-1);
+
+  writeFileSync(
+    registryFile,
+    JSON.stringify({
+      packages: { [first.tag]: first.integrity },
+      tags: {
+        // Bootstrap placeholders hold latest until the first real release.
+        ...Object.fromEntries(qualified.releases.map((item) => [item.name, { latest: "0.0.0" }])),
+        [first.name]: { latest: first.version },
+      },
+      publishedOrder: [],
+    }),
+  );
+
   const publishEnv = {
     PATH: `${fakeBin}:${process.env.PATH}`,
     RELEASE_ARTIFACTS: join(temporary, "publish-artifacts"),
-    RELEASE_QUALIFIED_ARTIFACTS: stableArtifacts,
-    RELEASE_REF: "v0.1.1",
+    RELEASE_QUALIFIED_ARTIFACTS: cascadeArtifacts,
+    RELEASE_TAGS: JSON.stringify(qualified.releases.map((entry) => entry.tag)),
     RELEASE_APPROVED: "true",
     GITHUB_ACTIONS: "true",
     FAKE_REGISTRY_STATE: registryFile,
@@ -253,13 +479,17 @@ if (args[1] === "view") {
   };
 
   const unpublishedRegistry = readFileSync(registryFile, "utf8");
-  const fixtureNotes = readFileSync(join(stableArtifacts, "RELEASE_NOTES.md"), "utf8");
+  const fixtureNotes = readFileSync(join(cascadeArtifacts, first.notesFile), "utf8");
+  const releasesBefore = readFileSync(releaseFile, "utf8");
 
   for (const wrongState of [
     { body: fixtureNotes, isDraft: true, isPrerelease: false },
     { body: fixtureNotes, isDraft: false, isPrerelease: true },
   ]) {
-    writeFileSync(releaseFile, JSON.stringify(wrongState));
+    writeFileSync(
+      releaseFile,
+      JSON.stringify({ ...JSON.parse(releasesBefore), [first.tag]: wrongState }),
+    );
     rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
 
     const rejected = spawnSync("bun", ["scripts/release.mjs", "publish"], {
@@ -270,13 +500,13 @@ if (args[1] === "view") {
 
     if (
       rejected.status === 0 ||
-      !rejected.stderr.includes("GitHub release draft or prerelease state does not match") ||
+      !rejected.stderr.includes("draft or prerelease state does not match") ||
       readFileSync(registryFile, "utf8") !== unpublishedRegistry
     )
       throw new Error(`Invalid GitHub release state allowed npm publication: ${rejected.stderr}`);
   }
 
-  rmSync(releaseFile);
+  writeFileSync(releaseFile, releasesBefore);
   rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
 
   const ghFailure = spawnSync("bun", ["scripts/release.mjs", "publish"], {
@@ -287,12 +517,13 @@ if (args[1] === "view") {
 
   if (
     ghFailure.status === 0 ||
-    !ghFailure.stderr.includes("Cannot inspect GitHub release state: transport unavailable") ||
+    !ghFailure.stderr.includes(
+      `Cannot inspect GitHub release state for ${first.tag}: transport unavailable`,
+    ) ||
     readFileSync(registryFile, "utf8") !== unpublishedRegistry
   )
     throw new Error("GitHub inspection failure allowed npm publication");
 
-  const last = qualified.packages.at(-1);
   const bootstrapped = JSON.parse(unpublishedRegistry);
 
   delete bootstrapped.tags[last.name];
@@ -313,28 +544,61 @@ if (args[1] === "view") {
     throw new Error(`Package missing from npm allowed a partial publish: ${unbootstrapped.stderr}`);
 
   writeFileSync(registryFile, unpublishedRegistry);
+
+  // Manual single-package resume of @beachside/cli must fail if beachside@0.1.1 is not on npm yet.
+  const cliCascadeOnlyArtifacts = join(temporary, "cli-cascade-only-artifacts");
+  const cliCascadeTag = qualified.releases.find((entry) => entry.name === "@beachside/cli").tag;
+
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: cliCascadeOnlyArtifacts,
+    RELEASE_TAGS: JSON.stringify([cliCascadeTag]),
+  });
   rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
-  run("bun", ["scripts/release.mjs", "publish"], temporary, publishEnv);
-  const published = JSON.parse(readFileSync(registryFile, "utf8"));
+
+  const missingDep = spawnSync("bun", ["scripts/release.mjs", "publish"], {
+    cwd: temporary,
+    env: {
+      ...process.env,
+      ...publishEnv,
+      RELEASE_QUALIFIED_ARTIFACTS: cliCascadeOnlyArtifacts,
+      RELEASE_TAGS: JSON.stringify([cliCascadeTag]),
+    },
+    encoding: "utf8",
+  });
 
   if (
-    Object.keys(published.packages).length !== qualified.packages.length ||
-    !existsSync(releaseFile)
+    missingDep.status === 0 ||
+    !missingDep.stderr.includes("depends on beachside@0.1.1, which is not published on npm") ||
+    readFileSync(registryFile, "utf8") !== unpublishedRegistry
   )
     throw new Error(
-      "Partial publish fixture did not complete remaining packages and release notes",
+      `Single-package resume published with unpublished internal dependency: ${missingDep.stderr}`,
     );
 
   rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
   run("bun", ["scripts/release.mjs", "publish"], temporary, publishEnv);
+  const published = JSON.parse(readFileSync(registryFile, "utf8"));
+  const publishedReleases = JSON.parse(readFileSync(releaseFile, "utf8"));
 
-  const publishedRelease = JSON.parse(readFileSync(releaseFile, "utf8"));
+  assertEqual(
+    published.publishedOrder,
+    qualified.releases.slice(1).map((entry) => entry.tag),
+    "Partial publish should skip already-published first package and publish remaining in topological order",
+  );
+
+  for (const entry of qualified.releases) {
+    if (!publishedReleases[entry.tag])
+      throw new Error(`Missing GitHub release for ${entry.tag} after cascade publish`);
+  }
+
+  rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
+  run("bun", ["scripts/release.mjs", "publish"], temporary, publishEnv);
 
   for (const wrongState of [
-    { ...publishedRelease, isDraft: true },
-    { ...publishedRelease, isPrerelease: true },
+    { ...publishedReleases[first.tag], isDraft: true },
+    { ...publishedReleases[first.tag], isPrerelease: true },
   ]) {
-    writeFileSync(releaseFile, JSON.stringify(wrongState));
+    writeFileSync(releaseFile, JSON.stringify({ ...publishedReleases, [first.tag]: wrongState }));
     rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
 
     const badRelease = spawnSync("bun", ["scripts/release.mjs", "publish"], {
@@ -345,19 +609,25 @@ if (args[1] === "view") {
 
     if (
       badRelease.status === 0 ||
-      !badRelease.stderr.includes("GitHub release draft or prerelease state does not match")
+      !badRelease.stderr.includes("draft or prerelease state does not match")
     )
       throw new Error("Existing GitHub release with wrong draft or prerelease state was accepted");
   }
 
-  writeFileSync(releaseFile, JSON.stringify(publishedRelease));
+  writeFileSync(releaseFile, JSON.stringify(publishedReleases));
   console.log(
-    "Mock GitHub release: exact rerun accepted; draft and wrong prerelease state rejected",
+    "Mock GitHub releases: per-package releases created, exact rerun accepted; draft and wrong prerelease state rejected",
   );
 
-  const metadataPath = join(stableArtifacts, "release-metadata.json");
+  const metadataPath = join(cascadeArtifacts, "release-metadata.json");
   const originalMetadata = readFileSync(metadataPath, "utf8");
-  const changedMetadata = { ...qualified, notesHash: "wrong-notes-fixture" };
+
+  const changedMetadata = {
+    ...qualified,
+    releases: qualified.releases.map((entry, index) =>
+      index === 0 ? { ...entry, notesHash: "wrong-notes-fixture" } : entry,
+    ),
+  };
 
   writeFileSync(metadataPath, JSON.stringify(changedMetadata));
   rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
@@ -378,7 +648,7 @@ if (args[1] === "view") {
 
   const conflicting = {
     ...published,
-    packages: { ...published.packages, [first.name]: "sha512-conflicting-fixture" },
+    packages: { ...published.packages, [first.tag]: "sha512-conflicting-fixture" },
   };
 
   writeFileSync(registryFile, JSON.stringify(conflicting));
@@ -412,7 +682,8 @@ if (args[1] === "view") {
 
   const newerTag = {
     packages: {},
-    tags: Object.fromEntries(qualified.packages.map((item) => [item.name, { latest: "0.1.2" }])),
+    tags: Object.fromEntries(qualified.releases.map((item) => [item.name, { latest: "9.9.9" }])),
+    publishedOrder: [],
   };
 
   writeFileSync(registryFile, JSON.stringify(newerTag));
@@ -433,9 +704,10 @@ if (args[1] === "view") {
 
   writeFileSync(registryFile, JSON.stringify(published));
   console.log(
-    "Mock registry: partial publish completed, exact rerun skipped, conflicting bytes and tags, and backward tag movement rejected",
+    "Mock registry: partial cascade publish completed in topological order, exact rerun skipped, conflicting bytes/tags and backward tag movement rejected",
   );
 
+  // 4. External lock integrity drift check.
   const lockPath = join(temporary, "bun.lock");
   const beforeMutation = readFileSync(lockPath, "utf8");
   const beforePath = join(temporary, "bun-before-negative.lock");
@@ -473,19 +745,49 @@ if (args[1] === "view") {
   writeFileSync(lockPath, beforeMutation);
   console.log("Changed external lock integrity was rejected before version commit");
 
+  // 5. Independent prerelease.
   run("bunx", ["changeset", "pre", "enter", "next"]);
-  changeset("fixture-next", "Verify a prerelease fixture.");
+  changeset("fixture-next", { beachside: "patch" }, "Verify an independent prerelease fixture.");
   run("bunx", ["changeset", "version"], temporary, { GITHUB_TOKEN: githubToken });
   run("bun", ["scripts/refresh-workspace-lock.mjs"]);
   run("bun", ["install", "--frozen-lockfile"]);
   run("bun", ["run", "build:packages"]);
+
+  const afterNextVersions = readVersions(paths);
+
+  assertEqual(
+    afterNextVersions,
+    {
+      ...afterAdapterVersions,
+      beachside: "0.1.2-next.0",
+      "@beachside/cli": "0.1.3-next.0",
+    },
+    "Prerelease beachside bump should bump only beachside and @beachside/cli",
+  );
+
   const nextArtifacts = join(temporary, "next-artifacts");
 
   const nextOutput = run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
     RELEASE_ARTIFACTS: nextArtifacts,
   });
 
-  if (!nextOutput.includes("npm tag next")) throw new Error("Prerelease did not select next");
+  const nextMeta = JSON.parse(readFileSync(join(nextArtifacts, "release-metadata.json"), "utf8"));
+
+  assertEqual(
+    nextMeta.releases.map((item) => ({
+      tag: item.tag,
+      npmTag: item.npmTag,
+      prerelease: item.prerelease,
+    })),
+    [
+      { tag: "beachside@0.1.2-next.0", npmTag: "next", prerelease: true },
+      { tag: "@beachside/cli@0.1.3-next.0", npmTag: "next", prerelease: true },
+    ],
+    "Prerelease dry-run should target only the two prerelease packages on next",
+  );
+
+  if (!nextOutput.includes("beachside@0.1.2-next.0 (next)"))
+    throw new Error("Prerelease did not select next");
 
   const latest = spawnSync("bun", ["scripts/release.mjs", "check"], {
     cwd: temporary,
@@ -496,9 +798,18 @@ if (args[1] === "view") {
   if (latest.status === 0 || !latest.stderr.includes("Prereleases cannot be published to latest"))
     throw new Error("Prerelease promotion to latest was not rejected");
 
+  // Once tagged, a clean dry-run with NPM_TAG=latest ignores already-released prerelease packages.
+  for (const item of nextMeta.releases) run("git", ["tag", item.tag]);
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: join(temporary, "next-tagged-artifacts"),
+    NPM_TAG: "latest",
+  });
+
   run("bun", ["scripts/check-installers.mjs"], temporary, { RELEASE_ARTIFACTS: nextArtifacts });
   run("bun", ["packages/sdk-qualification/package-smoke.mjs"]);
-  console.log("Prerelease fixture: next tag, latest rejection and packed consumers passed");
+  console.log(
+    "Independent prerelease fixture: next tag, latest rejection, mixed prerelease/stable installers and packed consumers passed",
+  );
 } finally {
   if (process.env.KEEP_RELEASE_FIXTURE === "true") console.log(`Fixture retained at ${temporary}`);
   else rmSync(temporary, { recursive: true, force: true });
