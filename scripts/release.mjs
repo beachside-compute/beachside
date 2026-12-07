@@ -243,16 +243,46 @@ function validateRefs(targets, real) {
   }
 }
 
-function releaseTag(version) {
+function validateNpmTag() {
   const request = process.env.NPM_TAG || "auto";
 
   if (!["auto", "latest", "next"].includes(request)) throw new Error(`Invalid npm tag: ${request}`);
+
+  return request;
+}
+
+function releaseTag(version) {
+  const request = validateNpmTag();
   const prerelease = version.includes("-");
   const tag = request === "auto" ? (prerelease ? "next" : "latest") : request;
 
   if (prerelease && tag === "latest") throw new Error("Prereleases cannot be published to latest");
 
   return { tag, prerelease };
+}
+
+function internalDependencies(plan, item) {
+  const deps = [];
+  const seen = new Set();
+
+  function walk(current) {
+    for (const name of Object.keys({
+      ...current.manifest.dependencies,
+      ...current.manifest.optionalDependencies,
+      ...current.manifest.peerDependencies,
+    })) {
+      const dependency = plan.byName.get(name);
+
+      if (!dependency || seen.has(name)) continue;
+      seen.add(name);
+      walk(dependency);
+      deps.push(dependency);
+    }
+  }
+
+  walk(item);
+
+  return deps;
 }
 
 function packAll(plan, directory) {
@@ -391,7 +421,9 @@ const real = mode === "publish";
 
 const targets = selectTargets(plan, real);
 
-for (const item of targets.length ? targets : plan.ordered) releaseTag(item.manifest.version);
+validateNpmTag();
+
+for (const item of targets) releaseTag(item.manifest.version);
 
 validateRefs(targets, real);
 
@@ -555,6 +587,29 @@ for (const { entry, existing, tags } of state) {
     throw new Error(
       `${entry.name}@${entry.version} exists, but npm dist-tag ${entry.npmTag} does not point to it`,
     );
+}
+
+const targetNames = new Set(releasePlans.map((entry) => entry.name));
+const dependencyIntegrity = new Map();
+
+for (const { entry } of state) {
+  const item = plan.byName.get(entry.name);
+
+  for (const dependency of internalDependencies(plan, item)) {
+    if (targetNames.has(dependency.manifest.name)) continue;
+    const key = packageTag(dependency.manifest.name, dependency.manifest.version);
+
+    if (!dependencyIntegrity.has(key))
+      dependencyIntegrity.set(
+        key,
+        registryIntegrity(dependency.manifest.name, dependency.manifest.version),
+      );
+
+    if (!dependencyIntegrity.get(key))
+      throw new Error(
+        `${entry.tag} depends on ${key}, which is not published on npm and is not in this release batch; publish ${key} first`,
+      );
+  }
 }
 
 for (const { entry, existing } of state) {

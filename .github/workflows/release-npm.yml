@@ -41,6 +41,7 @@ jobs:
       - name: Plan release
         id: plan
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           SHA: ${{ github.sha }}
           REF_TYPE: ${{ github.ref_type }}
@@ -50,17 +51,35 @@ jobs:
         run: |
           set -euo pipefail
           tag_re='^(@[a-z0-9-]+/)?[a-z0-9-]+@(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          release_complete() {
+            local tag="$1"
+            local err_file="${RUNNER_TEMP:-/tmp}/gh-release-view.err"
+            local stderr
+            if gh release view "${tag}" --json id >/dev/null 2>"${err_file}"; then
+              return 0
+            fi
+            stderr=$(tr -d '\r' < "${err_file}")
+            if [ "${stderr}" = "release not found" ]; then
+              return 1
+            fi
+            echo "Cannot inspect GitHub release state for ${tag}: ${stderr}" >&2
+            exit 1
+          }
           discover_tags() {
             local discovered=()
-            local path name version pkg_tag legacy_tag
+            local path name version pkg_tag legacy_tag tagged_sha
             while IFS= read -r path; do
               name=$(jq -r .name "${path}/package.json")
               version=$(jq -r .version "${path}/package.json")
               pkg_tag="${name}@${version}"
               legacy_tag="v${version}"
-              if git rev-parse --verify --quiet "refs/tags/${pkg_tag}" >/dev/null || \
-                 git rev-parse --verify --quiet "refs/tags/${legacy_tag}" >/dev/null; then
+              if git rev-parse --verify --quiet "refs/tags/${legacy_tag}" >/dev/null; then
                 continue
+              fi
+              if tagged_sha=$(git rev-parse --verify --quiet "refs/tags/${pkg_tag}^{commit}"); then
+                if [ "${tagged_sha}" != "${SHA}" ] || release_complete "${pkg_tag}"; then
+                  continue
+                fi
               fi
               discovered+=("${pkg_tag}")
             done < <(jq -r '.[]' scripts/release-packages.json)

@@ -299,9 +299,17 @@ if (args[1] === "view") {
   writeFileSync(
     registryFile,
     JSON.stringify({
-      packages: {},
+      // Prior v0.1.0 lockstep packages are already on npm; only @beachside/cli@0.1.1 is new.
+      packages: Object.fromEntries(
+        cliQualified.packages
+          .filter((item) => item.name !== "@beachside/cli")
+          .map((item) => [`${item.name}@${item.version}`, item.integrity]),
+      ),
       tags: Object.fromEntries(
-        cliQualified.packages.map((item) => [item.name, { latest: "0.0.0" }]),
+        cliQualified.packages.map((item) => [
+          item.name,
+          { latest: item.name === "@beachside/cli" ? "0.1.0" : item.version },
+        ]),
       ),
       publishedOrder: [],
     }),
@@ -536,6 +544,37 @@ if (args[1] === "view") {
     throw new Error(`Package missing from npm allowed a partial publish: ${unbootstrapped.stderr}`);
 
   writeFileSync(registryFile, unpublishedRegistry);
+
+  // Manual single-package resume of @beachside/cli must fail if beachside@0.1.1 is not on npm yet.
+  const cliCascadeOnlyArtifacts = join(temporary, "cli-cascade-only-artifacts");
+  const cliCascadeTag = qualified.releases.find((entry) => entry.name === "@beachside/cli").tag;
+
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: cliCascadeOnlyArtifacts,
+    RELEASE_TAGS: JSON.stringify([cliCascadeTag]),
+  });
+  rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
+
+  const missingDep = spawnSync("bun", ["scripts/release.mjs", "publish"], {
+    cwd: temporary,
+    env: {
+      ...process.env,
+      ...publishEnv,
+      RELEASE_QUALIFIED_ARTIFACTS: cliCascadeOnlyArtifacts,
+      RELEASE_TAGS: JSON.stringify([cliCascadeTag]),
+    },
+    encoding: "utf8",
+  });
+
+  if (
+    missingDep.status === 0 ||
+    !missingDep.stderr.includes("depends on beachside@0.1.1, which is not published on npm") ||
+    readFileSync(registryFile, "utf8") !== unpublishedRegistry
+  )
+    throw new Error(
+      `Single-package resume published with unpublished internal dependency: ${missingDep.stderr}`,
+    );
+
   rmSync(publishEnv.RELEASE_ARTIFACTS, { recursive: true, force: true });
   run("bun", ["scripts/release.mjs", "publish"], temporary, publishEnv);
   const published = JSON.parse(readFileSync(registryFile, "utf8"));
@@ -706,7 +745,7 @@ if (args[1] === "view") {
   writeFileSync(lockPath, beforeMutation);
   console.log("Changed external lock integrity was rejected before version commit");
 
-  // 5. Independent prerelease: beachside patch cascades ONLY to @beachside/cli, leaving adapters stable.
+  // 5. Independent prerelease.
   run("bunx", ["changeset", "pre", "enter", "next"]);
   changeset("fixture-next", { beachside: "patch" }, "Verify an independent prerelease fixture.");
   run("bunx", ["changeset", "version"], temporary, { GITHUB_TOKEN: githubToken });
@@ -758,6 +797,13 @@ if (args[1] === "view") {
 
   if (latest.status === 0 || !latest.stderr.includes("Prereleases cannot be published to latest"))
     throw new Error("Prerelease promotion to latest was not rejected");
+
+  // Once tagged, a clean dry-run with NPM_TAG=latest ignores already-released prerelease packages.
+  for (const item of nextMeta.releases) run("git", ["tag", item.tag]);
+  run("bun", ["scripts/release.mjs", "dry-run"], temporary, {
+    RELEASE_ARTIFACTS: join(temporary, "next-tagged-artifacts"),
+    NPM_TAG: "latest",
+  });
 
   run("bun", ["scripts/check-installers.mjs"], temporary, { RELEASE_ARTIFACTS: nextArtifacts });
   run("bun", ["packages/sdk-qualification/package-smoke.mjs"]);
