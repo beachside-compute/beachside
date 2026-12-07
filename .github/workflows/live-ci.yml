@@ -47,7 +47,7 @@ jobs:
       # Daytona orgs with limited egress refuse `internet`; their default policy reaches GitHub and npm.
       NETWORK: ${{ matrix.provider == 'daytona' && 'daytona-default' || 'internet' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
