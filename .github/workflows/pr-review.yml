@@ -27,19 +27,19 @@ jobs:
       id-token: write
     steps:
       # The default branch only. Pull request code is cloned inside the sandbox, never here.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: bun install --frozen-lockfile
       - run: bun run build:packages
       - name: Find the prepared review image
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .pr-review/image-id
           key: pr-review-image-${{ github.run_id }}

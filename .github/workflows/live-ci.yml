@@ -47,11 +47,11 @@ jobs:
       # Daytona orgs with limited egress refuse `internet`; their default policy reaches GitHub and npm.
       NETWORK: ${{ matrix.provider == 'daytona' && 'daytona-default' || 'internet' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
 
@@ -112,7 +112,7 @@ jobs:
       - name: Restore the base snapshot record
         if: inputs.warm-base
         id: base
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/beachside/state/snapshots
           key: beachside-live-base-${{ matrix.provider }}-${{ hashFiles('bun.lock', '.github/live-ci/prepare.sh') }}
@@ -153,7 +153,7 @@ jobs:
         if: always() && env.WORK != ''
         run: beachside cp job:"$WORK"/junit.xml junit.xml
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: junit-${{ matrix.provider }}
