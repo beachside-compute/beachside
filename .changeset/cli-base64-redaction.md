@@ -2,4 +2,4 @@
 "@beachside/cli": patch
 ---
 
-Keep credential redaction responsive by stripping Base64 padding without regular-expression backtracking.
+Strip Base64 padding without a regular expression when registering credentials for CLI redaction.

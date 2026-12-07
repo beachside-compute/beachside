@@ -12,7 +12,7 @@ test("redact removes a registered secret and its URL-encoded form", () => {
 test.each([
   ["test-key!", "dGVzdC1rZXkh", ""],
   ["secret-äé", "c2VjcmV0LcOkw6k", "="],
-  ["sk_live/abc+def=ghi", "c2tfbGl2ZS9hYmMrZGVmPWdoaQ", "=="],
+  ["clé- 🔑abc", "Y2zDqS0g8J+UkWFiYw", "=="],
 ])("redact removes base64 credentials with or without padding (%s)", (secret, base64, padding) => {
   registerSecret(secret);
 
