@@ -19,7 +19,7 @@ jobs:
     env:
       E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: beachside-compute/beachside/actions/setup-beachside@main
         with:
           adapters: e2b
@@ -89,13 +89,13 @@ Save it as `.beachside/setup.json`, and let the workflow read it:
 env:
   BEACHSIDE_PROJECT_SETUPS: "1"
 steps:
-  - uses: actions/checkout@v4
+  - uses: actions/checkout@v7
   - uses: beachside-compute/beachside/actions/setup-beachside@main
     id: beachside
     with:
       adapters: e2b
       provider: e2b
-  - uses: actions/cache@v4
+  - uses: actions/cache@v6
     with:
       path: ${{ steps.beachside.outputs.state-dir }}/snapshots
       key: beachside-caches-${{ github.run_id }}
