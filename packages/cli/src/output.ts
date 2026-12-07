@@ -191,8 +191,12 @@ const MIN_SECRET_LENGTH = 8;
  */
 export function registerSecret(value: string): void {
   if (value.length < MIN_SECRET_LENGTH) return;
+
+  const base64Value = Buffer.from(value).toString("base64");
+  const paddingStart = base64Value.indexOf("=");
+
   secretValues.add(value);
-  secretValues.add(Buffer.from(value).toString("base64").replace(/=+$/, ""));
+  secretValues.add(paddingStart === -1 ? base64Value : base64Value.slice(0, paddingStart));
   secretValues.add(encodeURIComponent(value));
 }
 
