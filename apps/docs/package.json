@@ -20,11 +20,11 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.42.4",
-    "astro": "7.4.7",
+    "astro": "7.4.14",
     "posthog-js": "^1.448.0"
   },
   "devDependencies": {
-    "@beachside/credential-client": "0.2.0",
+    "@beachside/credential-client": "0.10.0",
     "@astrojs/check": "0.9.6",
     "beachside": "workspace:*",
     "@beachside-internal/provider-fake": "workspace:*",

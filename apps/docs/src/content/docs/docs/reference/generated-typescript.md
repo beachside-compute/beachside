@@ -179,6 +179,12 @@ Import from `@beachside/credential-client`.
 
 | Export                         | Kind      |
 | ------------------------------ | --------- |
+| `BrokerAlertDestination`       | type      |
+| `BrokerAlertDestinationInput`  | type      |
+| `BrokerAlertKind`              | type      |
+| `BrokerCanary`                 | type      |
+| `BrokerCanaryEvent`            | type      |
+| `BrokerCanaryToken`            | type      |
 | `BrokerDeploymentConfig`       | type      |
 | `BrokerEndpoint`               | type      |
 | `BrokerEndpointCredential`     | type      |
@@ -191,9 +197,13 @@ Import from `@beachside/credential-client`.
 | `BrokerIntegrationInput`       | type      |
 | `BrokerIntegrationKind`        | type      |
 | `BrokerIntegrationKindName`    | type      |
+| `BrokerRequestLimit`           | type      |
 | `BrokerRequestOptions`         | type      |
 | `BrokerStatus`                 | type      |
+| `BrokerTenantConfigInput`      | type      |
+| `BrokerWorkflowInput`          | type      |
 | `BrokerWorkflowPolicy`         | type      |
+| `BrokerWorkflows`              | type      |
 | `createCredentialBroker`       | function  |
 | `createCredentialBrokerAdmin`  | re-export |
 | `CredentialBrokerAdminOptions` | type      |
@@ -201,7 +211,10 @@ Import from `@beachside/credential-client`.
 | `CredentialBrokerError`        | re-export |
 | `CredentialBrokerOptions`      | interface |
 | `githubActionsOidc`            | function  |
+| `githubGrantEnv`               | function  |
+| `grantEnvPrefix`               | function  |
 | `integrationBaseURL`           | function  |
+| `integrationBaseURLAliases`    | function  |
 | `IssuanceRefusal`              | type      |
 | `maxGrantTtlSeconds`           | re-export |
 | `SandboxEndpoint`              | interface |
