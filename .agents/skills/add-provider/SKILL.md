@@ -103,7 +103,7 @@ When snapshot capture is in scope, follow [provider state portability](https://g
 For an official adapter in the Beachside repository, also:
 
 - add the package to the `build:packages` and `check:built` chains in the root `package.json` and to `apps/docs` dev dependencies when docs examples import it;
-- add it to the fixed release group with a changeset (experimental packages keep their existing release status);
+- add it to `scripts/release-packages.json` with a changeset (experimental packages keep their existing release status; choose an initial version that does not collide with historical `v<version>` tags);
 - declare `setup` on the definition (every credential and config setting's environment variable, `required` for config the adapter can't connect without, a `description`, a `url` where a person gets the value when one exists, `alternatives` groups when credentials stand in for each other (exe.dev's token or SSH key), and `docs` for its provider page; config values are printed by `profile show`, so secrets go in `credentials`), and add its id, package and export to the official list in `packages/cli/src/providers.ts`;
 - add its adapter name to `FIRST_PARTY_PROVIDERS` in `packages/sdk/src/provider-labels.ts` so traces and metrics report it by name instead of `custom` (`provider-labels.test.ts` fails until you do);
 - add a provider profile in `packages/sdk-qualification/provider-qualification/profile.ts` and reuse the ordinary `bun:test` suites in `packages/sdk-qualification/live`; follow the [qualification skill](https://github.com/pandemicsyn/beachside/blob/main/.agents/skills/qualify-provider/SKILL.md) for an authorized live run;

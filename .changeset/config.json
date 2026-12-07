@@ -7,24 +7,7 @@
     }
   ],
   "commit": false,
-  "fixed": [
-    [
-      "@beachside/adapter",
-      "beachside",
-      "@beachside/daytona",
-      "@beachside/e2b",
-      "@beachside/boxd",
-      "@beachside/boat",
-      "@beachside/freestyle",
-      "@beachside/archil",
-      "@beachside/exe-dev",
-      "@beachside/upstash-box",
-      "@beachside/render",
-      "@beachside/modal",
-      "@beachside/vercel",
-      "@beachside/cli"
-    ]
-  ],
+  "fixed": [],
   "linked": [],
   "access": "public",
   "baseBranch": "main",

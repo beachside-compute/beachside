@@ -14,7 +14,7 @@ on:
         type: choice
         options: [auto, next, latest]
       dry_run:
-        description: Validate and pack without publishing. A real release must run on its v<version> tag.
+        description: Validate and pack without publishing. A real manual release must run on a <name>@<version> tag.
         required: true
         default: true
         type: boolean
@@ -29,7 +29,7 @@ jobs:
       contents: read
     outputs:
       release: ${{ steps.plan.outputs.release }}
-      tag: ${{ steps.plan.outputs.tag }}
+      tags: ${{ steps.plan.outputs.tags }}
       npm_tag: ${{ steps.plan.outputs.npm_tag }}
       dry_run: ${{ steps.plan.outputs.dry_run }}
       create_tag: ${{ steps.plan.outputs.create_tag }}
@@ -49,35 +49,66 @@ jobs:
           REQUESTED_DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          tag_re='^(@[a-z0-9-]+/)?[a-z0-9-]+@(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          discover_tags() {
+            local discovered=()
+            local path name version pkg_tag legacy_tag
+            while IFS= read -r path; do
+              name=$(jq -r .name "${path}/package.json")
+              version=$(jq -r .version "${path}/package.json")
+              pkg_tag="${name}@${version}"
+              legacy_tag="v${version}"
+              if git rev-parse --verify --quiet "refs/tags/${pkg_tag}" >/dev/null || \
+                 git rev-parse --verify --quiet "refs/tags/${legacy_tag}" >/dev/null; then
+                continue
+              fi
+              discovered+=("${pkg_tag}")
+            done < <(jq -r '.[]' scripts/release-packages.json)
+            if [ "${#discovered[@]}" -eq 0 ]; then
+              echo '[]'
+            else
+              printf '%s\n' "${discovered[@]}" | jq -Rc . | jq -sc .
+            fi
+          }
+
           if [ "${EVENT_NAME}" = workflow_dispatch ]; then
-            if [ "${REQUESTED_DRY_RUN}" = false ] && [ "${REF_TYPE}" != tag ]; then
-              echo "A real release must run on its v<version> tag (gh workflow run release-npm.yml --ref v<version>)" >&2
-              exit 1
+            if [ "${REQUESTED_DRY_RUN}" = false ]; then
+              if [ "${REF_TYPE}" != tag ] || ! [[ "${REF_NAME}" =~ ${tag_re} ]]; then
+                echo "A real manual release must run on a <name>@<version> tag (gh workflow run release-npm.yml --ref <name>@<version> -f dry_run=false)" >&2
+                exit 1
+              fi
+              tags_json=$(jq -nc --arg tag "${REF_NAME}" '[$tag]')
+            elif [ "${REF_TYPE}" = tag ] && [[ "${REF_NAME}" =~ ${tag_re} ]]; then
+              tags_json=$(jq -nc --arg tag "${REF_NAME}" '[$tag]')
+            else
+              tags_json=$(discover_tags)
             fi
             {
               echo "release=true"
-              echo "tag=${REF_NAME}"
+              echo "tags=${tags_json}"
               echo "npm_tag=${REQUESTED_NPM_TAG}"
               echo "dry_run=${REQUESTED_DRY_RUN}"
               echo "create_tag=false"
             } >> "$GITHUB_OUTPUT"
+            echo "Manual run (${REF_NAME}, dry_run=${REQUESTED_DRY_RUN}): ${tags_json}" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          first=$(jq -r '.[0]' scripts/release-packages.json)
-          tag="v$(jq -r .version "${first}/package.json")"
-          if git rev-parse --verify --quiet "refs/tags/${tag}" >/dev/null; then
-            echo "${tag} already exists; nothing to release." >> "$GITHUB_STEP_SUMMARY"
+
+          tags_json=$(discover_tags)
+          count=$(jq 'length' <<< "${tags_json}")
+          if [ "${count}" -eq 0 ]; then
+            echo "All release packages are already tagged; nothing to release." >> "$GITHUB_STEP_SUMMARY"
             echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           {
             echo "release=true"
-            echo "tag=${tag}"
+            echo "tags=${tags_json}"
             echo "npm_tag=auto"
             echo "dry_run=false"
             echo "create_tag=true"
           } >> "$GITHUB_OUTPUT"
-          echo "Releasing ${tag} from ${SHA}." >> "$GITHUB_STEP_SUMMARY"
+          echo "Releasing $(jq -r 'join(", ")' <<< "${tags_json}") from ${SHA}." >> "$GITHUB_STEP_SUMMARY"
   qualify:
     needs: plan
     if: needs.plan.outputs.release == 'true'
@@ -91,20 +122,26 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Validate real release ref
+      - name: Validate release refs
         env:
-          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_TAGS: ${{ needs.plan.outputs.tags }}
           DRY_RUN: ${{ needs.plan.outputs.dry_run }}
           CREATE_TAG: ${{ needs.plan.outputs.create_tag }}
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor HEAD origin/main
+          tag_re='^(@[a-z0-9-]+/)?[a-z0-9-]+@(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          count=$(jq 'length' <<< "${RELEASE_TAGS}")
           if [ "${DRY_RUN}" = false ]; then
-            [[ "${RELEASE_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || exit 1
-            if [ "${CREATE_TAG}" != true ]; then
-              test "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")" = "$(git rev-parse HEAD)"
-            fi
+            git merge-base --is-ancestor HEAD origin/main
+            [ "${count}" -gt 0 ] || { echo "Real release has no target tags" >&2; exit 1; }
           fi
+          while IFS= read -r tag; do
+            [ -n "${tag}" ] || continue
+            [[ "${tag}" =~ ${tag_re} ]] || { echo "Invalid release tag: ${tag}" >&2; exit 1; }
+            if [ "${DRY_RUN}" = false ] && [ "${CREATE_TAG}" != true ]; then
+              test "$(git rev-parse "refs/tags/${tag}^{commit}")" = "$(git rev-parse HEAD)"
+            fi
+          done < <(jq -r '.[]' <<< "${RELEASE_TAGS}")
       - name: Reuse CI that passed on this exact tree
         id: ci
         env:
@@ -164,6 +201,7 @@ jobs:
         run: bun run docs:check:built
       - name: Pack qualified checkout
         env:
+          RELEASE_TAGS: ${{ needs.plan.outputs.tags }}
           NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
           RELEASE_ARTIFACTS: ${{ runner.temp }}/beachside-qualified
         run: bun scripts/release.mjs dry-run
@@ -208,27 +246,32 @@ jobs:
         with:
           name: beachside-qualified-release
           path: ${{ runner.temp }}/beachside-qualified
-      - name: Create release tag
+      - name: Create release tags
         if: needs.plan.outputs.create_tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_TAGS: ${{ needs.plan.outputs.tags }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # gh prints the 404 body on stdout, so test the exit status, not the output.
-          if existing=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq .object.sha 2>/dev/null); then
-            if [ "${existing}" != "${SHA}" ]; then
-              echo "${RELEASE_TAG} already points to ${existing}, not ${SHA}" >&2
-              exit 1
+          count=$(jq 'length' <<< "${RELEASE_TAGS}")
+          [ "${count}" -gt 0 ] || { echo "No release tags to create" >&2; exit 1; }
+          while IFS= read -r tag; do
+            [ -n "${tag}" ] || continue
+            # gh prints the 404 body on stdout, so test the exit status, not the output.
+            if existing=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq .object.sha 2>/dev/null); then
+              if [ "${existing}" != "${SHA}" ]; then
+                echo "${tag} already points to ${existing}, not ${SHA}" >&2
+                exit 1
+              fi
+            else
+              gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${tag}" -f sha="${SHA}" >/dev/null
             fi
-          else
-            gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${RELEASE_TAG}" -f sha="${SHA}" >/dev/null
-          fi
-          git fetch --no-tags origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+            git fetch --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
+          done < <(jq -r '.[]' <<< "${RELEASE_TAGS}")
       - name: Publish qualified release
         env:
-          RELEASE_REF: ${{ needs.plan.outputs.tag }}
+          RELEASE_TAGS: ${{ needs.plan.outputs.tags }}
           NPM_TAG: ${{ needs.plan.outputs.npm_tag }}
           RELEASE_APPROVED: "true"
           GH_TOKEN: ${{ github.token }}
