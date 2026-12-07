@@ -27,7 +27,7 @@ Read:
 - `packages/providers/<provider>/package.json` — pinned native SDK version, `description`, `dependencies` vs `devDependencies`, `engines`.
 - `packages/providers/<provider>/README.md` — setup defaults, behavior, limitations, links.
 - `apps/docs/src/content/docs/docs/providers/<provider>.md` — public provider guide, "What works" table, limits.
-- `packages/sdk-qualification/provider-qualification/<provider>-profile.ts` — `nativeVersion`, `implemented` set, caveat `notes`, and `connection()` config.
+- `packages/sdk-qualification/provider-qualification/<provider>-profile.ts` — `nativeVersion`, `support.features.<feature>.support` (`supported | conditional | unsupported`) and `note` entries, and `connection()` config (plus `packages/sdk-qualification/provider-qualification/support.ts` for official overview caveats).
 - `packages/providers/<provider>/qualification/support.md` (if present) and `apps/docs/src/content/docs/docs/providers/support.md`.
 - `packages/providers/<provider>/src/` — `adapter.ts`, `transport.ts`, `fixture.test-support.ts`, and any helper modules (`exec.ts`, `filesystem.ts`, `process.ts`, `terminal.ts`, `regions.ts`).
 
@@ -42,14 +42,16 @@ npm view <sdk-package> versions --json | tail -n 30
 npm view <sdk-package> version dist-tags description homepage --json
 ```
 
-When newer versions exist, unpack the latest tarball into a temporary directory and diff its `.d.ts` (and relevant `.js`/`.mjs` runtime files) against the currently installed pinned version in `packages/providers/<provider>/node_modules/<sdk-package>`:
+When newer versions exist, unpack the latest tarball into a temporary directory and diff both its declarations (`.d.ts`/`.d.mts`) and relevant runtime files (`.js`/`.mjs`) against the currently installed pinned package (resolving its actual installed path, since Bun may hoist dependencies and SDK layouts vary):
 
 ```sh
+INSTALLED=$(bun -e 'console.log(require("node:path").dirname(require.resolve("<sdk-package>/package.json", { paths: ["packages/providers/<provider>"] })))')
 TMP=$(mktemp -d)
 (cd "$TMP" && npm pack <sdk-package>@<latest> --silent && tar -xzf *.tgz)
-diff -ru --exclude='*.map' --exclude='*.js' \
-  packages/providers/<provider>/node_modules/<sdk-package>/dist \
-  "$TMP/package/dist"
+# 1) API surface diff (declarations)
+diff -ru --exclude='*.map' --exclude='*.js' --exclude='*.mjs' --exclude='*.cjs' "$INSTALLED" "$TMP/package"
+# 2) Runtime behavior diff (for changed modules you plan to touch)
+diff -ru --exclude='*.map' --exclude='*.d.*' "$INSTALLED" "$TMP/package"
 rm -rf "$TMP"
 ```
 
@@ -102,16 +104,16 @@ Check every one of these common drift points:
   - Pinned SDK version matches `package.json`.
   - "What works" `Live tested` column matches `qualification/support.md` and `apps/docs/src/content/docs/docs/providers/support.md`.
   - Default sizes, limits, org/region rules, and unsupported lists match current adapter behavior.
-- `packages/sdk-qualification/provider-qualification/<provider>-profile.ts`:
+- `packages/sdk-qualification/provider-qualification/<provider>-profile.ts` (and `support.ts`):
   - `nativeVersion` matches the bumped SDK version.
-  - `implemented` includes any newly added Beachside workflows (such as `previewProtected`).
+  - `support.features.<feature>.support` reflects any newly added Beachside workflows (such as `previewProtected`), and `support.ts` overview `limits`/`note` stay consistent with the provider guide.
   - Caveat `notes` do not say `"No live qualification yet"` / `"live not-run"` / stale baseline hashes or outdated identity claims (such as key fingerprints) when superseded.
   - `connection()` uses current setup option names rather than deprecated aliases.
 - **Historical live evidence integrity**:
   - **Never** edit recorded `nativeVersion`, commits, or dates inside `qualification/results/*.json` or `live-qualification.md`—those are immutable historical records of when live tests actually ran.
-  - When `<provider>-profile.ts` changes, regenerate the derived support tables instead of hand-editing them:
+  - When `<provider>-profile.ts` or `support.ts` changes, regenerate the derived support tables instead of hand-editing them:
     - `bun packages/sdk-qualification/provider-qualification/render.ts --profile packages/sdk-qualification/provider-qualification/<provider>-profile.ts --results packages/providers/<provider>/qualification/results --output packages/providers/<provider>/qualification` (when the provider keeps a local `qualification/` folder)
-    - `bun packages/sdk-qualification/provider-qualification/render.ts --docs`
+    - `bun packages/sdk-qualification/provider-qualification/render.ts` (regenerates `LIVE-EVIDENCE.md` and `apps/docs/src/content/docs/docs/providers/support.md`)
 
 ## Phase 3 — Implement, test, and validate
 
@@ -126,7 +128,7 @@ Check every one of these common drift points:
    - `bun run --cwd packages/providers/<provider> build`
    - `bun test packages/providers/<provider> packages/sdk-qualification/provider-qualification/support.test.ts`
    - `bun run lint` (0 warnings, 0 errors)
-   - `bun packages/sdk-qualification/provider-qualification/render.ts --docs --check`
+   - `bun packages/sdk-qualification/provider-qualification/render.ts --check`
    - `bun run format:check` (confirm 0 tracked files have format issues)
 7. **Review diff and hand off**: check `git status` and `git diff --stat`, commit only intended files, push, and open a PR summarizing:
    - SDK version bump and any wire protocol updates
