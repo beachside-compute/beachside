@@ -747,23 +747,21 @@ export async function saveLocalFile(
   }
 
   if (noClobber) {
-    let created = false;
-    const out = createWriteStream(local, { flags: "wx" });
-    out.once("open", () => {
-      created = true;
-    });
-
-    try {
-      await pipeline(counted(), out);
-    } catch (cause) {
-      if (created) await rm(local, { force: true });
-
+    // Open before streaming, so a failed download never creates the file after its cleanup ran.
+    const handle = await open(local, "wx").catch((cause: unknown) => {
       if (cause instanceof Error && "code" in cause && cause.code === "EEXIST")
         throw new CliError(
           "CONFLICT",
           `${local} already exists`,
           "drop --no-clobber to overwrite it",
         );
+      throw cause;
+    });
+
+    try {
+      await pipeline(counted(), handle.createWriteStream());
+    } catch (cause) {
+      await rm(local, { force: true });
       throw cause;
     }
 

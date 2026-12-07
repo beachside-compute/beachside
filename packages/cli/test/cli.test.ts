@@ -3074,6 +3074,16 @@ describe("large files and input", () => {
       expect((await readdir(dir)).filter((name) => name.includes(".part"))).toEqual([]);
     });
 
+    test("a failed --no-clobber download creates no local file", async () => {
+      const env = { BEACHSIDE_FAKE_FILES: remote };
+      await cli(["create", "--name", "box", "--prepared", "fake-starter"], env);
+
+      const result = await cli(["cp", "--no-clobber", "box:/work/missing.bin", "fresh.txt"], env);
+
+      expect(result.code).not.toBe(0);
+      expect(await readdir(dir)).not.toContain("fresh.txt");
+    });
+
     test("cp to a local symlink replaces the file it points to", async () => {
       const env = { BEACHSIDE_FAKE_FILES: remote };
       await cli(["create", "--name", "box", "--prepared", "fake-starter"], env);
