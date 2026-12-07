@@ -27,23 +27,32 @@ beachside skill setup
 
 ## 3. Configure a sandbox provider locally
 
-Adapter packages (\`~/.config/beachside/adapters\`) and **provider API keys stay strictly on this machine**—in environment variables, the OS keychain, a password manager (\`op://\`, \`bws://\`, \`pass://\`), or \`~/.config/beachside/beachside.json\` (\`0600\`). Adapter keys are never sent to Beachside.
+Adapter packages (\`~/.config/beachside/adapters\`) and **provider API keys stay strictly on this machine**—in environment variables, the OS keychain, a password manager (\`op://\`, \`bws://\`, \`pass://\`), or \`~/.config/beachside/beachside.json\` (\`0600\`). Adapter keys are never sent to Beachside. **Never ask the user to paste a raw API key into chat.**
 
-Check what is already configured:
+Do as much of the setup as you can yourself before asking the user to run anything:
 
-\`\`\`sh
-beachside doctor --json
-beachside providers --json
-\`\`\`
-
-If no provider is ready yet, ask the user which sandbox provider they want to use (boxd, Freestyle, Daytona, E2B, Archil, Render, Upstash Box, or experimental Boat, exe.dev, Vercel, Modal):
-
-- **Recommended (interactive):** Tell the user to run \`beachside init\` in their own terminal. It installs the adapter, stores their key locally (or in the OS keychain), verifies the connection, and saves a profile.
-- **Non-interactive (existing env var or vault reference only):** Only if the key is already in their environment or password manager, run:
-  \`\`\`sh
-  beachside init <provider> --api-key env:<VAR> [--set key=value]... --json
-  \`\`\`
-  Never pass a raw API key on the command line or ask the user to paste one into chat.
+1. Inspect what is already configured:
+   \`\`\`sh
+   beachside doctor --json
+   beachside providers --json
+   \`\`\`
+   If \`doctor\` already succeeds, skip ahead to Step 4.
+2. Ask the user which sandbox provider they want to use (boxd, Freestyle, Daytona, E2B, Archil, Render, Upstash Box, or experimental Boat, exe.dev, Vercel, Modal) if none is obvious.
+3. Install the adapter yourself and re-check its exact required settings and dashboard URLs:
+   \`\`\`sh
+   beachside adapter add <provider> --json
+   beachside providers --json
+   \`\`\`
+4. Gather any required non-secret settings from \`needs\` (such as \`org\`, \`target\`, or \`workspaceId\`), then finish setup using the lowest-friction safe path:
+   - **Key already in env or password manager (100% hands-free):** If \`missingEnv\` shows the key env var is already set, or the user gives an \`env:NAME\`, \`op://\`, \`bws://\`, or \`pass://\` reference, run:
+     \`\`\`sh
+     beachside init <provider> --api-key <ref> [--set key=value]... --default --json
+     \`\`\`
+   - **Brand-new key needed:** Give the user the direct key URL from \`providers --json\` (\`needs[].url\`) and **one pre-filled command** so they only paste the masked key once in their terminal (skipping provider selection, adapter install, storage choice, and default selection):
+     \`\`\`sh
+     beachside init <provider> [--set key=value]... --store keychain --default
+     \`\`\`
+     Wait for them to say it finished, then continue to Step 4.
 
 ## 4. Verify and clean up
 
