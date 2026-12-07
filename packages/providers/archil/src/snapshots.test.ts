@@ -14,7 +14,7 @@ for (const preserve of [Preserve.FILESYSTEM_AND_MEMORY, Preserve.FILESYSTEM]) {
     const path = suitePath();
 
     try {
-      const source = await client.sandboxes.create();
+      const source = await client.sandboxes.create({ labels: { team: "core", role: "source" } });
       await source.writeFile(path, Uint8Array.of(0, 255, 10), { overwrite: true });
 
       const plan = await source.checkSnapshot();
@@ -41,8 +41,17 @@ for (const preserve of [Preserve.FILESYSTEM_AND_MEMORY, Preserve.FILESYSTEM]) {
 
       // Restores are forks of the holder, so a caller opts out of independent lifecycle.
       await expect(reopened.restore()).rejects.toThrow(/Independent lifecycle/);
-      const restored = await reopened.restore({ requireIndependentLifecycle: false });
+
+      const restored = await reopened.restore({
+        requireIndependentLifecycle: false,
+        labels: { role: "restored" },
+      });
+
       expect(restored.id).not.toBe(source.id);
+      expect(fixture.sandboxes.get(restored.id)?.labels).toEqual({
+        team: "core",
+        role: "restored",
+      });
       expect([...(await restored.readFile(path))]).toEqual([0, 255, 10]);
     } finally {
       await client.close();

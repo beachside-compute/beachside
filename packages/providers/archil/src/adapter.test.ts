@@ -147,6 +147,13 @@ test("labels round-trip on create and sandboxes.list, and onTimeout delete repor
       action: "destroy",
       scope: "running-session",
     });
+    await box.suspend();
+    const resumed = await box.resume();
+    expect(resumed.observation?.expires).toMatchObject({
+      status: "known",
+      action: "destroy",
+      scope: "running-session",
+    });
     await box.destroy();
   } finally {
     await client.close();

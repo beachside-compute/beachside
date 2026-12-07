@@ -642,8 +642,7 @@ export const providerStatus: ProviderStatus[] = [
     limits: [
       'The Free plan only accepts `network: "archil-managed"`, Archil\'s managed allowlist; `internet`, `blocked` and allowlists need a paid plan and have not been tested live.',
       "Snapshot restores fork a retained holder sandbox, so `restore()` needs `requireIndependentLifecycle: false`, and a source or snapshot cannot be deleted while things forked from it exist.",
-      "Sandboxes carry no labels.",
-      "A session's lifetime pauses the sandbox when it runs out rather than deleting it; storage is billed while paused.",
+      'A session\'s lifetime pauses the sandbox by default (or deletes it with `lifecycle.onTimeout: "delete"`); storage is billed while paused.',
       "Anything a command leaves in the background stops when the command returns; use `processes.start()` and `detach()` for servers.",
     ],
   },

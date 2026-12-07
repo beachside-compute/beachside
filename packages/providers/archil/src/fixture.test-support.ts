@@ -777,7 +777,15 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
           case "kill": {
             const proc = findProcess(socket.data.sandbox, body.value.processId);
 
-            if (proc && !proc.exit) {
+            if (!proc) {
+              sendFrame(socket, channelId, {
+                case: "error",
+                value: { code: "process_not_found", message: "unknown process" },
+              });
+              break;
+            }
+
+            if (!proc.exit) {
               proc.killed = true;
               proc.child.kill(9);
             }

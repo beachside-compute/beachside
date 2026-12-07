@@ -2716,6 +2716,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
             options: { labels: true },
           },
           async prepare(input, ctx) {
+            checkLabels(input.request.labels);
             const source = await requireWire(input.sandbox, ctx);
 
             if (source.status !== "running")
@@ -2736,10 +2737,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
                 "Archil sandbox is already being snapshotted or forked",
               );
 
-            if (input.request.labels) {
-              checkLabels(input.request.labels);
-              checkLabels({ ...source.labels, ...input.request.labels });
-            }
+            if (input.request.labels) checkLabels({ ...source.labels, ...input.request.labels });
 
             // The fork inherits the source's egress, so a custom policy is refused before any effect.
             if (!policyOf(await network(source.sandbox_id, readContext(ctx.signal))))
@@ -2879,15 +2877,13 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
                 "Archil restores keep the snapshot's size and take no mounts",
               );
 
+            checkLabels(input.request.labels);
             const holder = await requireHolder(input.snapshot, ctx);
 
             if (holder.status !== "paused" && !stoppedStates.has(holder.status))
               throw new AdapterError("CONFLICT", `Archil snapshot is ${holder.status}, not ready`);
 
-            if (input.request.labels) {
-              checkLabels(input.request.labels);
-              checkLabels({ ...holder.labels, ...input.request.labels });
-            }
+            if (input.request.labels) checkLabels({ ...holder.labels, ...input.request.labels });
 
             if (policyOf(await network(holder.sandbox_id, ctx)) !== input.request.networkPolicy)
               throw new AdapterError(
