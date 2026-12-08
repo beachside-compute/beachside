@@ -162,6 +162,16 @@ export async function planCache(
         `${profile.provider} cannot cache setups: snapshot ${what} is ${support.status} (${support.reason})`,
         `pass --no-cache, or remove "cache" from setup ${from}`,
       );
+
+  // A cache restores into many sandboxes over days and is replaced when stale, so a restore that
+  // keeps depending on the cache snapshot (Archil forks its holder) could never be used.
+  if (restore.status === "supported" && !restore.value.independentLifecycle)
+    throw new CliError(
+      "UNSUPPORTED",
+      `${profile.provider} cannot cache setups: its snapshot restores depend on the snapshot, and a setup cache needs independent sandboxes`,
+      `pass --no-cache, or remove "cache" from setup ${from}`,
+    );
+
   const restoreOptions = restore.status === "supported" ? (restore.value.options ?? {}) : {};
 
   const missing = [

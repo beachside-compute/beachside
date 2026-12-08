@@ -482,6 +482,19 @@ describe("setup caches", () => {
     expect(envelope(unsupported).error.hint).toContain("--no-cache");
     expect(await storeNames()).toEqual([]);
   });
+
+  test("a provider whose restores depend on the snapshot is refused before anything is made", async () => {
+    await useDeps();
+
+    const refused = await cli(["create", "--setup", "deps", "--json"], {
+      BEACHSIDE_FAKE_DEPENDENT_RESTORES: "1",
+    });
+
+    expect(refused.code).toBe(4);
+    expect(envelope(refused).error.message).toContain("restores depend on the snapshot");
+    expect(envelope(refused).error.hint).toContain("--no-cache");
+    expect(await storeNames()).toEqual([]);
+  });
 });
 
 describe("project setups and parallel steps", () => {

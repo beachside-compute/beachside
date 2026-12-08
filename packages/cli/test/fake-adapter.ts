@@ -705,6 +705,24 @@ export const localShell = bindAdapter(
 
           return session.snapshotProfiles!(target, ctx);
         },
+        // Like Archil: with BEACHSIDE_FAKE_DEPENDENT_RESTORES, a restore depends on its snapshot.
+        async resourceCapabilities(target, ctx) {
+          const capabilities = await session.resourceCapabilities!(target, ctx);
+
+          if (
+            process.env.BEACHSIDE_FAKE_DEPENDENT_RESTORES !== "1" ||
+            capabilities.restore.status !== "supported"
+          )
+            return capabilities;
+
+          return {
+            ...capabilities,
+            restore: {
+              ...capabilities.restore,
+              value: { ...capabilities.restore.value, independentLifecycle: false },
+            },
+          };
+        },
         exec: Object.assign(exec, { finiteStdin: "bytes" as const }),
       };
     },
