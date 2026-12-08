@@ -42,8 +42,11 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   const entry = smokeProviders[provider];
   const runId = process.env.SMOKE_RUN_ID ?? crypto.randomUUID().slice(0, 8);
   const profile = `smoke-${provider}`;
-  // Archil restores take no env or TTL, so the setup cache has its own profile without either.
-  const cacheProfile = `smoke-${provider}-cache`;
+  // Setup caches need restores that outlive their snapshot, which Archil's forks are not, so the
+  // cache checks run on a second provider with a profile of their own.
+  const cacheProvider = process.env.SMOKE_CACHE_PROVIDER ?? "freestyle";
+  const cacheEntry = smokeProviders[cacheProvider];
+  const cacheProfile = `smoke-${cacheProvider}-cache`;
   // One sandbox for config and Fleet; then one that may build the setup cache and one, from
   // another home, that must hit it.
   const names = [1, 2, 3].map((n) => `smoke-${runId}-cloud-${n}`);
@@ -59,7 +62,11 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   const info = new Map<string, string>();
 
   const scrubber = new Scrubber(
-    secretValues(process.env, [...(entry?.secrets ?? []), "BEACHSIDE_TOKEN"]),
+    secretValues(process.env, [
+      ...(entry?.secrets ?? []),
+      ...(cacheEntry?.secrets ?? []),
+      "BEACHSIDE_TOKEN",
+    ]),
   );
 
   const token = process.env.BEACHSIDE_TOKEN ?? "";
@@ -149,7 +156,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       }),
       BEACHSIDE_TOKEN: token,
       ...Object.fromEntries(
-        (entry?.env ?? []).flatMap((variable) => {
+        [...(entry?.env ?? []), ...(cacheEntry?.env ?? [])].flatMap((variable) => {
           const value = process.env[variable];
 
           return value ? [[variable, value]] : [];
@@ -230,14 +237,18 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     // A create whose outcome is unknown may still have made a sandbox, so cleanup tries them all.
     attempted.add(name);
 
-    // The cached profile's sandboxes have no TTL: the run's rm and the next run's sweep remove them.
+    const labelled = (cached ? cacheEntry : entry)?.labels;
+
     const { envelope } = await runner.json([
       "create",
       "--name",
       name,
       "--profile",
       cached ? cacheProfile : profile,
-      ...(cached ? [] : ["--ttl", "15m"]),
+      "--ttl",
+      "15m",
+      // Where the provider has labels, the provider matrix's own gc sweep finds these too.
+      ...(labelled ? ["--label", "ci=beachside-smoke", "--label", `run=${runId}`] : []),
     ]);
 
     const parsed = data(envelope, `create ${name}`);
@@ -287,6 +298,8 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
 
     if (!token) throw new Error("The Cloud suite needs an org API token in BEACHSIDE_TOKEN");
 
+    if (!cacheEntry) throw new Error(`${cacheProvider} is not in smoke/providers.json`);
+
     work = await mkdtemp(join(tmpdir(), "beachside-cloud-smoke-"));
 
     const me = z
@@ -308,7 +321,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       .sandboxes.filter(
         (row) =>
           /^smoke-[0-9a-f]{8}-cloud-[1-3]$/.test(row.name) &&
-          row.provider === provider &&
+          [provider, cacheProvider].includes(row.provider) &&
           Date.now() - Date.parse(row.createdAt) > 60 * 60_000,
       );
 

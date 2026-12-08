@@ -51,31 +51,33 @@ reported `restricted`.
 ## Beachside Cloud suite
 
 ```sh
-bun run smoke -- --suite cloud                  # on Archil, with BEACHSIDE_TOKEN set
+bun run smoke -- --suite cloud                  # Archil and Freestyle, with BEACHSIDE_TOKEN set
 ```
 
-[cloud.test.ts](cloud.test.ts) checks what Beachside Cloud does for the CLI, on one provider (Archil
-unless `--provider` says otherwise), so a provider outage never reads as a Cloud failure. It needs
-an org API token with the Developer role in `BEACHSIDE_TOKEN` and works in that org:
+[cloud.test.ts](cloud.test.ts) checks what Beachside Cloud does for the CLI, apart from the provider
+matrix so a provider outage there never reads as a Cloud failure. It runs on Archil (`--provider`
+changes it), except the setup cache checks, which run on Freestyle (`SMOKE_CACHE_PROVIDER`
+changes it) because a setup cache needs restores that outlive their snapshot and Archil's are
+forks of it. It needs an org API token with the Developer role in `BEACHSIDE_TOKEN`, plus both
+providers' keys, and works in that org:
 
 - **Config sync:** pushes [cloud/org-config.json](cloud/org-config.json) (profiles
-  `smoke-archil` and `smoke-archil-cache`, setup `smoke-cache`, env set `smoke-env`) with
+  `smoke-archil` and `smoke-freestyle-cache`, setup `smoke-cache`, env set `smoke-env`) with
   `config push`, then creates from a `beachside.json` that defines none of them. The sandbox must
   have the env set's variable and the profile's 2 vCPU and 3 GiB, and its Cloud record must pin the
   org profile.
 - **Fleet round trip:** the Cloud API's fleet shows the sandbox with its provider, `running` and a
   fresh last-seen time; after `rm` it is gone from the fleet and its Cloud state record is gone.
-- **Setup cache:** with `smoke-archil-cache`, one sandbox restores the org's setup cache or builds
-  it; another, created from an empty home, must hit it, so the cache was found in Cloud state, not
-  on disk. That profile has no env set and its creates no `--ttl`, because Archil restores (forks)
-  take neither.
+- **Setup cache:** with `smoke-freestyle-cache`, one sandbox restores the org's setup cache or
+  builds it; another, created from an empty home, must hit it, so the cache was found in Cloud
+  state, not on disk, and its setup step's marker must predate the create.
 - **Board identity:** on an existing org board (`SMOKE_BOARD`, else the first active one; the suite
   never creates boards), mints an agent token, posts once as that agent and reads the post back,
   revokes the token and checks that the next post is refused.
 
 Before it starts, it removes `smoke-<run>-cloud-<n>` sandboxes older than an hour that the fleet
-still lists, since Archil has no labels for `gc` and only pauses a sandbox at its TTL (the cached
-sandboxes have none). The setup
+still lists, since Archil has no labels for `gc` and only pauses a sandbox at its TTL. The Freestyle
+sandboxes also carry the matrix's `ci=beachside-smoke` labels and a 15 minute TTL. The setup
 cache snapshot is kept on purpose; a stale one is replaced when the next run rebuilds it.
 
 ## Cleanup

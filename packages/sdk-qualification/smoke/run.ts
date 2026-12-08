@@ -56,15 +56,20 @@ const selected = flags.provider
     ? ["archil"]
     : Object.keys(smokeProviders);
 
+// The Cloud suite's setup cache checks run on a second provider (see cloud.test.ts).
+const cacheProvider = environment.SMOKE_CACHE_PROVIDER ?? "freestyle";
+
+const extraProviders = cloud ? [cacheProvider] : [];
+
 const suiteChecks: readonly string[] = cloud ? cloudCheckNames : checkNames;
 
 const reportName = (provider: string) => `${provider}${cloud ? ".cloud" : ""}.json`;
 
-for (const provider of selected)
+for (const provider of [...selected, ...extraProviders])
   if (!smokeProviders[provider]) throw new Error(`Unknown provider ${provider}`);
 
 const allSecrets = [
-  ...selected.flatMap((provider) =>
+  ...[...selected, ...extraProviders].flatMap((provider) =>
     secretValues(environment, smokeProviders[provider]?.secrets ?? []),
   ),
   ...secretValues(environment, ["BEACHSIDE_TOKEN"]),
@@ -107,8 +112,7 @@ if (flags["cli-version"]) {
   await sh(["npm", "install", "--prefix", prefix, `@beachside/cli@${flags["cli-version"]}`]);
   const bin = join(prefix, "node_modules", ".bin", "beachside");
 
-  for (const provider of selected)
-    await sh([bin, "adapter", "add", `${provider}@${flags["cli-version"]}`], root, {
+XX, `${provider}@${flags["cli-version"]}`], root, {
       ...environment,
       XDG_CONFIG_HOME: config,
       BEACHSIDE_TELEMETRY: "0",
@@ -128,7 +132,10 @@ const outcomes = await Promise.all(
   selected.map(async (provider) => {
     const entry = smokeProviders[provider]!;
 
-    const missing = [...entry.env, ...(cloud ? ["BEACHSIDE_TOKEN"] : [])].filter(
+    const missing = [
+      ...entry.env,
+      ...(cloud ? [...smokeProviders[cacheProvider]!.env, "BEACHSIDE_TOKEN"] : []),
+    ].filter(
       (name) => !environment[name],
     );
 
@@ -159,7 +166,7 @@ const outcomes = await Promise.all(
           ...own,
           ...Object.fromEntries(cliEnvironment),
           SMOKE_PROVIDER: provider,
-          ...(cloud && { SMOKE_SUITE: "cloud" }),
+          ...(cloud && { SMOKE_SUITE: "cloud", SMOKE_CACHE_PROVIDER: cacheProvider }),
           SMOKE_RUN_ID: runId,
           SMOKE_REPORT_DIR: reportDirectory,
         },
