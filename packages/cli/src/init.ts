@@ -1,8 +1,9 @@
 import { isAbsolute, resolve } from "node:path";
 import type { AdapterSetup, Json } from "@beachside/adapter";
-import type { BeachsideClient } from "beachside";
+import { NonzeroExitError, type BeachsideClient } from "beachside";
 import { z } from "zod";
 import { installAdapters } from "./adapters";
+import { CloudStateStore } from "./cloud-store";
 import { runWizard } from "./init-wizard";
 import { checkCredentials, type CredentialCheck, type Flags } from "./commands";
 import {
@@ -33,6 +34,7 @@ import {
   storeInKeychain,
 } from "./secrets";
 import type { Session } from "./session";
+import { newSandboxId, RecordName, type SandboxRecord, type StateStore } from "./store";
 import { shellQuote } from "./transfer";
 import { parsePairs } from "./units";
 
@@ -305,50 +307,303 @@ function keyLinks(setup: AdapterSetup | null): string | undefined {
   return links.length ? `get a new key here: ${links.join("; ")}` : undefined;
 }
 
-export type TryResult =
-  | { status: "ok"; seconds: number }
-  | { status: "failed"; code: string; reason: string; leftover: string | null };
+export const TRY_COMMAND = ["echo", "hello from Beachside"] as const;
 
-/** Create a sandbox, run one command in it and destroy it. */
+export const TRY_COMMAND_DISPLAY = 'echo "hello from Beachside"';
+
+export type TryPhase = "creating" | "running" | "destroying";
+
+export type TryResult =
+  | {
+      status: "ok";
+      sandbox: string;
+      command: string;
+      output: string;
+      seconds: number;
+      recordedInCloud: boolean;
+    }
+  | {
+      status: "failed";
+      phase: "claim" | "create" | "exec" | "destroy";
+      sandbox: string | null;
+      command: string;
+      output?: string;
+      code: string;
+      reason: string;
+      leftover: string | null;
+      destroyed: boolean;
+      recordedInCloud: boolean;
+    };
+
+/** Strip ANSI escape sequences and non-printable control characters from sandbox output. */
+function sanitizeTryOutput(raw: string): string {
+  let clean = "";
+
+  for (let index = 0; index < raw.length; index++) {
+    const code = raw.charCodeAt(index);
+
+    // Skip ANSI CSI (`ESC [ ... final`) and OSC (`ESC ] ... BEL/ST`) sequences.
+    if (code === 0x1b) {
+      const next = raw.charCodeAt(index + 1);
+
+      if (next === 0x5b) {
+        index += 2;
+
+        while (index < raw.length && (raw.charCodeAt(index) < 0x40 || raw.charCodeAt(index) > 0x7e))
+          index++;
+        continue;
+      }
+
+      if (next === 0x5d) {
+        index += 2;
+
+        while (index < raw.length) {
+          const ch = raw.charCodeAt(index);
+
+          if (ch === 0x07) break;
+
+          if (ch === 0x1b && raw.charCodeAt(index + 1) === 0x5c) {
+            index++;
+            break;
+          }
+
+          index++;
+        }
+
+        continue;
+      }
+
+      continue;
+    }
+
+    if (code === 0x0d) continue;
+
+    if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f)) clean += raw[index];
+  }
+
+  const trimmed = clean.replace(/\n+$/, "");
+  const lines = trimmed.split("\n");
+  const capped = lines.slice(0, 4).join("\n");
+
+  if (lines.length > 4 || capped.length > 200) return `${capped.slice(0, 197)}...`;
+
+  return capped;
+}
+
+/** A readable, unique sandbox name for an `init` smoke test, matching `RecordName`. */
+function trySandboxName(profileName: string): string {
+  const slug =
+    profileName
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "sandbox";
+
+  return RecordName.parse(`init-${slug}-${randomBytes(2).toString("hex")}`);
+}
+
+async function claimTrySandbox(
+  store: StateStore,
+  draft: Draft,
+  provider: string,
+): Promise<{ record: SandboxRecord; version: string }> {
+  const createdAt = new Date().toISOString();
+
+  for (let attempt = 0; ; attempt++) {
+    const name = trySandboxName(draft.name);
+
+    const record: SandboxRecord = {
+      format: 1,
+      kind: "sandbox",
+      id: newSandboxId(),
+      name,
+      status: "creating",
+      profile: draft.name,
+      provider,
+      createdAt,
+      labels: {},
+      reference: null,
+    };
+
+    try {
+      const { version } = await store.create("sandbox", name, record);
+
+      return { record, version };
+    } catch (cause) {
+      if (!(cause instanceof CliError) || cause.code !== "CONFLICT" || attempt >= 8) throw cause;
+    }
+  }
+}
+
+/** Human-readable one-line summary of a `trySandbox` result for non-interactive output. */
+export function formatTryLine(tried: TryResult): string {
+  if (tried.status === "ok") {
+    const output = tried.output ? ` -> ${JSON.stringify(tried.output)}` : " (no output)";
+    const fleet = tried.recordedInCloud ? ", reported to Fleet" : "";
+
+    return `try          ${tried.sandbox}: ran \`${tried.command}\`${output} (deleted, ${tried.seconds}s${fleet})`;
+  }
+
+  const where = tried.sandbox ? `${tried.sandbox}: ` : "";
+
+  const cleanup = tried.destroyed
+    ? "; test sandbox was deleted"
+    : tried.leftover
+      ? `; check for sandbox ${tried.leftover}`
+      : "";
+
+  return `try          ${where}failed during ${tried.phase}: ${tried.reason}${cleanup}`;
+}
+
+/**
+ * Create a sandbox, run one command in it, and destroy it.
+ *
+ * Records the lifecycle through `session.store()` (Beachside Cloud Fleet when signed in, or local
+ * state otherwise) so Fleet history and Cloud onboarding see the test run immediately and any
+ * failed cleanup remains tracked in `beachside ls`.
+ */
 export async function trySandbox(
   session: Session,
+  draft: Draft,
   client: BeachsideClient<true>,
+  onPhase?: (phase: TryPhase, sandbox: string) => void,
 ): Promise<TryResult> {
   const signal = session.ctx.signal;
   const started = Date.now();
-  let box: Awaited<ReturnType<typeof client.sandboxes.create>>;
+  const command = TRY_COMMAND_DISPLAY;
+
+  let store: StateStore;
+  let recordedInCloud = false;
+  let claimed: { record: SandboxRecord; version: string };
 
   try {
-    box = await client.sandboxes.create({}, { signal });
+    store = await session.store();
+    recordedInCloud = store instanceof CloudStateStore;
+    claimed = await claimTrySandbox(store, draft, client.provider);
   } catch (cause) {
     if (signal.aborted) throw cause;
     const report = describeError(cause);
 
     return {
       status: "failed",
+      phase: "claim",
+      sandbox: null,
+      command,
       code: report.code,
       reason: report.message,
-      leftover: report.known?.reference?.nativeId ?? null,
+      leftover: null,
+      destroyed: false,
+      recordedInCloud,
     };
   }
 
-  let failure: { code: string; reason: string } | null = null;
+  const sandboxName = claimed.record.name;
+  let version = claimed.version;
+  let box: Awaited<ReturnType<typeof client.sandboxes.create>>;
+
+  onPhase?.("creating", sandboxName);
+
+  try {
+    box = await client.sandboxes.create({}, { signal });
+  } catch (cause) {
+    if (signal.aborted) {
+      await store.remove("sandbox", sandboxName, version).catch(() => undefined);
+      throw cause;
+    }
+
+    const report = describeError(cause);
+
+    if (report.outcome === "rejected") {
+      await store.remove("sandbox", sandboxName, version).catch(() => undefined);
+
+      return {
+        status: "failed",
+        phase: "create",
+        sandbox: sandboxName,
+        command,
+        code: report.code,
+        reason: report.message,
+        leftover: null,
+        destroyed: false,
+        recordedInCloud,
+      };
+    }
+
+    const reference = report.known?.reference ?? null;
+    const recovery = report.known?.recovery;
+
+    await store
+      .update(
+        "sandbox",
+        sandboxName,
+        { ...claimed.record, status: "unknown", reference, recovery },
+        version,
+      )
+      .catch(() => undefined);
+
+    return {
+      status: "failed",
+      phase: "create",
+      sandbox: sandboxName,
+      command,
+      code: report.code,
+      reason: report.message,
+      leftover: sandboxName,
+      destroyed: false,
+      recordedInCloud,
+    };
+  }
+
+  const createdRecord: SandboxRecord = {
+    ...claimed.record,
+    status: "created",
+    reference: box.reference,
+  };
+
+  try {
+    ({ version } = await store.update("sandbox", sandboxName, createdRecord, version));
+  } catch {
+    // Recording failed after creation; keep going so exec/destroy still runs and never leaks the box.
+    recordedInCloud = false;
+  }
+
+  let failure: { code: string; reason: string; output?: string } | null = null;
+  let output = "";
   let interrupted = false;
+
+  onPhase?.("running", sandboxName);
 
   try {
     const result = await box.exec(
-      { command: { kind: "argv", argv: ["echo", "beachside"] } },
+      { command: { kind: "argv", argv: [...TRY_COMMAND] } },
       { signal },
     );
 
-    if (result.exitCode !== 0)
-      failure = { code: "EXEC_FAILED", reason: `a test command exited with ${result.exitCode}` };
-  } catch (cause) {
-    const report = describeError(cause);
-    failure = { code: report.code, reason: report.message };
+    output = sanitizeTryOutput(result.stdoutText({ full: true }));
 
-    if (signal.aborted) interrupted = true;
+    if (result.exitCode !== 0)
+      failure = {
+        code: "EXEC_FAILED",
+        reason: `\`${command}\` exited with ${result.exitCode}`,
+        ...(output && { output }),
+      };
+  } catch (cause) {
+    if (cause instanceof NonzeroExitError) {
+      output = sanitizeTryOutput(cause.result.stdoutText({ full: true }));
+      failure = {
+        code: "EXEC_FAILED",
+        reason: `\`${command}\` exited with ${cause.result.exitCode}`,
+        ...(output && { output }),
+      };
+    } else {
+      const report = describeError(cause);
+      failure = { code: report.code, reason: report.message };
+
+      if (signal.aborted) interrupted = true;
+    }
   }
+
+  onPhase?.("destroying", sandboxName);
 
   // The test sandbox is destroyed even after Ctrl-C, then the interruption ends the run.
   try {
@@ -358,17 +613,42 @@ export async function trySandbox(
 
     return {
       status: "failed",
+      phase: "destroy",
+      sandbox: sandboxName,
+      command,
+      ...(output && { output }),
       code: report.code,
       reason: `${failure ? `${failure.reason}; ` : ""}the test sandbox could not be destroyed: ${report.message}`,
-      leftover: box.reference?.nativeId ?? null,
+      leftover: sandboxName,
+      destroyed: false,
+      recordedInCloud,
     };
   }
 
-  if (interrupted) throw new CliError("INTERRUPTED", "Interrupted; the test sandbox was destroyed");
+  await store.remove("sandbox", sandboxName, version).catch(() => undefined);
+
+  if (interrupted)
+    throw new CliError("INTERRUPTED", `Interrupted; test sandbox ${sandboxName} was destroyed`);
 
   return failure
-    ? { status: "failed", ...failure, leftover: null }
-    : { status: "ok", seconds: Math.round((Date.now() - started) / 100) / 10 };
+    ? {
+        status: "failed",
+        phase: "exec",
+        sandbox: sandboxName,
+        command,
+        ...failure,
+        leftover: null,
+        destroyed: true,
+        recordedInCloud,
+      }
+    : {
+        status: "ok",
+        sandbox: sandboxName,
+        command,
+        output,
+        seconds: Math.round((Date.now() - started) / 100) / 10,
+        recordedInCloud,
+      };
 }
 
 /**
@@ -998,7 +1278,9 @@ export async function initFromFlags(session: Session, flags: Flags): Promise<num
     throw new CliError(check.code, `Profile ${name} was not saved: ${check.reason}`, check.hint);
 
   const tried =
-    flags.bool("try") && check?.status === "ok" ? await trySandbox(session, check.client) : null;
+    flags.bool("try") && check?.status === "ok"
+      ? await trySandbox(session, draft, check.client)
+      : null;
 
   const makeDefault = flags.bool("default") || !loaded.value.default;
 
@@ -1034,13 +1316,7 @@ export async function initFromFlags(session: Session, flags: Flags): Promise<num
       check
         ? `key          ${check.check.status === "ok" ? "accepted" : `not checked: ${check.check.status === "unchecked" ? check.check.reason : ""}`}`
         : "key          not checked (--no-check)",
-      ...(tried
-        ? [
-            tried.status === "ok"
-              ? `try          sandbox created, ran a command and was destroyed in ${tried.seconds}s`
-              : `try          failed: ${tried.reason}${tried.leftover ? `; check for sandbox ${tried.leftover}` : ""}`,
-          ]
-        : []),
+      ...(tried ? [formatTryLine(tried)] : []),
       ...(isDefault
         ? ["next: beachside create --name web"]
         : [`next: beachside create --name web --profile ${name}`]),
@@ -1221,7 +1497,9 @@ async function initForOrgProfile(
     );
 
   const tried =
-    flags.bool("try") && check?.status === "ok" ? await trySandbox(session, check.client) : null;
+    flags.bool("try") && check?.status === "ok"
+      ? await trySandbox(session, draft, check.client)
+      : null;
 
   await writeProfileCredentials(session, draft, storage, previousCredentials);
 
@@ -1245,6 +1523,7 @@ async function initForOrgProfile(
       check
         ? `key          ${check.check.status === "ok" ? "accepted" : `not checked: ${check.check.status === "unchecked" ? check.check.reason : ""}`}`
         : "key          not checked (--no-check)",
+      ...(tried ? [formatTryLine(tried)] : []),
       `next: beachside create --name web --profile ${orgProfileName}`,
     ].join("\n"),
   );

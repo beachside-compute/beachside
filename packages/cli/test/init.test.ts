@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Json } from "@beachside/adapter";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
+import { z } from "zod";
 import { Flags } from "../src/commands";
 import {
   equivalentCommand,
@@ -80,15 +81,15 @@ async function control(path: string, body: Json) {
   expect(response.ok).toBe(true);
 }
 
-/** The test sandbox runs `echo beachside`; the fake answers only seeded commands. */
-async function seedTryCommand() {
+/** The test sandbox runs `echo "hello from Beachside"`; the fake answers only seeded commands. */
+async function seedTryCommand(stdout = "hello from Beachside\n", exitCode = 0) {
   await control("/_test/seed", {
     submissionId: "*",
     action: "exec",
     command: {
-      command: { kind: "argv", argv: ["echo", "beachside"] },
-      exitCode: 0,
-      stdoutBase64: Buffer.from("beachside\n").toString("base64"),
+      command: { kind: "argv", argv: ["echo", "hello from Beachside"] },
+      exitCode,
+      stdoutBase64: Buffer.from(stdout).toString("base64"),
       stderrBase64: "",
     },
   });
@@ -328,7 +329,15 @@ test("--try creates a sandbox, runs a command and destroys it", async () => {
   });
 
   expect(result).toMatchObject({ code: 0 });
-  expect(JSON.parse(result.stdout).data.try).toMatchObject({ status: "ok" });
+  const tried = JSON.parse(result.stdout).data.try;
+
+  expect(tried).toMatchObject({
+    status: "ok",
+    command: 'echo "hello from Beachside"',
+    output: "hello from Beachside",
+    recordedInCloud: false,
+  });
+  expect(tried.sandbox).toMatch(/^init-fk-[0-9a-f]{4}$/);
 
   const response = await fetch(new URL("/_test/state", server.url), {
     headers: { Authorization: `Bearer ${token}` },
@@ -543,7 +552,7 @@ function scripted(answers: [RegExp, string | string[] | boolean | "cancel"][]) {
     text: async (options) => String(next(options.message)),
     password: async (options) => String(next(options.message)),
     spin: async (_message, work, done) => {
-      const value = await work();
+      const value = await work(() => {});
       said.push(done(value));
 
       return value;
@@ -594,6 +603,10 @@ test("the wizard asks for the key and settings, checks, tries a sandbox and save
   // New keys go in beachside.json without asking, and the person is told how to opt in.
   expect(said.some((line) => line.includes("New keys go in beachside.json"))).toBe(true);
   expect(said).toContain("Get your fk token at https://fake.example/keys");
+  expect(said.some((line) => line.includes("fk key verified"))).toBe(true);
+  expect(said.some((line) => line.includes('$ echo "hello from Beachside"'))).toBe(true);
+  expect(said.some((line) => line.includes("hello from Beachside"))).toBe(true);
+  expect(said.some((line) => line.includes("deleted"))).toBe(true);
   expect(said.join("\n")).not.toContain(token);
 
   expect((await config()).profiles.fk).toEqual({
@@ -919,4 +932,156 @@ test("the guided setup refuses a key given as -, since stdin is the keyboard", a
   );
   await run.close();
   expect(asked).toHaveLength(0);
+});
+
+test("when signed in to Beachside Cloud, init smoke test reports to Fleet and shows command output", async () => {
+  await seedTryCommand();
+
+  const cloudToken = "cloud-session-token-0123456789abcdef";
+  const events: { method: string; path: string; status?: string }[] = [];
+  let seq = 0;
+
+  const cloud = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (request.headers.get("authorization") !== `Bearer ${cloudToken}`)
+        return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
+
+      const { pathname } = new URL(request.url);
+
+      const raw = request.method === "PUT" ? await request.json().catch(() => null) : null;
+      const parsed = z.object({ record: z.looseObject({ status: z.string() }) }).safeParse(raw);
+
+      events.push({
+        method: request.method,
+        path: pathname,
+        status: parsed.success ? parsed.data.record.status : undefined,
+      });
+
+      if (request.method === "PUT") {
+        seq++;
+        const version = `v${seq}`;
+        const id = `sbx_${String(seq).padStart(20, "0")}`;
+
+        return Response.json({ id, version }, { status: seq === 1 ? 201 : 200 });
+      }
+
+      if (request.method === "DELETE") return new Response(null, { status: 204 });
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+  });
+
+  try {
+    await mkdir(join(dir, "beachside"), { recursive: true });
+    await writeFile(
+      configPath(),
+      JSON.stringify({
+        cloud: { url: cloud.url.origin, token: cloudToken, org: "org_demo" },
+      }),
+    );
+
+    const { prompt, said } = scripted([
+      [/Paste your fk token/, token],
+      [/fk region/, "north"],
+      [/fk network/, ""],
+      [/Try a sandbox/, true],
+    ]);
+
+    const run = session({ BEACHSIDE_CLOUD_URL: cloud.url.origin });
+    const code = await runWizard(run, wizardFlags(), prompt);
+    await run.close();
+
+    expect(code).toBe(0);
+    expect(events.map((event) => `${event.method} ${event.status ?? ""}`.trim())).toEqual([
+      "PUT creating",
+      "PUT created",
+      "DELETE",
+    ]);
+    expect(events[0]!.path).toMatch(/^\/api\/orgs\/org_demo\/state\/sandbox\/init-fk-[0-9a-f]{4}$/);
+    expect(said.some((line) => line.includes("reported to Beachside Cloud Fleet"))).toBe(true);
+    expect(said.some((line) => line.includes('$ echo "hello from Beachside"'))).toBe(true);
+    expect(said.some((line) => line.includes("hello from Beachside"))).toBe(true);
+  } finally {
+    await cloud.stop(true);
+  }
+});
+
+test("non-interactive --try prints the command, output, and Fleet reporting in text mode", async () => {
+  await seedTryCommand();
+
+  const cloudToken = "cloud-session-token-0123456789abcdef";
+  let seq = 0;
+
+  const cloud = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.headers.get("authorization") !== `Bearer ${cloudToken}`)
+        return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
+
+      if (request.method === "PUT") {
+        seq++;
+
+        return Response.json(
+          { id: `sbx_${String(seq).padStart(20, "0")}`, version: `v${seq}` },
+          { status: seq === 1 ? 201 : 200 },
+        );
+      }
+
+      if (request.method === "DELETE") return new Response(null, { status: 204 });
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+  });
+
+  try {
+    await mkdir(join(dir, "beachside"), { recursive: true });
+    await writeFile(
+      configPath(),
+      JSON.stringify({
+        cloud: { url: cloud.url.origin, token: cloudToken, org: "org_demo" },
+      }),
+    );
+
+    const result = await cli([...fake, "--set", "region=north", "--try"], {
+      FAKE_TOKEN: token,
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+    });
+
+    expect(result).toMatchObject({ code: 0 });
+    expect(result.stdout).toContain('ran `echo "hello from Beachside"` -> "hello from Beachside"');
+    expect(result.stdout).toContain("reported to Fleet");
+  } finally {
+    await cloud.stop(true);
+  }
+});
+
+test("a failing test command still deletes the test sandbox and reports the phase", async () => {
+  await seedTryCommand("oops\n", 1);
+
+  const result = await cli([...fake, "--set", "region=north", "--try", "--json"], {
+    FAKE_TOKEN: token,
+  });
+
+  expect(result).toMatchObject({ code: 1 });
+  expect(JSON.parse(result.stdout).data.try).toMatchObject({
+    status: "failed",
+    phase: "exec",
+    command: 'echo "hello from Beachside"',
+    output: "oops",
+    destroyed: true,
+  });
+
+  const response = await fetch(new URL("/_test/state", server.url), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  const { resources } = await response.json();
+
+  expect(resources.length).toBeGreaterThan(0);
+  expect(resources.every((resource: { state: string }) => resource.state === "destroyed")).toBe(
+    true,
+  );
 });
