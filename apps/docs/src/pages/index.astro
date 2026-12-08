@@ -1,21 +1,25 @@
 ---
-import { Code } from "astro:components";
-import { oceanDriveCodeTheme } from "../ocean-drive-code-theme.mjs";
 import sdkPackage from "../../../../packages/sdk/package.json";
+import cliPackage from "../../../../packages/cli/package.json";
 import Logo from "../components/Logo.astro";
 import MadeIn from "../components/MadeIn.astro";
 import ThemeToggle from "../components/ThemeToggle.astro";
 import "../styles/tokens.css";
+import supportMatrix from "../content/docs/docs/providers/support.md?raw";
 
-const title = "Beachside | One SDK. Every sandbox.";
+const title = "Beachside | One CLI. Every sandbox.";
 
 const description =
-  "Beachside is a typed TypeScript API for boxd, Freestyle, Daytona, E2B, Archil and Upstash Box sandboxes, with experimental adapters and a public adapter API for other providers.";
+  "Beachside is an open source CLI and TypeScript SDK for sandboxes on boxd, Freestyle, Daytona, E2B, Archil, Upstash Box and Render, with experimental adapters and a public adapter API for other providers.";
 
 const fonts =
   "https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;800&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap";
 
 const github = "https://github.com/beachside-compute/beachside";
+
+// The Beachside Cloud waitlist lives on beachsidecompute.com; each link says where on this page it was.
+const waitlist = (spot: string) =>
+  `https://beachsidecompute.com/beta/?utm_source=beachside.run&utm_medium=referral&utm_campaign=oss_home&utm_content=${spot}#join`;
 
 const providers = ["boxd", "daytona", "e2b", "vercel"];
 
@@ -25,66 +29,112 @@ const cliInstall = "npm install -g @beachside/cli";
 
 const skillInstall = "beachside skill setup";
 
-// One shell session per provider: only the setup line (and Daytona's snapshot) changes.
-const cliSessions = [
-  { provider: "boxd", env: "BOXD_API_KEY=... BOXD_ORG=... BOXD_NETWORK=internet", create: "", id: "bx_7kq2m9" },
-  { provider: "e2b", env: "E2B_API_KEY=...", create: "", id: "i8mq2v0x7cz4" },
-  { provider: "daytona", env: "DAYTONA_API_KEY=... DAYTONA_TARGET=us", create: " --prepared daytona-small", id: "3f2c9a1e-5b7d" },
-  { provider: "vercel", env: "VERCEL_TOKEN=... VERCEL_TEAM_ID=... VERCEL_PROJECT_ID=...", create: "", id: "sbx_x2Lq9Ma" },
-].map(({ provider, env, create, id }) => {
-  // Same layout as `beachside ls`: columns padded to their widest cell, two spaces apart.
-  const rows = [
-    ["NAME", "STATE", "PROVIDER", "PROFILE", "ID", "CREATED"],
-    ["web", "running", provider, provider, id, "2026-10-19T09:41:07.312Z"],
-  ];
+// Hero terminal sessions. Output is what the CLI prints today; keep it in step with packages/cli.
+type CliLine = { cmd: string } | { out: string } | { note: string } | { blank: true };
 
-  const widths = rows[0].map((_, column) => Math.max(...rows.map((row) => row[column].length)));
-
-  const table = rows
-    .map((row) => row.map((cell, column) => cell.padEnd(widths[column])).join("  ").trimEnd())
-    .join("\n");
-
-  return {
-    provider,
+const cliSessions: { id: string; label: string; done: string; via: string; lines: CliLine[] }[] = [
+  {
+    id: "basics",
+    label: "Basics",
+    done: "exit 0 · sandbox removed",
+    via: "via boxd",
     lines: [
-      { cmd: `export BEACHSIDE_PROVIDER=${provider} ${env}` },
-      { cmd: `beachside create --name web${create}` },
+      { cmd: "export BOXD_API_KEY=… BOXD_ORG=…" },
+      { cmd: "beachside init boxd" },
+      {
+        out: [
+          "created profile boxd (default) in /Users/you/.config/beachside/beachside.json",
+          "  credentials.apiKey         env:BOXD_API_KEY",
+          "key          accepted",
+          "next: beachside create --name web",
+        ].join("\n"),
+      },
+      { blank: true },
+      { cmd: "beachside create --name web" },
       { out: "web" },
       { cmd: "beachside cp ./app.py web:/tmp/app.py" },
       { cmd: "beachside exec web -- python3 /tmp/app.py" },
-      { out: `hello from ${provider}` },
-      { cmd: "beachside ls" },
-      { out: table },
+      { out: "hello from boxd" },
       { cmd: "beachside rm web" },
       { out: "web" },
     ],
-  };
-});
+  },
+  {
+    id: "with",
+    label: "Rex or Herdr",
+    done: "exit 0 · on your tailnet",
+    via: "via boxd",
+    lines: [
+      { cmd: "export TAILSCALE_AUTH_KEY=tskey-auth-…" },
+      { cmd: "beachside create --name agents --ttl 8h --with herdr" },
+      { note: "herdr: putting beachside-agents on your tailnet with Tailscale SSH" },
+      {
+        out: [
+          "agents",
+          "herdr     hc machine add boxd@beachside-agents.tail1234.ts.net --temp --install --name agents  (adds it to the Herdr app)",
+        ].join("\n"),
+      },
+      { cmd: "beachside create --name rex --ttl 8h --with rex" },
+      { note: "rex: installing in beachside-rex\nrex: waiting for its https certificate (up to a minute)" },
+      { out: "rex\nrex       https://beachside-rex.tail1234.ts.net  (in Rex: Add Remote Host…)" },
+    ],
+  },
+];
 
-const adapterExample = `// Inside your adapter's connect() method:
-// Authenticate the client and verify scope first.
-return {
-  scope,
-  supports: { images: ["prepared"], network: ["blocked"] },
-  async create(input, ctx) {
-    const box = await client.spawn({
-      account: account.id,
-      imageId: input.image.value,
-      region: config.region,
-      blockAllEgress: true,
-      public: false,
-      requestId: ctx.submissionId,
-    });
-    return {
-      id: box.id,
-      state: box.ready ? "running" : "unknown",
-    };
-  },
-  async destroy(box) {
-    await client.deleteAndWait(box.id, account.id, config.region);
-    return { computeStopped: true, retainedResources: [] };
-  },
-};`;
+// Feature counts come from the generated support matrix: every row a provider doesn't mark "Not supported".
+function featureCounts(markdown: string): Map<string, number> {
+  const section = markdown.slice(markdown.indexOf("## What has been tested live"));
+
+  const rows = section
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !/^\|\s*-/.test(line))
+    .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+
+  const [header, ...features] = rows;
+
+  const counts = new Map<string, number>();
+
+  header?.slice(1).forEach((name, column) => {
+    counts.set(name, features.filter((cells) => cells[column + 1] && cells[column + 1] !== "Not supported").length);
+  });
+
+  return counts;
+}
+
+const counts = featureCounts(supportMatrix);
+
+const providerCards: { name: string; href: string; features?: number }[] = [
+  { name: "boxd", href: "/docs/providers/boxd/", features: counts.get("boxd") },
+  { name: "Archil", href: "/docs/providers/archil/", features: counts.get("Archil") },
+  { name: "Freestyle", href: "/docs/providers/freestyle/", features: counts.get("Freestyle") },
+  { name: "Daytona", href: "/docs/providers/daytona/", features: counts.get("Daytona") },
+  { name: "E2B", href: "/docs/providers/e2b/", features: counts.get("E2B") },
+  { name: "Upstash Box", href: "/docs/providers/upstash-box/", features: counts.get("Upstash Box") },
+  { name: "Render", href: "/docs/providers/render/", features: counts.get("Render") },
+  { name: "Vercel Sandbox", href: "/docs/providers/vercel/" },
+  { name: "Boat", href: "/docs/providers/boat/" },
+  { name: "exe.dev", href: "/docs/providers/exe-dev/" },
+  { name: "Modal", href: "/docs/providers/support/" },
+];
+
+// A supported provider missing from the matrix would silently show as experimental; fail the build instead.
+for (const name of ["boxd", "Archil", "Freestyle", "Daytona", "E2B", "Upstash Box", "Render"])
+  if (!counts.get(name)) throw new Error(`No feature count for ${name} in providers/support.md`);
+
+const roadmap: [string, string, boolean?][] = [
+  ["Orca support", "Orca workspaces in a sandbox"],
+  ["Pi extension and Pi durable support", "One sandbox per Pi session"],
+  ["Artifact handling", "Get files back from your agents"],
+  ["Credential brokers and a secrets proxy", "Keep real keys out of the sandbox", true],
+  ["Protected, shareable URLs", "Behind a reverse proxy"],
+  ["Config and env syncing", "The same setup in every sandbox", true],
+  ["Workspace and config backups", "Save and restore your workspace"],
+  ["Agent inboxes and message boards", "For swarms and coordinating across bots", true],
+  ["Persistent memory service", "Memory that outlives a session"],
+  ["Webhook trigger gateway", "Start agents from events"],
+  ["More recipes", "Step-by-step setups for more agents and workflows"],
+  ["More providers", "DigitalOcean MicroVM, Fly Sprites, and more!"],
+];
 
 const sunBands = [
   [5, "var(--sb-coral)"],
@@ -96,6 +146,7 @@ const sunBands = [
 
 const year = new Date().getFullYear();
 ---
+
 
 <!doctype html>
 <html lang="en">
@@ -142,8 +193,10 @@ const year = new Date().getFullYear();
         </div>
         <nav class="nav" aria-label="Main">
           <a class="nav-link wide-only" href="/docs/">Docs</a>
+          <a class="nav-link wide-only" href="/docs/cli/">CLI</a>
           <a class="nav-link wide-only" href="/docs/recipes/">Recipes</a>
           <a class="nav-link wide-only" href={github}>GitHub</a>
+          <a class="nav-beta" href={waitlist("nav")}>Cloud beta</a>
           <ThemeToggle />
         </nav>
       </div>
@@ -153,23 +206,35 @@ const year = new Date().getFullYear();
       <section class="hero" id="hero">
         <div class="hero-grid wrap">
           <div class="hero-copy">
-            <div class="eyebrow"><span></span>Sandbox router for TypeScript</div>
-            <h1>One SDK.<br />Every <span class="accent-word">sandbox.</span></h1>
+            <div class="eyebrow"><span></span>Open source sandbox CLI</div>
+            <h1>One CLI.<br />Every <span class="accent-word">sandbox.</span></h1>
             <p class="lede">
-              A typed API to create, run code in, and tear down sandboxes on boxd, Freestyle, Daytona, E2B, Archil, Upstash Box and Render.
-              Boat, exe.dev, Vercel and Modal are experimental adapters.
-              Keep application workflows consistent while configuring each provider explicitly.
+              Create, run code in and tear down sandboxes on boxd, Freestyle, Daytona and others, straight from your shell.
+              Give your coding agent machines of its own, launch Herdr or Rex in them, and use one provider or many with the same commands.
             </p>
             <div class="cta-stack">
+              <div class="hero-install">
+                <span class="install-label">Install the CLI and teach your agent to use it</span>
+                <button
+                  class="npm npm-multi"
+                  type="button"
+                  data-copy={`${cliInstall}\n${skillInstall}`}
+                  aria-label={`Copy ${cliInstall} and ${skillInstall}`}
+                >
+                  <span class="npm-lines">
+                    <span><span class="prompt">$ </span>{cliInstall}</span>
+                    <span><span class="prompt">$ </span>{skillInstall}</span>
+                  </span>
+                  <span class="npm-state" data-copy-label>copy</span>
+                </button>
+              </div>
               <div class="ctas">
-                <a class="btn btn-primary" href="/docs/">Get started →</a>
+                <a class="btn btn-primary" href="/docs/cli/">Get started →</a>
                 <a class="btn btn-secondary" href="/docs/recipes/">Run an agent →</a>
               </div>
-              <button class="npm" type="button" data-copy={install} data-install aria-label={`Copy ${install}`}>
-                <span class="prompt">$</span><span data-install-text>{install}</span>
-                <span class="npm-state" data-copy-label>copy</span>
-              </button>
-              <span class="release-note">v{sdkPackage.version} on npm · <a href="/docs/direct-quickstart/">Getting started</a></span>
+              <span class="release-note">
+                v{cliPackage.version} on npm · Apache-2.0 · <a href="/docs/agents/skills/">Agent skills</a>
+              </span>
             </div>
           </div>
 
@@ -191,42 +256,39 @@ const year = new Date().getFullYear();
               </svg>
             </div>
 
-            <div class="code-card hero-code">
+            <div class="code-card hero-code cli-term" data-cli-sessions={JSON.stringify(cliSessions)}>
               <div class="code-bar">
                 <span class="dot" style="background:var(--sb-pink)"></span>
                 <span class="dot" style="background:var(--sb-coral)"></span>
                 <span class="dot" style="background:var(--sb-aqua)"></span>
-                <span class="file">run.ts</span>
-                <div class="provider-tabs" role="group" aria-label="Provider">
+                <span class="file">zsh — beachside</span>
+                <div class="provider-tabs" role="group" aria-label="Example">
                   {
-                    providers.map((name, index) => (
-                      <button type="button" data-provider={name} aria-pressed={index === 0 ? "true" : "false"}>
-                        {name}
+                    cliSessions.map(({ id, label }, index) => (
+                      <button type="button" data-cli-session={id} aria-pressed={index === 0 ? "true" : "false"}>
+                        {label}
                       </button>
                     ))
                   }
                 </div>
               </div>
-              <pre class="code" aria-label="Example: create a sandbox and run a command"><code><span class="k">import</span> {"{"} Beachside<span data-image-import hidden>, Image</span> {"}"} <span class="k">from</span> <span class="s">"beachside"</span>
-<span class="k">import</span> {"{"} <span data-typed-plain>boxdAdapter</span> {"}"} <span class="k">from</span> <span class="s">"@beachside/<span data-module>boxd</span>"</span>
-
-<span class="k">const</span> client = <span class="k">await</span> Beachside.connect({"{"}
-  adapter: <span class="typed"><span data-typed>boxdAdapter</span><span class="caret" data-caret></span></span>,
-  credentials: {"{"} <span data-credentials>apiKey: process.env.<span class="t">BOXD_API_KEY</span>!</span> {"}"},
-  config: {"{"}
-<span data-options>    org: process.env.<span class="t">BOXD_ORG</span>!,
-    network: <span class="s">"internet"</span>,</span>
-  {"}"},
-{"}"})
-<span class="k">await</span> client.sandboxes.with({"{}"}, <span class="k">async</span> (box) =&gt; {"{"}
-  <span class="k">const</span> run = <span class="k">await</span> box.exec([<span class="s">"printf"</span>, <span class="s">"ready"</span>])
-  console.log(run.stdoutText())
-{"}"})
-<span class="k">await</span> client.close()<span data-pad>{"\n "}</span></code></pre>
+              <pre class="code cli-screen" aria-label="Example: set up a provider, then create a sandbox, run a script in it and remove it"><code data-cli-screen>{
+                cliSessions[0].lines.map((line) =>
+                  "cmd" in line ? (
+                    <span class="cli-line"><span class="prompt">$ </span>{line.cmd}{"\n"}</span>
+                  ) : "out" in line ? (
+                    <span class="cli-line cli-out">{line.out}{"\n"}</span>
+                  ) : "note" in line ? (
+                    <span class="cli-line cli-note">{line.note}{"\n"}</span>
+                  ) : (
+                    <span class="cli-line">{"\n"}</span>
+                  ),
+                )
+              }</code></pre>
               <div class="code-status" aria-live="polite">
-                <span class="status-dot" data-status-dot></span>
-                <span class="status-text" data-status>connecting…</span>
-                <span class="status-time" data-status-time></span>
+                <span class="status-dot" data-cli-dot style="background:var(--sb-aqua)"></span>
+                <span class="status-text" data-cli-status>{cliSessions[0].done}</span>
+                <span class="status-time" data-cli-time>{cliSessions[0].via}</span>
               </div>
             </div>
 
@@ -242,116 +304,178 @@ const year = new Date().getFullYear();
         </div>
       </section>
 
-      <section class="adapters">
-        <div class="wrap adapters-row">
-          <a class="adapters-label" href="/docs/#choose-a-provider">Adapters &amp; support →</a>
-          <ul class="chips">
-            <li class="chip chip-boxd"><span></span>boxd</li>
-            <li class="chip chip-freestyle"><span></span>Freestyle</li>
-            <li class="chip chip-daytona"><span></span>Daytona</li>
-            <li class="chip chip-e2b"><span></span>E2B</li>
-            <li class="chip chip-archil"><span></span>Archil</li>
-            <li class="chip chip-boat"><span></span>Boat (exp)</li>
-            <li class="chip chip-exe-dev"><span></span>exe.dev (exp)</li>
-            <li class="chip chip-render"><span></span>Render</li>
-            <li class="chip chip-upstash-box"><span></span>Upstash Box</li>
-            <li class="chip chip-vercel"><span></span>Vercel (exp)</li>
-            <li class="chip chip-modal"><span></span>Modal (exp)</li>
-            <li class="chip chip-yours">+ your adapter</li>
+      <section class="providers" id="providers">
+        <div class="wrap providers-inner">
+          <h2>Runs on the providers <span>you already use.</span></h2>
+          <p class="section-lede">Use one, use many. The same commands and the same SDK on each, with your account and your keys.</p>
+          <ul class="provider-cards">
+            {
+              providerCards.map(({ name, href, features }) => (
+                <li class:list={["provider-card", { experimental: features === undefined }]}>
+                  <a href={href}>
+                    <b>{name}</b>
+                    <span>{features === undefined ? "experimental" : `${features} features supported`}</span>
+                  </a>
+                </li>
+              ))
+            }
+            <li class="provider-card experimental">
+              <a href="/docs/guides/write-an-adapter/">
+                <b>Your own</b>
+                <span>with defineAdapter</span>
+              </a>
+            </li>
           </ul>
+          <p class="providers-note">
+            Each card opens that provider's docs page. Feature counts come from the <a href="/docs/providers/support/">provider support matrix</a>.
+          </p>
         </div>
       </section>
 
-      <section class="cli wrap" id="cli">
-        <div class="cli-head">
-          <div class="cli-copy">
-            <span class="cli-chip">@beachside/cli</span>
-            <h2>Same sandboxes. <span>Straight from your shell.</span></h2>
+      <section class="wrap lead" aria-labelledby="lead-heading">
+        <div class="lead-card">
+          <div class="lead-copy">
+            <span class="lead-chip">Beachside Cloud · beta</span>
+            <h2 id="lead-heading">Want it hosted, too?</h2>
             <p>
-              <code>beachside</code> creates, runs in and removes sandboxes on any provider with an adapter.
-              It never prompts for input, every command has a <code>--json</code> form, and exit codes clearly indicate what to do next,
-              so your coding agent can drive it as easily as you can.
+              Sign the same CLI in to keep sandbox records across your machines, host your agent message boards and
+              keep model keys out of the sandbox. Your provider keys stay with you: you never have to share them with us.
+              Optional: everything on this page works without it.
             </p>
-            <div class="cli-links">
-              <a class="cli-link" href="/docs/cli/">Command line docs →</a>
-              <a class="cli-link" href="/docs/agents/skills/">Agent skills →</a>
-            </div>
           </div>
-          <div class="cli-installs">
-            <div class="cli-install">
-              <span class="cli-install-label">Install the CLI</span>
-              <button class="npm" type="button" data-copy={cliInstall} aria-label={`Copy ${cliInstall}`}>
-                <span class="prompt">$</span><span>{cliInstall}</span>
-                <span class="npm-state" data-copy-label>copy</span>
-              </button>
-            </div>
-            <div class="cli-install">
-              <span class="cli-install-label">Teach your agent to use it</span>
-              <button class="npm" type="button" data-copy={skillInstall} aria-label={`Copy ${skillInstall}`}>
-                <span class="prompt">$</span><span>{skillInstall}</span>
-                <span class="npm-state" data-copy-label>copy</span>
-              </button>
-            </div>
+          <div class="lead-action">
+            <a class="btn btn-primary" href={waitlist("lead")}>Join waitlist →</a>
+            <p>We'll let you know when the beta is available, and about open source releases along the way.</p>
           </div>
         </div>
+      </section>
 
-        <div class="code-card cli-term" data-cli-sessions={JSON.stringify(cliSessions)}>
+      <section class="wrap section agent">
+        <div class="code-card chat" aria-label="Example: an agent session using the CLI">
           <div class="code-bar">
             <span class="dot" style="background:var(--sb-pink)"></span>
             <span class="dot" style="background:var(--sb-coral)"></span>
             <span class="dot" style="background:var(--sb-aqua)"></span>
-            <span class="file">zsh — beachside</span>
-            <div class="provider-tabs" role="group" aria-label="Provider">
-              {
-                cliSessions.map(({ provider }, index) => (
-                  <button type="button" data-cli-provider={provider} aria-pressed={index === 0 ? "true" : "false"}>
-                    {provider}
-                  </button>
-                ))
-              }
-            </div>
+            <span class="file">agent session · excerpt</span>
           </div>
-          <pre class="code cli-screen" aria-label="Example: create a sandbox, run a script in it and remove it from the shell"><code data-cli-screen>{
-            cliSessions[0].lines.map((line) =>
-              "cmd" in line ? (
-                <span class="cli-line"><span class="prompt">$ </span>{line.cmd}{"\n"}</span>
-              ) : (
-                <span class="cli-line cli-out">{line.out}{"\n"}</span>
-              ),
-            )
-          }</code></pre>
-          <div class="code-status" aria-live="polite">
-            <span class="status-dot" data-cli-dot style="background:var(--sb-aqua)"></span>
-            <span class="status-text" data-cli-status>exit 0 · sandbox removed</span>
-            <span class="status-time" data-cli-time>via e2b</span>
+          <div class="chat-body">
+            <p class="bubble me">Spin up a Herdr box on Freestyle and run the integration tests there. I'm heading out.</p>
+            <pre class="bubble ai code-bubble"><span class="prompt">$ </span>beachside create --name tests --ttl 4h --with herdr --json
+<span class="cli-out">{'{"ok":true,"data":{"name":"tests","provider":"freestyle","status":"created", … }}'}</span>
+<span class="prompt">$ </span>beachside push tests
+<span class="cli-out">/home/ubuntu/work</span></pre>
+            <p class="bubble ai">
+              Done. The tests are running in <strong>tests</strong> on Freestyle. It shows up in your Herdr sidebar, and it
+              removes itself in 4 hours.
+            </p>
           </div>
+        </div>
+        <div class="section-copy">
+          <span class="section-chip">For your agent</span>
+          <h2>Just ask your agent for a new machine when you need one.</h2>
+          <p class="section-lede">
+            Claude Code, Codex or any agent that reads skills can start a sandbox, launch Herdr or Rex in it, push your
+            checkout and hand the long job off, then clean up when it's done.
+          </p>
+          <ul class="ticks">
+            <li>Stable JSON output and exit codes</li>
+            <li>An optional <code>limits.maxSandboxes</code> cap so a runaway agent can't pile up sandboxes</li>
+            <li>Optional TTLs, and <code>rm --all</code> to sweep up</li>
+          </ul>
         </div>
       </section>
 
-      <section class="features wrap">
-        <h2>Typed workflows. <span>Plain TypeScript.</span></h2>
-        <div class="feature-grid">
-          <article class="feature">
-            <span class="rule" style="background:var(--sb-pink)"></span>
-            <h3>One API, any provider</h3>
-            <p>Use common create, exec, files and destroy calls. Choose provider configuration and check its supported capabilities.</p>
-          </article>
-          <article class="feature">
-            <span class="rule" style="background:var(--sb-coral)"></span>
-            <h3>Plays nice with serverless</h3>
-            <p>Save references to recover across invocations. Scope sandbox cleanup while keeping snapshots and volumes.</p>
-          </article>
-          <article class="feature">
-            <span class="rule" style="background:var(--sb-aqua)"></span>
-            <h3>Traced end to end</h3>
-            <p>OpenTelemetry traces connect SDK calls, provider operations, errors, and recovery context. Integrates with Sentry and Datadog.</p>
-          </article>
-          <article class="feature">
-            <span class="rule" style="background:var(--sb-lav)"></span>
-            <h3>Small adapters</h3>
-            <p>Implement create and destroy to start. Add exec, files and recovery as your provider supports them.</p>
-          </article>
+      <section class="wrap section sdk" id="sdk">
+        <div class="section-copy">
+          <span class="section-chip">beachside · TypeScript SDK</span>
+          <h2>Same sandboxes. <span>From your code.</span></h2>
+          <p class="section-lede">
+            A typed API to create, run code in, and tear down sandboxes on every provider the CLI supports. Keep
+            application workflows consistent while configuring each provider explicitly.
+          </p>
+          <div class="sdk-install">
+            <span class="install-label">Add it to your project</span>
+            <button class="npm" type="button" data-copy={install} data-install aria-label={`Copy ${install}`}>
+              <span class="prompt">$</span><span data-install-text>{install}</span>
+              <span class="npm-state" data-copy-label>copy</span>
+            </button>
+          </div>
+          <div class="ctas">
+            <a class="btn btn-secondary" href="/docs/direct-quickstart/">SDK quickstart →</a>
+          </div>
+          <span class="release-note">beachside v{sdkPackage.version} on npm</span>
         </div>
+
+        <div class="code-card sdk-code">
+        <div class="code-bar">
+          <span class="dot" style="background:var(--sb-pink)"></span>
+          <span class="dot" style="background:var(--sb-coral)"></span>
+          <span class="dot" style="background:var(--sb-aqua)"></span>
+          <span class="file">run.ts</span>
+          <div class="provider-tabs" role="group" aria-label="Provider">
+            {
+              providers.map((name, index) => (
+                <button type="button" data-provider={name} aria-pressed={index === 0 ? "true" : "false"}>
+                  {name}
+                </button>
+              ))
+            }
+          </div>
+        </div>
+        <pre class="code" aria-label="Example: create a sandbox and run a command"><code><span class="k">import</span> {"{"} Beachside<span data-image-import hidden>, Image</span> {"}"} <span class="k">from</span> <span class="s">"beachside"</span>
+<span class="k">import</span> {"{"} <span data-typed-plain>boxdAdapter</span> {"}"} <span class="k">from</span> <span class="s">"@beachside/<span data-module>boxd</span>"</span>
+
+<span class="k">const</span> client = <span class="k">await</span> Beachside.connect({"{"}
+  adapter: <span class="typed"><span data-typed>boxdAdapter</span><span class="caret" data-caret></span></span>,
+  credentials: {"{"} <span data-credentials>apiKey: process.env.<span class="t">BOXD_API_KEY</span>!</span> {"}"},
+  config: {"{"}
+<span data-options>    org: process.env.<span class="t">BOXD_ORG</span>!,
+    network: <span class="s">"internet"</span>,</span>
+  {"}"},
+{"}"})
+<span class="k">await</span> client.sandboxes.with({"{}"}, <span class="k">async</span> (box) =&gt; {"{"}
+  <span class="k">const</span> run = <span class="k">await</span> box.exec([<span class="s">"printf"</span>, <span class="s">"ready"</span>])
+  console.log(run.stdoutText())
+{"}"})
+<span class="k">await</span> client.close()<span data-pad>{"\n "}</span></code></pre>
+        <div class="code-status" aria-live="polite">
+          <span class="status-dot" data-status-dot></span>
+          <span class="status-text" data-status>connecting…</span>
+          <span class="status-time" data-status-time></span>
+        </div>
+      </div>
+      </section>
+
+      <section class="wrap section roadmap" id="roadmap">
+        <span class="roadmap-chip">Roadmap</span>
+        <h2>The road to 1.0</h2>
+        <p class="section-lede">Follow along on GitHub, or join the waitlist and help shape what ships first.</p>
+        <ol class="roadmap-grid">
+          {
+            roadmap.map(([heading, text, shipped], index) => (
+              <li class:list={{ shipped }}>
+                <span class="roadmap-num">{String(index + 1).padStart(2, "0")}</span>
+                <span class="roadmap-head">
+                  <b>{heading}</b>
+                  {shipped && <span class="roadmap-tag">shipped</span>}
+                </span>
+                <span class="roadmap-text">{text}</span>
+                {
+                  !shipped && (
+                    <span class="roadmap-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" />
+                        <path d="M21 3v5h-5" />
+                        <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" />
+                        <path d="M3 21v-5h5" />
+                      </svg>
+                    </span>
+                  )
+                }
+              </li>
+            ))
+          }
+        </ol>
       </section>
 
       <section class="band">
@@ -366,11 +490,11 @@ const year = new Date().getFullYear();
             </p>
             <a class="band-link" href="/docs/guides/write-an-adapter/">Writing an adapter →</a>
           </div>
-          <div class="code-card">
-            <div class="code-bar"><span class="file file-only">adapters/acme.ts · excerpt</span></div>
-            <Code code={adapterExample} lang="ts" theme={{ ...oceanDriveCodeTheme, type: "dark" }} class="adapter-code" />
-            <div class="adapter-source">
-              <a class="band-link" href="https://github.com/beachside-compute/beachside/blob/main/apps/docs/examples/acme-adapter.ts">View complete source →</a>
+          <div class="band-copy">
+            <p>Open source, Apache-2.0. The CLI, the SDK and every adapter are on GitHub.</p>
+            <div class="ctas">
+              <a class="btn btn-primary" href={github}>Star on GitHub</a>
+              <a class="btn btn-band" href={waitlist("band")}>Join the Cloud waitlist</a>
             </div>
           </div>
         </div>
@@ -378,9 +502,9 @@ const year = new Date().getFullYear();
     </main>
 
     <footer class="wrap footer">
-      <span>© {year} Beachside Compute · Apache-2.0 · beachside.run · <a href="https://github.com/beachside-compute/beachside">GitHub</a> · <a href="https://x.com/pandemicsyn">X</a></span>
+      <span>© {year} Beachside Compute · Apache-2.0 · <a href={github}>GitHub</a> · <a href="https://x.com/pandemicsyn">X</a></span>
       <MadeIn />
-      <span><a href="/docs/privacy/">Privacy</a> · Built with Astro + Starlight</span>
+      <span><a href="/docs/privacy/">Privacy</a> · Product names and trademarks are the property of their respective owners.</span>
     </footer>
 
     <script>
@@ -414,7 +538,7 @@ const year = new Date().getFullYear();
         });
       });
 
-      // Hero: type the provider name, then simulate a sandbox boot.
+      // SDK card: type the provider name, then simulate a sandbox boot.
       const typed = document.querySelector<HTMLElement>("[data-typed]");
 
       const typedPlain = document.querySelectorAll<HTMLElement>("[data-typed-plain]");
@@ -626,14 +750,28 @@ const year = new Date().getFullYear();
 
       setTyped("");
 
-      setTimeout(() => runHero("boxd", ""), motionOn() ? 900 : 0);
+      // SDK card: start the boot once it scrolls into view.
+      const sdkCard = document.querySelector<HTMLElement>(".sdk-code");
 
-      // CLI section: type each command, print its output, and replay when the provider changes.
+      if (sdkCard && "IntersectionObserver" in window) {
+        const observer = new IntersectionObserver((entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+
+          observer.disconnect();
+          setTimeout(() => runHero("boxd", ""), motionOn() ? 400 : 0);
+        }, { threshold: 0.35 });
+
+        observer.observe(sdkCard);
+      } else {
+        runHero("boxd", "");
+      }
+
+      // Hero terminal: type each command, print its output, and replay when the example changes.
       const cliTerm = document.querySelector<HTMLElement>("[data-cli-sessions]");
 
       const cliScreen = document.querySelector<HTMLElement>("[data-cli-screen]");
 
-      const cliTabs = document.querySelectorAll<HTMLButtonElement>("[data-cli-provider]");
+      const cliTabs = document.querySelectorAll<HTMLButtonElement>("[data-cli-session]");
 
       const cliStatus = document.querySelector<HTMLElement>("[data-cli-status]");
 
@@ -641,25 +779,25 @@ const year = new Date().getFullYear();
 
       const cliTime = document.querySelector<HTMLElement>("[data-cli-time]");
 
-      type CliLine = { cmd: string } | { out: string };
+      type CliLine = { cmd: string } | { out: string } | { note: string } | { blank: true };
 
-      const cliSessions = new Map<string, CliLine[]>(
+      type CliSession = { id: string; done: string; via: string; lines: CliLine[] };
+
+      const cliSessions = new Map<string, CliSession>(
         // SAFETY: the server renders data-cli-sessions from the cliSessions array in this file.
-        (JSON.parse(cliTerm?.dataset.cliSessions ?? "[]") as { provider: string; lines: CliLine[] }[]).map(
-          ({ provider, lines }) => [provider, lines],
-        ),
+        (JSON.parse(cliTerm?.dataset.cliSessions ?? "[]") as CliSession[]).map((session) => [session.id, session]),
       );
 
       let cliTimers: ReturnType<typeof setTimeout>[] = [];
 
-      let cliCurrent = cliTabs[0]?.dataset.cliProvider ?? "e2b";
+      let cliCurrent = cliTabs[0]?.dataset.cliSession ?? "basics";
 
-      function setCliStatus(text: string, color: string, provider: string) {
+      function setCliStatus(text: string, color: string, via: string) {
         if (cliStatus) cliStatus.textContent = text;
 
         if (cliDot) cliDot.style.background = color;
 
-        if (cliTime) cliTime.textContent = `via ${provider}`;
+        if (cliTime) cliTime.textContent = via;
       }
 
       function cliLine(line: CliLine) {
@@ -671,30 +809,35 @@ const year = new Date().getFullYear();
           prompt.className = "prompt";
           prompt.textContent = "$ ";
           node.append(prompt, document.createTextNode(""), "\n");
-        } else {
+        } else if ("out" in line) {
           node.classList.add("cli-out");
           node.append(`${line.out}\n`);
+        } else if ("note" in line) {
+          node.classList.add("cli-note");
+          node.append(`${line.note}\n`);
+        } else {
+          node.append("\n");
         }
 
         return node;
       }
 
-      function playCli(provider: string) {
+      function playCli(id: string) {
         cliTimers.forEach(clearTimeout);
         cliTimers = [];
-        cliCurrent = provider;
-        cliTabs.forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.cliProvider === provider)));
+        cliCurrent = id;
+        cliTabs.forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.cliSession === id)));
 
-        const lines = cliSessions.get(provider) ?? [];
+        const session = cliSessions.get(id);
 
-        if (!cliScreen) return;
+        if (!cliScreen || !session) return;
 
-        // Hold the full session's height so the page doesn't shift while lines appear.
-        if (!cliScreen.style.minHeight) cliScreen.style.minHeight = `${cliScreen.offsetHeight}px`;
+        // Hold the tallest session's height so the page doesn't shift while lines appear.
+        cliScreen.style.minHeight = `${Math.max(cliScreen.offsetHeight, parseFloat(cliScreen.style.minHeight) || 0)}px`;
 
         if (!motionOn()) {
           cliScreen.replaceChildren(
-            ...lines.map((line) => {
+            ...session.lines.map((line) => {
               const node = cliLine(line);
 
               if ("cmd" in line) node.childNodes[1]!.textContent = line.cmd;
@@ -702,17 +845,17 @@ const year = new Date().getFullYear();
               return node;
             }),
           );
-          setCliStatus("exit 0 · sandbox removed", "var(--sb-aqua)", provider);
+          setCliStatus(session.done, "var(--sb-aqua)", session.via);
 
           return;
         }
 
         cliScreen.replaceChildren();
-        setCliStatus("running…", "var(--sb-coral)", provider);
+        setCliStatus("running…", "var(--sb-coral)", session.via);
 
         let t = 200;
 
-        for (const line of lines) {
+        for (const line of session.lines) {
           const node = cliLine(line);
 
           if ("cmd" in line) {
@@ -725,24 +868,24 @@ const year = new Date().getFullYear();
 
             t += 300;
           } else {
-            t += line.out.includes("\n") ? 350 : 450;
+            t += "blank" in line ? 100 : 400;
             cliTimers.push(setTimeout(() => cliScreen.append(node), t));
             t += 200;
           }
         }
 
-        cliTimers.push(setTimeout(() => setCliStatus("exit 0 · sandbox removed", "var(--sb-aqua)", provider), t));
+        cliTimers.push(setTimeout(() => setCliStatus(session.done, "var(--sb-aqua)", session.via), t));
       }
 
       cliTabs.forEach((tab) =>
         tab.addEventListener("click", () => {
-          const name = tab.dataset.cliProvider;
+          const id = tab.dataset.cliSession;
 
-          if (name && name !== cliCurrent) playCli(name);
+          if (id && id !== cliCurrent) playCli(id);
         }),
       );
 
-      // Play the session once the terminal scrolls into view; the static render covers no-JS readers.
+      // Play the session once the terminal is in view; the static render covers no-JS readers.
       if (cliTerm && "IntersectionObserver" in window) {
         const observer = new IntersectionObserver((entries) => {
           if (!entries.some((entry) => entry.isIntersecting)) return;
@@ -1343,253 +1486,68 @@ const year = new Date().getFullYear();
         white-space: nowrap;
       }
 
-      /* Adapters strip */
-      .adapters {
-        border-bottom: 1px solid var(--sb-line);
-        background: var(--sb-surface);
-        --modal: #62de61;
-        --modal-bg: #e3f8dc;
-        --modal-ink: #1d5c1a;
-        --daytona-bg: #111318;
-        --daytona-ink: #f5f5f5;
-        --e2b: #ff8800;
-        --e2b-bg: #ffecd6;
-        --e2b-ink: #8a3f00;
-      }
-      :global(:root[data-theme="dark"]) .adapters {
-        --modal-bg: rgba(98, 222, 97, 0.14);
-        --modal-ink: #8bf08a;
-        --daytona-bg: #f5f5f5;
-        --daytona-ink: #111318;
-        --e2b-bg: rgba(255, 136, 0, 0.14);
-        --e2b-ink: #ffb066;
-      }
-      .adapters-row {
-        padding-block: 26px;
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 14px 28px;
-      }
-      .adapters-label {
-        font-family: var(--sb-font-mono);
-        font-size: 12px;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: var(--sb-muted);
-      }
-      .chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      .chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        padding: 6px 16px;
+      /* Header beta pill */
+      .nav-beta {
+        padding: 6px 14px;
         border-radius: 999px;
-        font-weight: 600;
+        background: var(--sb-pink-wash);
+        color: var(--sb-pink-ink);
         font-size: 14px;
-        line-height: 1.7;
-      }
-      .chip span {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-      }
-      .chip-modal {
-        background: var(--modal-bg);
-        color: var(--modal-ink);
-      }
-      .chip-modal span {
-        background: var(--modal);
-      }
-      .chip-daytona {
-        background: var(--daytona-bg);
-        color: var(--daytona-ink);
-      }
-      .chip-daytona span {
-        border-radius: 2px;
-        background: var(--daytona-ink);
-      }
-      .chip-e2b {
-        background: var(--e2b-bg);
-        color: var(--e2b-ink);
-      }
-      .chip-e2b span {
-        border-radius: 2px;
-        background: var(--e2b);
-        transform: rotate(45deg);
-      }
-      .chip-boxd {
-        background: color-mix(in srgb, var(--sb-lav) 18%, var(--sb-surface));
-        color: var(--sb-ink);
-      }
-      .chip-boxd span {
-        border-radius: 2px;
-        background: var(--sb-lav);
-      }
-      .chip-boat {
-        background: color-mix(in srgb, var(--sb-coral) 18%, var(--sb-surface));
-        color: var(--sb-ink);
-      }
-      .chip-boat span {
-        background: var(--sb-coral);
-        border-radius: 1px 1px 4px 4px;
-        clip-path: polygon(0 25%, 100% 25%, 80% 100%, 20% 100%);
-      }
-      .chip-freestyle {
-        background: color-mix(in srgb, var(--sb-aqua) 12%, var(--sb-surface));
-        color: var(--sb-ink);
-      }
-      .chip-freestyle span {
-        border-radius: 2px;
-        background: var(--sb-aqua);
-        transform: rotate(45deg) scale(0.8);
-      }
-      .chip-archil {
-        background: color-mix(in srgb, var(--sb-lav) 14%, var(--sb-surface));
-        color: var(--sb-ink);
-      }
-      .chip-archil span {
-        border-radius: 2px;
-        background: var(--sb-lav);
-      }
-      .chip-exe-dev,
-      .chip-render,
-      .chip-upstash-box {
-        background: color-mix(in srgb, var(--sb-ink) 8%, var(--sb-surface));
-        color: var(--sb-ink);
-      }
-      .chip-exe-dev span,
-      .chip-render span,
-      .chip-upstash-box span {
-        border-radius: 50%;
-        background: var(--sb-ink);
-      }
-      .chip-vercel {
-        background: color-mix(in srgb, var(--sb-aqua) 18%, var(--sb-surface));
-        color: var(--sb-ink);
-      }
-      .chip-vercel span {
-        background: var(--sb-ink);
-        clip-path: polygon(50% 0, 100% 100%, 0 100%);
-      }
-      .chip-yours {
-        padding: 5px 15px;
-        border: 1px dashed var(--sb-muted);
-        color: var(--sb-muted);
-        font-weight: 500;
-      }
-
-      /* Command line */
-      .cli {
-        padding-block: clamp(56px, 8vw, 104px) 0;
-      }
-      .cli-head {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-        gap: 32px 48px;
-        align-items: end;
-        margin-bottom: 36px;
-      }
-      .cli-copy {
-        display: flex;
-        flex-direction: column;
-        gap: 18px;
-      }
-      .cli-chip {
-        align-self: flex-start;
-        padding: 4px 12px;
-        border-radius: 999px;
-        background: var(--sb-aqua);
-        color: #1b1f3b;
-        font-family: var(--sb-font-mono);
-        font-size: 12px;
-        font-weight: 600;
-      }
-      .cli h2 {
-        margin: 0;
-        font-weight: 700;
-        font-size: clamp(1.8rem, 3.6vw, 2.8rem);
-        line-height: 1.1;
-        letter-spacing: -0.025em;
-        text-wrap: balance;
-      }
-      .cli h2 span {
-        color: var(--sb-muted);
-      }
-      .cli-copy p {
-        margin: 0;
-        max-width: 34em;
-        font-size: 17px;
-        color: var(--sb-muted);
-        text-wrap: pretty;
-      }
-      .cli-copy code {
-        white-space: nowrap;
-        font-family: var(--sb-font-mono);
-        font-size: 0.88em;
-        color: var(--sb-ink);
-      }
-      .cli-links {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px 24px;
-      }
-      .cli-link {
         font-weight: 600;
         text-decoration: none;
-        border-bottom: 2px solid var(--sb-pink);
+        white-space: nowrap;
       }
-      .cli-link:hover {
-        border-color: var(--sb-aqua);
+      .nav-beta:hover {
+        background: var(--sb-pink);
+        color: #fff;
       }
-      .cli-installs {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-        min-width: 0;
+      @media (max-width: 479px) {
+        .nav-beta {
+          display: none;
+        }
       }
-      .cli-install {
+
+      /* Hero install and terminal */
+      .hero-install,
+      .sdk-install {
         display: flex;
         flex-direction: column;
         gap: 6px;
         min-width: 0;
       }
-      .cli-install-label {
-        padding-left: 22px;
+      .install-label {
+        padding-left: 4px;
         font-size: 13px;
         font-weight: 600;
         color: var(--sb-muted);
       }
-      .cli-install .npm {
-        width: 100%;
+      .npm-multi {
         height: auto;
-        min-height: 48px;
-        padding-block: 8px;
+        padding: 12px 10px 12px 22px;
+        border-radius: 18px;
+        line-height: 1.9;
       }
-      .cli-install .npm > span:nth-child(2) {
+      .npm-lines {
+        display: flex;
+        flex-direction: column;
         min-width: 0;
         overflow-wrap: anywhere;
       }
-      .cli-term {
-        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
-      }
       .cli-screen {
         --code-size: 13px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
-      .cli-out {
+      /* The terminal script builds these lines, so they carry no scoped class. */
+      .code :global(.cli-out) {
+        color: var(--sb-code-string);
+      }
+      .code :global(.cli-note) {
         color: var(--sb-code-dim);
       }
-      @media (max-width: 899px) {
-        .cli-head {
-          grid-template-columns: minmax(0, 1fr);
-        }
+      .cli-screen :global(.prompt),
+      .code-bubble .prompt {
+        color: var(--sb-code-keyword);
       }
       @media (max-width: 639px) {
         .cli-term .code-bar {
@@ -1599,51 +1557,409 @@ const year = new Date().getFullYear();
         }
       }
 
-      /* Features */
-      .features {
-        padding-block: clamp(56px, 8vw, 104px);
+      /* Shared section pieces */
+      .section {
+        padding-block: clamp(56px, 8vw, 104px) 0;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+        gap: 48px 56px;
+        align-items: center;
       }
-      .features h2 {
-        margin: 0 0 44px;
+      .section-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        min-width: 0;
+      }
+      .section-chip,
+      .lead-chip {
+        align-self: flex-start;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: var(--sb-lav-wash);
+        color: var(--sb-lav-ink);
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .section h2,
+      .providers h2,
+      .lead h2 {
+        margin: 0;
         font-weight: 700;
         font-size: clamp(1.8rem, 3.6vw, 2.8rem);
         line-height: 1.1;
         letter-spacing: -0.025em;
-        max-width: 16em;
         text-wrap: balance;
       }
-      .features h2 span {
+      .section h2 span,
+      .providers h2 span {
         color: var(--sb-muted);
       }
-      .feature-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
-        gap: 16px;
+      .section-lede {
+        margin: 0;
+        max-width: 34em;
+        font-size: 17px;
+        color: var(--sb-muted);
+        text-wrap: pretty;
       }
-      .feature {
-        padding: 26px 24px;
-        border-radius: 14px;
+      .section-copy code,
+      .ticks code {
+        font-family: var(--sb-font-mono);
+        font-size: 0.88em;
+        color: var(--sb-ink);
+      }
+
+      /* Providers band */
+      .providers {
+        --sb-ink: #f4ede3;
+        --sb-muted: #a3a8c3;
+        --sb-surface: #141831;
+        --sb-line: #343a63;
+        --sb-aqua-ink: #4fe0cf;
+        --sb-pink-ink: #ff86b7;
+        background: #1b1f3b;
+        color: var(--sb-ink);
+        border-block: 1px solid #2c3258;
+        box-shadow: inset 0 18px 30px -24px rgba(0, 0, 0, 0.5);
+      }
+      :global(:root[data-theme="dark"]) .providers {
+        background: #181e38;
+      }
+      .providers-inner {
+        padding-block: clamp(48px, 6vw, 72px) clamp(44px, 5vw, 64px);
+      }
+      .providers .section-lede {
+        margin-top: 14px;
+        color: #c9cce0;
+      }
+      .provider-cards {
+        list-style: none;
+        margin: 34px 0 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 14px;
+      }
+      .provider-card {
+        display: flex;
+        min-width: 0;
+        border-radius: 16px;
         background: var(--sb-surface);
-        border: 1px solid var(--sb-line);
+        border: 1px solid color-mix(in srgb, var(--sb-aqua) 45%, var(--sb-line));
+        transition:
+          border-color 0.15s,
+          transform 0.15s;
+      }
+      .provider-card.experimental {
+        background: transparent;
+        border: 1px dashed var(--sb-line);
+      }
+      .provider-card:hover {
+        border-color: var(--sb-aqua-ink);
+        transform: translateY(-1px);
+      }
+      .provider-card a {
+        position: relative;
+        flex: 1;
+        min-width: 0;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 6px;
+        padding: 18px 16px;
+        color: inherit;
+        text-decoration: none;
       }
-      .rule {
-        width: 34px;
-        height: 4px;
-        border-radius: 2px;
+      .provider-card a::after {
+        content: "→";
+        position: absolute;
+        top: 16px;
+        right: 14px;
+        font-size: 14px;
+        color: var(--sb-muted);
+        opacity: 0.55;
+        transition:
+          opacity 0.15s,
+          transform 0.15s;
       }
-      .feature h3 {
-        margin: 6px 0 0;
+      .provider-card:hover a::after {
+        opacity: 1;
+        transform: translateX(2px);
+        color: var(--sb-aqua-ink);
+      }
+      .provider-card b {
+        padding-right: 18px;
+        font-size: 18px;
         font-weight: 700;
-        font-size: 17px;
+        letter-spacing: -0.01em;
+        line-height: 1.3;
       }
-      .feature p {
+      .provider-card span {
+        font-family: var(--sb-font-mono);
+        font-size: 11.5px;
+        white-space: nowrap;
+        color: var(--sb-aqua-ink);
+      }
+      .provider-card.experimental span {
+        color: var(--sb-muted);
+      }
+      .providers-note {
+        margin: 16px 0 0;
+        font-size: 13px;
+        color: var(--sb-muted);
+      }
+      @media (max-width: 1099px) {
+        .provider-cards {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 759px) {
+        .provider-cards {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+        }
+        .provider-card a {
+          padding: 14px;
+        }
+        .provider-card b {
+          font-size: 16px;
+        }
+        .provider-card span {
+          font-size: 11px;
+          white-space: normal;
+        }
+      }
+
+      /* Waitlist lead */
+      .lead {
+        padding-top: clamp(48px, 6vw, 72px);
+      }
+      .lead-card {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+        gap: 28px 48px;
+        align-items: center;
+        padding: clamp(24px, 3vw, 36px);
+        border: 1px solid var(--sb-line);
+        border-radius: 22px;
+        background: var(--sb-surface);
+      }
+      .lead-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .lead-chip {
+        background: var(--sb-aqua-wash);
+        color: var(--sb-aqua-ink);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        font-size: 11px;
+      }
+      .lead h2 {
+        font-size: clamp(1.5rem, 2.6vw, 2rem);
+      }
+      .lead-copy p,
+      .lead-action p {
         margin: 0;
         color: var(--sb-muted);
         font-size: 15px;
         text-wrap: pretty;
+      }
+      .lead-action {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 16px;
+      }
+      .lead-action p {
+        font-size: 13px;
+      }
+
+      /* Agent chat */
+      .chat {
+        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
+      }
+      .chat-body {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 22px;
+      }
+      .bubble {
+        margin: 0;
+        max-width: 88%;
+        padding: 12px 16px;
+        border-radius: 16px;
+        font-size: 14px;
+        line-height: 1.55;
+      }
+      .bubble.me {
+        align-self: flex-end;
+        background: var(--sb-pink);
+        color: #fff;
+        border-bottom-right-radius: 6px;
+      }
+      .bubble.ai {
+        align-self: flex-start;
+        background: var(--sb-code-bar);
+        color: var(--sb-code-ink);
+        border-bottom-left-radius: 6px;
+      }
+      .code-bubble .cli-out {
+        color: var(--sb-code-string);
+      }
+      .code-bubble {
+        font-family: var(--sb-font-mono);
+        font-size: 12.5px;
+        line-height: 1.75;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .ticks {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .ticks li {
+        position: relative;
+        padding-left: 22px;
+        font-size: 15px;
+      }
+      .ticks li::before {
+        content: "";
+        position: absolute;
+        left: 2px;
+        top: 0.6em;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--sb-pink);
+      }
+      @media (max-width: 899px) {
+        .agent .chat {
+          order: 2;
+        }
+      }
+
+      /* SDK */
+      .sdk-code {
+        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
+      }
+      .sdk-install .npm {
+        width: 100%;
+      }
+
+      /* Roadmap */
+      .roadmap {
+        display: block;
+        padding-bottom: clamp(56px, 8vw, 104px);
+      }
+      .roadmap-chip {
+        display: inline-block;
+        margin-bottom: 16px;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: var(--sb-pink);
+        color: #fff;
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .roadmap .section-lede {
+        margin-top: 12px;
+      }
+      .roadmap-grid {
+        list-style: none;
+        margin: 34px 0 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .roadmap-grid li {
+        position: relative;
+        min-height: 150px;
+        padding: 22px 24px;
+        border: 1px solid var(--sb-line);
+        border-radius: 18px;
+        background: var(--sb-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .roadmap-grid li.shipped {
+        border-color: color-mix(in srgb, var(--sb-aqua-ink) 40%, var(--sb-line));
+      }
+      .roadmap-num {
+        font-family: var(--sb-font-mono);
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--sb-pink-ink);
+      }
+      .shipped .roadmap-num {
+        color: var(--sb-aqua-ink);
+      }
+      .roadmap-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        padding-right: 40px;
+      }
+      .shipped .roadmap-head {
+        padding-right: 0;
+      }
+      .roadmap-head b {
+        font-size: 18px;
+        line-height: 1.3;
+      }
+      .roadmap-tag {
+        flex-shrink: 0;
+        margin-top: 2px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--sb-aqua-ink) 45%, transparent);
+        background: var(--sb-aqua-wash);
+        font-family: var(--sb-font-mono);
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--sb-aqua-ink);
+        line-height: 1.4;
+      }
+      .roadmap-text {
+        font-size: 14px;
+        color: var(--sb-muted);
+      }
+      .roadmap-icon {
+        position: absolute;
+        top: 18px;
+        right: 18px;
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--sb-line);
+        border-radius: 50%;
+        color: var(--sb-muted);
+      }
+      @media (max-width: 899px) {
+        .roadmap-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 559px) {
+        .roadmap-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .roadmap-grid li {
+          min-height: 0;
+        }
       }
 
       /* Adapter band */
@@ -1703,26 +2019,16 @@ const year = new Date().getFullYear();
         color: #6fe6d6;
         border-color: #6fe6d6;
       }
-      .band .code-card {
-        border: 1px solid rgba(255, 255, 255, 0.08);
+      .band .ctas {
+        margin-top: 18px;
       }
-      .band .code-bar {
-        height: 40px;
-        padding: 0 16px;
+      .btn-band {
+        border: 1.5px solid #3a4470;
+        color: var(--sb-band-ink);
       }
-
-      :global(.adapter-code) {
-        margin: 0;
-        padding: 20px 22px;
-        background: var(--sb-code-bg) !important;
-        font-family: var(--sb-font-mono);
-        font-size: 12px;
-        line-height: 1.8;
-        overflow-x: auto;
-      }
-      .adapter-source {
-        padding: 0 22px 20px;
-        font-size: 14px;
+      .btn-band:hover {
+        color: var(--sb-band-ink);
+        border-color: #ff86b7;
       }
 
       /* Footer */
