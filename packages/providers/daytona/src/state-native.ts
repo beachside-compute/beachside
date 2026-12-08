@@ -102,6 +102,15 @@ const NativeBox = z
     volumes: value.volumes ?? [],
   }));
 
+const ListedBox = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  organizationId: z.string(),
+  target: z.string(),
+  state: z.string().optional(),
+  labels: z.record(z.string(), z.string()).optional(),
+});
+
 /** Sandbox classes with mapped cold capture: Daytona stops either class before a filesystem-only capture. */
 const CaptureClass = z.enum(["container", "linux-vm"]);
 
@@ -1681,7 +1690,13 @@ export function daytonaState(input: {
     return { source, operation, submission };
   }
 
-  function forkMatches(candidate: z.infer<typeof NativeBox>, token: z.infer<typeof ForkToken>) {
+  function forkMatches(
+    candidate: Pick<
+      z.infer<typeof ListedBox>,
+      "id" | "name" | "organizationId" | "target" | "labels"
+    >,
+    token: z.infer<typeof ForkToken>,
+  ) {
     return (
       candidate.id !== token.source &&
       candidate.organizationId === scope.authority.id &&
@@ -2033,7 +2048,7 @@ export function daytonaState(input: {
           );
         }
 
-        if ([400, 401, 403, 404, 409, 422, 429].includes(response.status)) {
+        if ([400, 401, 403, 404, 422, 429].includes(response.status)) {
           void response.body?.cancel().catch(() => undefined);
           await ctx.checkpoint({ ...token, state: "rejected" });
 
@@ -2042,11 +2057,9 @@ export function daytonaState(input: {
               ? "NOT_FOUND"
               : [401, 403].includes(response.status)
                 ? "FORBIDDEN"
-                : response.status === 409
-                  ? "CONFLICT"
-                  : response.status === 429
-                    ? "RATE_LIMIT"
-                    : "INVALID_ARGUMENT",
+                : response.status === 429
+                  ? "RATE_LIMIT"
+                  : "INVALID_ARGUMENT",
             "Daytona sandbox fork rejected",
           );
         }
@@ -2093,6 +2106,9 @@ export function daytonaState(input: {
         if (attempt.resource?.kind !== "sandbox" || attempt.resource.nativeId !== token.source)
           return ctx.unknown("Daytona fork attempt does not match its source; do not replay");
 
+        if (token.state === "accepted" && !token.sandboxId)
+          return ctx.unknown("Daytona fork checkpoint is missing its acknowledged sandbox ID");
+
         if (token.sandboxId) {
           const detail = await box(token.sandboxId, ctx);
 
@@ -2106,13 +2122,7 @@ export function daytonaState(input: {
           ctx,
         );
 
-        const items = await json(
-          listResponse,
-          z.union([
-            z.array(NativeBox),
-            z.object({ items: z.array(NativeBox) }).transform((v) => v.items),
-          ]),
-        );
+        const { items } = await json(listResponse, z.object({ items: z.array(ListedBox) }));
 
         const matches = items.filter((item) => forkMatches(item, token));
 

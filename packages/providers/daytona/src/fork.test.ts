@@ -78,7 +78,18 @@ function fixture() {
 
       if (url.pathname === "/api/sandbox" && method === "GET") {
         const name = url.searchParams.get("name");
-        const items = [...boxes.values()].filter((box) => !name || box.name === name);
+
+        const items = boxes
+          .values()
+          .filter((box) => !name || box.name === name)
+          .map(({ id, name: boxName, organizationId, target, labels }) => ({
+            id,
+            name: boxName,
+            organizationId,
+            target,
+            labels,
+          }))
+          .toArray();
 
         return Response.json({ items });
       }
@@ -215,9 +226,7 @@ test("Daytona fork waits for starting sandbox to reach started without replaying
 
     expect(forked.id).toBe("vm-fork-1");
     expect(f.calls.filter((c) => c === "POST /api/sandbox/vm-source-1/fork")).toHaveLength(1);
-    expect(f.calls.filter((c) => c === "GET /api/sandbox/vm-fork-1").length).toBeGreaterThanOrEqual(
-      2,
-    );
+    expect(f.calls.filter((c) => c === "GET /api/sandbox/vm-fork-1")).toHaveLength(2);
   } finally {
     await client.close();
   }
@@ -290,15 +299,19 @@ test("Daytona fork rejects ineligible sources and unsupported options before POS
   }
 });
 
-test("Daytona fork preserves definitive native rejection without replay", async () => {
+test("Daytona fork preserves definitive 422 rejection and treats 409 as unknown without replay", async () => {
   const f = fixture();
-  f.setForkStatus(409);
+  f.setForkStatus(422);
   const client = await f.connect();
 
   try {
     const box = await client.sandboxes.create();
-    await expect(box.fork()).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(box.fork()).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     expect(f.calls.filter((c) => c === "POST /api/sandbox/vm-source-1/fork")).toHaveLength(1);
+
+    f.setForkStatus(409);
+    await expect(box.fork()).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN" });
+    expect(f.calls.filter((c) => c === "POST /api/sandbox/vm-source-1/fork")).toHaveLength(2);
   } finally {
     await client.close();
   }
