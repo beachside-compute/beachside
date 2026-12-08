@@ -1,7 +1,6 @@
 import type {
   BoatApi,
   CreateSandboxRequest,
-  FetchAPI,
   ForkRequest,
   NamedSnapshot,
   NetworkPolicyRequest,
@@ -411,7 +410,7 @@ function base64(bytes: Uint8Array): string {
 
 export type BoatAdapterOptions = {
   /** Native fetch used by the generated client; tests inject a deterministic fixture. */
-  fetch?: FetchAPI;
+  fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   /** Poll interval while waiting for provisioning, archiving or deletion. */
   pollIntervalMs?: number;
   /** Longest a create, resume or stop waits in-call before returning a pending result. */
@@ -1392,7 +1391,7 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
                       : ("file" as const),
                 };
               })
-              .sort((a, b) => a.name.localeCompare(b.name));
+              .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
             if (nameBytes > MAX_DIRECTORY_NAME_BYTES)
               throw new AdapterError("CAPACITY", "Boat directory listing name bytes exceed bound");

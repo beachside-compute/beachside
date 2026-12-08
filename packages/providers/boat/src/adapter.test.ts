@@ -660,6 +660,14 @@ test("fork copies a running sandbox natively with labels and lifetime and reject
 
     await source.suspend();
     await expect(source.fork()).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // Lost fork response stays OUTCOME_UNKNOWN and is never replayed.
+    await source.resume();
+    fixture.loseNextCreateResponse();
+    const beforeForks = fixture.count("POST", /^\/sandboxes\/[^/]+\/fork$/);
+    await expect(source.fork()).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN" });
+    expect(fixture.count("POST", /^\/sandboxes\/[^/]+\/fork$/)).toBe(beforeForks + 1);
+
     await forked.destroy();
   } finally {
     await client.close();
