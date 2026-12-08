@@ -5,6 +5,7 @@ import Logo from "../components/Logo.astro";
 import MadeIn from "../components/MadeIn.astro";
 import ThemeToggle from "../components/ThemeToggle.astro";
 import "../styles/tokens.css";
+import supportMatrix from "../content/docs/docs/providers/support.md?raw";
 
 const title = "Beachside | One CLI. Every sandbox.";
 
@@ -80,20 +81,42 @@ const cliSessions: { id: string; label: string; done: string; via: string; lines
   },
 ];
 
-// Feature counts follow the provider support matrix (/docs/providers/support/).
+// Feature counts come from the generated support matrix: every row a provider doesn't mark "Not supported".
+function featureCounts(markdown: string): Map<string, number> {
+  const section = markdown.slice(markdown.indexOf("## What has been tested live"));
+  const rows = section
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !/^\|\s*-/.test(line))
+    .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+  const [header, ...features] = rows;
+  const counts = new Map<string, number>();
+
+  header?.slice(1).forEach((name, column) => {
+    counts.set(name, features.filter((cells) => cells[column + 1] && cells[column + 1] !== "Not supported").length);
+  });
+
+  return counts;
+}
+
+const counts = featureCounts(supportMatrix);
+
 const providerCards: { name: string; href: string; features?: number }[] = [
-  { name: "boxd", href: "/docs/providers/boxd/", features: 19 },
-  { name: "Archil", href: "/docs/providers/archil/", features: 20 },
-  { name: "Freestyle", href: "/docs/providers/freestyle/", features: 16 },
-  { name: "Daytona", href: "/docs/providers/daytona/", features: 22 },
-  { name: "E2B", href: "/docs/providers/e2b/", features: 17 },
-  { name: "Upstash Box", href: "/docs/providers/upstash-box/", features: 15 },
-  { name: "Render", href: "/docs/providers/render/", features: 14 },
+  { name: "boxd", href: "/docs/providers/boxd/", features: counts.get("boxd") },
+  { name: "Archil", href: "/docs/providers/archil/", features: counts.get("Archil") },
+  { name: "Freestyle", href: "/docs/providers/freestyle/", features: counts.get("Freestyle") },
+  { name: "Daytona", href: "/docs/providers/daytona/", features: counts.get("Daytona") },
+  { name: "E2B", href: "/docs/providers/e2b/", features: counts.get("E2B") },
+  { name: "Upstash Box", href: "/docs/providers/upstash-box/", features: counts.get("Upstash Box") },
+  { name: "Render", href: "/docs/providers/render/", features: counts.get("Render") },
   { name: "Vercel Sandbox", href: "/docs/providers/vercel/" },
   { name: "Boat", href: "/docs/providers/boat/" },
   { name: "exe.dev", href: "/docs/providers/exe-dev/" },
   { name: "Modal", href: "/docs/providers/support/" },
 ];
+
+// A supported provider missing from the matrix would silently show as experimental; fail the build instead.
+for (const name of ["boxd", "Archil", "Freestyle", "Daytona", "E2B", "Upstash Box", "Render"])
+  if (!counts.get(name)) throw new Error(`No feature count for ${name} in providers/support.md`);
 
 const roadmap: [string, string, boolean?][] = [
   ["Orca support", "Orca workspaces in a sandbox"],
