@@ -691,7 +691,7 @@ export const providerStatus: ProviderStatus[] = [
     name: "Archil",
     href: "/docs/providers/archil/",
     experimental: false,
-    note: "Live-tested on the Free plan across sandboxes, commands, files, renewal, pause/resume, reopening, protected previews and volumes; snapshots and forks were checked live by hand.",
+    note: "Live-tested across sandboxes, commands, streaming, termination, files, renewal, pause/resume, reopening, forks, labels, protected previews and volumes; snapshots were checked live by hand.",
     limits: [
       'The Free plan only accepts `network: "archil-managed"`, Archil\'s managed allowlist; `internet`, `blocked` and allowlists need a paid plan and have not been tested live.',
       "Snapshot restores fork a retained holder sandbox, so `restore()` needs `requireIndependentLifecycle: false`, and a source or snapshot cannot be deleted while things forked from it exist.",

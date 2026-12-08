@@ -13,9 +13,13 @@ describe("Beachside create-time labels", () => {
     fixture = await setupLive(["sandbox-labels"], { compute: 1, snapshots: 0, volumes: 0 });
     await fixture.resources.setup(async () => {
       await fixture!.resources.open();
-      box = await fixture!.resources.client.sandboxes.create(
-        { labels: { beachside_qual: fixture!.resources.ledger.runId } },
-        { signal: fixture!.resources.signal },
+      box = await fixture!.resources.create(
+        "labels/source",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { beachside_qual: fixture!.resources.ledger.runId },
       );
     });
   }, 96000);
@@ -39,7 +43,7 @@ describe("Beachside create-time labels", () => {
         if (listed?.labels) expect(listed.labels.beachside_qual).toBe(runId);
       } finally {
         t.at("labels/owned-cleanup");
-        await box.destroy();
+        await t.destroy("labels/source");
       }
     },
     241000,

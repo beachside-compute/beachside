@@ -32,7 +32,7 @@ describe("Beachside sandbox fork", () => {
       const sourceBytes = new TextEncoder().encode(`source-${t.ledger.runId}`);
       await source.writeFile(markerPath, sourceBytes, { overwrite: true, signal: t.signal });
 
-      const forked = await source.fork(undefined, { signal: t.signal });
+      const forked = await t.fork("fork/child", source);
 
       try {
         expect(forked.id).not.toBe(source.id);
@@ -57,7 +57,7 @@ describe("Beachside sandbox fork", () => {
 
         expect(sourceCheck.exitCode).toBe(0);
       } finally {
-        await forked.destroy();
+        await t.destroy("fork/child");
       }
 
       t.at("fork/owned-cleanup");

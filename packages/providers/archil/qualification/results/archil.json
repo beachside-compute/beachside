@@ -564,6 +564,118 @@
         "testName": "preview-protected"
       },
       "evidenceRef": "archil-live-bun-junit-20261119-7e5f023-preview"
+    },
+    {
+      "provider": "archil",
+      "sdkCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "harnessCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "sdkVersion": "0.27.0",
+      "nativeVersion": "disk SDK 1.19.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-08T17:47:22.587Z",
+      "configuration": {
+        "imageClass": "oci",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "aws-us-east-1"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "execution-streaming",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "execution-streaming"
+      },
+      "evidenceRef": "archil-live-bun-junit-20261208-0b844536-streaming-termination-fork-labels"
+    },
+    {
+      "provider": "archil",
+      "sdkCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "harnessCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "sdkVersion": "0.27.0",
+      "nativeVersion": "disk SDK 1.19.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-08T17:47:28.745Z",
+      "configuration": {
+        "imageClass": "oci",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "aws-us-east-1"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "sandbox-labels",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "sandbox-labels"
+      },
+      "evidenceRef": "archil-live-bun-junit-20261208-0b844536-streaming-termination-fork-labels"
+    },
+    {
+      "provider": "archil",
+      "sdkCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "harnessCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "sdkVersion": "0.27.0",
+      "nativeVersion": "disk SDK 1.19.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-08T17:47:33.627Z",
+      "configuration": {
+        "imageClass": "oci",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "aws-us-east-1"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "execution-termination",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "execution-termination"
+      },
+      "evidenceRef": "archil-live-bun-junit-20261208-0b844536-streaming-termination-fork-labels"
+    },
+    {
+      "provider": "archil",
+      "sdkCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "harnessCommit": "0b844536ce068336d4d42bc59b386214a977266f",
+      "sdkVersion": "0.27.0",
+      "nativeVersion": "disk SDK 1.19.0",
+      "runtime": "Bun 1.4.2",
+      "platform": "darwin-arm64",
+      "timestamp": "2026-12-08T17:47:39.130Z",
+      "configuration": {
+        "imageClass": "oci",
+        "fileRoot": "/tmp",
+        "authorityClass": "api-key",
+        "network": "internet-requested",
+        "regionClass": "aws-us-east-1"
+      },
+      "schemaVersion": 1,
+      "mode": "live",
+      "scenario": "sandbox-fork",
+      "status": "passed",
+      "runCleanup": "confirmed",
+      "runner": {
+        "name": "bun:test",
+        "format": "junit",
+        "testName": "sandbox-fork"
+      },
+      "evidenceRef": "archil-live-bun-junit-20261208-0b844536-streaming-termination-fork-labels"
     }
   ]
 }

@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { AdapterSandbox } from "beachside";
-import { liveEnabled, setupLive, finishLive } from "./providers";
+import { featureSupported, liveEnabled, setupLive, finishLive } from "./providers";
 
-const enabled =
-  liveEnabled && ["e2b", "exe-dev", "render"].includes(process.env.BEACHSIDE_QUAL_PROVIDER ?? "");
+const enabled = liveEnabled && featureSupported("streaming");
 
 describe("Beachside finite text streaming", () => {
   let fixture: Awaited<ReturnType<typeof setupLive>> | undefined;
