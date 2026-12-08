@@ -1,3 +1,4 @@
+import type { BeachsideClient } from "beachside";
 import { z } from "zod";
 import { checkCredentials, type Flags } from "./commands";
 import type { ProfileConfig } from "./config";
@@ -24,7 +25,6 @@ import {
   TRY_COMMAND_DISPLAY,
   trySandbox,
   writeProfiles,
-  type CheckResult,
   type Draft,
   type Given,
   type InitTarget,
@@ -628,44 +628,49 @@ async function wizard(session: Session, flags: Flags, prompt: Prompter): Promise
     return failure?.status === "failed" ? exitCodeFor(failure.code) : 1;
   }
 
+  const verified = (checks ?? []).flatMap((check, index) =>
+    check.status === "ok" ? [{ draft: drafts[index]!, client: check.client }] : [],
+  );
+
   const tries =
     checks &&
     (flags.bool("try") ||
       (await prompt.confirm({
-        message: `Try a sandbox on ${passed.length > 1 ? "each" : passed[0]!.target.label} now? Creates one, runs \`${TRY_COMMAND_DISPLAY}\`, and deletes it.`,
+        message: `Try a sandbox on ${verified.length > 1 ? "each" : verified[0]!.draft.target.label} now? Creates one, runs \`${TRY_COMMAND_DISPLAY}\`, and deletes it.`,
         initial: true,
       })))
       ? await prompt.spin(
-          passed.length > 1
+          verified.length > 1
             ? "Testing sandboxes"
-            : `${passed[0]!.target.label}: creating test sandbox`,
+            : `${verified[0]!.draft.target.label}: creating test sandbox`,
           (update) =>
             tryEach(
               session,
-              drafts,
-              checks,
-              passed.length === 1
+              verified,
+              verified.length === 1
                 ? (phase, sandbox) =>
-                    update(tryPhaseMessage(passed[0]!.target.label, phase, sandbox))
+                    update(tryPhaseMessage(verified[0]!.draft.target.label, phase, sandbox))
                 : undefined,
             ),
           (results) =>
             results
               .map((result, index) => {
-                const label = passed[index]!.target.label;
+                const label = verified[index]!.draft.target.label;
 
                 if (result.status !== "ok") return `✗ ${label} (${result.phase} failed)`;
 
-                return passed.length === 1
-                  ? `✓ ${label} — created ${result.sandbox}, ran command, deleted (${result.seconds}s)`
-                  : `✓ ${label} (${result.sandbox}, deleted, ${result.seconds}s)`;
+                const state = result.destroyed ? "deleted" : "created";
+
+                return verified.length === 1
+                  ? `✓ ${label} — created ${result.sandbox}, ran command, ${state} (${result.seconds}s)`
+                  : `✓ ${label} (${result.sandbox}, ${state}, ${result.seconds}s)`;
               })
               .join("  "),
         )
       : null;
 
   for (const [index, result] of (tries ?? []).entries()) {
-    const label = passed[index]!.target.label;
+    const label = verified[index]!.draft.target.label;
 
     if (result.status === "ok") {
       const header = result.recordedInCloud
@@ -678,11 +683,14 @@ async function wizard(session: Session, flags: Flags, prompt: Prompter): Promise
 
       prompt.info([header, `  $ ${result.command}`, ...outputLines].join("\n"));
     } else {
-      const cleanup = result.destroyed
-        ? `test sandbox ${result.sandbox} was deleted`
-        : result.leftover
-          ? `run \`beachside rm ${result.leftover}\` to clean up`
-          : "no sandbox was left behind";
+      const cleanup =
+        result.destroyed && result.leftover
+          ? `test sandbox ${result.sandbox} was deleted; drop the stale record with \`beachside rm --force ${result.leftover}\``
+          : result.destroyed
+            ? `test sandbox ${result.sandbox} was deleted`
+            : result.leftover
+              ? `run \`beachside rm ${result.leftover}\` to clean up`
+              : "no sandbox was left behind";
 
       prompt.warn(
         `${label}: the key works, but the smoke test failed during ${result.phase}: ${result.reason} (${cleanup})`,
@@ -747,14 +755,11 @@ function tryPhaseMessage(label: string, phase: TryPhase, sandbox: string): strin
  */
 async function tryEach(
   session: Session,
-  drafts: Draft[],
-  checks: CheckResult[],
+  targets: { draft: Draft; client: BeachsideClient<true> }[],
   onPhase?: (phase: TryPhase, sandbox: string) => void,
 ): Promise<TryResult[]> {
   const settled = await Promise.allSettled(
-    checks.flatMap((check, index) =>
-      check.status === "ok" ? [trySandbox(session, drafts[index]!, check.client, onPhase)] : [],
-    ),
+    targets.map(({ draft, client }) => trySandbox(session, draft, client, onPhase)),
   );
 
   const failed = settled.find((result) => result.status === "rejected");

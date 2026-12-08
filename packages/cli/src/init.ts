@@ -320,11 +320,12 @@ export type TryResult =
       command: string;
       output: string;
       seconds: number;
+      destroyed: true;
       recordedInCloud: boolean;
     }
   | {
       status: "failed";
-      phase: "claim" | "create" | "exec" | "destroy";
+      phase: "claim" | "create" | "exec" | "destroy" | "cleanup";
       sandbox: string | null;
       command: string;
       output?: string;
@@ -383,11 +384,12 @@ function sanitizeTryOutput(raw: string): string {
 
   const trimmed = clean.replace(/\n+$/, "");
   const lines = trimmed.split("\n");
-  const capped = lines.slice(0, 4).join("\n");
+  const truncatedLines = lines.length > 4;
+  const preview = truncatedLines ? lines.slice(0, 4).join("\n") : trimmed;
 
-  if (lines.length > 4 || capped.length > 200) return `${capped.slice(0, 197)}...`;
+  if (preview.length > 200) return `${preview.slice(0, 197)}...`;
 
-  return capped;
+  return truncatedLines ? `${preview}\n...` : preview;
 }
 
 /** A readable, unique sandbox name for an `init` smoke test, matching `RecordName`. */
@@ -396,8 +398,9 @@ function trySandboxName(profileName: string): string {
     profileName
       .toLowerCase()
       .replace(/[^a-z0-9-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 40) || "sandbox";
+      .replace(/^-+/, "")
+      .slice(0, 40)
+      .replace(/-+$/, "") || "sandbox";
 
   return RecordName.parse(`init-${slug}-${randomBytes(2).toString("hex")}`);
 }
@@ -445,14 +448,18 @@ export function formatTryLine(tried: TryResult): string {
   }
 
   const where = tried.sandbox ? `${tried.sandbox}: ` : "";
+  const fleet = tried.recordedInCloud ? " (reported to Fleet)" : "";
 
-  const cleanup = tried.destroyed
-    ? "; test sandbox was deleted"
-    : tried.leftover
-      ? `; check for sandbox ${tried.leftover}`
-      : "";
+  const cleanup =
+    tried.destroyed && tried.leftover
+      ? `; test sandbox was deleted, drop stale record with \`beachside rm --force ${tried.leftover}\``
+      : tried.destroyed
+        ? "; test sandbox was deleted"
+        : tried.leftover
+          ? `; check for sandbox ${tried.leftover}`
+          : "";
 
-  return `try          ${where}failed during ${tried.phase}: ${tried.reason}${cleanup}`;
+  return `try          ${where}failed during ${tried.phase}: ${tried.reason}${cleanup}${fleet}`;
 }
 
 /**
@@ -625,30 +632,61 @@ export async function trySandbox(
     };
   }
 
-  await store.remove("sandbox", sandboxName, version).catch(() => undefined);
+  let recordRemoveFailure: { code: string; reason: string } | null = null;
+
+  try {
+    await store.remove("sandbox", sandboxName, version);
+  } catch (cause) {
+    const report = describeError(cause);
+    recordRemoveFailure = { code: report.code, reason: report.message };
+  }
 
   if (interrupted)
-    throw new CliError("INTERRUPTED", `Interrupted; test sandbox ${sandboxName} was destroyed`);
+    throw new CliError(
+      "INTERRUPTED",
+      recordRemoveFailure
+        ? `Interrupted; test sandbox ${sandboxName} was destroyed, but removing its store record failed (${recordRemoveFailure.reason})`
+        : `Interrupted; test sandbox ${sandboxName} was destroyed`,
+    );
 
-  return failure
-    ? {
-        status: "failed",
-        phase: "exec",
-        sandbox: sandboxName,
-        command,
-        ...failure,
-        leftover: null,
-        destroyed: true,
-        recordedInCloud,
-      }
-    : {
-        status: "ok",
-        sandbox: sandboxName,
-        command,
-        output,
-        seconds: Math.round((Date.now() - started) / 100) / 10,
-        recordedInCloud,
-      };
+  if (failure)
+    return {
+      status: "failed",
+      phase: "exec",
+      sandbox: sandboxName,
+      command,
+      ...failure,
+      reason: recordRemoveFailure
+        ? `${failure.reason}; removing its store record also failed: ${recordRemoveFailure.reason}`
+        : failure.reason,
+      leftover: recordRemoveFailure ? sandboxName : null,
+      destroyed: true,
+      recordedInCloud,
+    };
+
+  if (recordRemoveFailure)
+    return {
+      status: "failed",
+      phase: "cleanup",
+      sandbox: sandboxName,
+      command,
+      ...(output && { output }),
+      code: recordRemoveFailure.code,
+      reason: `test sandbox was deleted, but removing its store record failed: ${recordRemoveFailure.reason}`,
+      leftover: sandboxName,
+      destroyed: true,
+      recordedInCloud,
+    };
+
+  return {
+    status: "ok",
+    sandbox: sandboxName,
+    command,
+    output,
+    seconds: Math.round((Date.now() - started) / 100) / 10,
+    destroyed: true,
+    recordedInCloud,
+  };
 }
 
 /**

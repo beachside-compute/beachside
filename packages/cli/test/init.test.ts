@@ -1085,3 +1085,55 @@ test("a failing test command still deletes the test sandbox and reports the phas
     true,
   );
 });
+
+test("a failed Cloud record removal after destroy is surfaced with rm --force recovery", async () => {
+  await seedTryCommand();
+
+  const cloudToken = "cloud-session-token-0123456789abcdef";
+  let seq = 0;
+
+  const cloud = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (request.headers.get("authorization") !== `Bearer ${cloudToken}`)
+        return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
+
+      if (request.method === "PUT") {
+        seq++;
+
+        return Response.json(
+          { id: `sbx_${String(seq).padStart(20, "0")}`, version: `v${seq}` },
+          { status: seq === 1 ? 201 : 200 },
+        );
+      }
+
+      if (request.method === "DELETE")
+        return Response.json({ error: { code: "forbidden", message: "denied" } }, { status: 403 });
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+  });
+
+  try {
+    await mkdir(join(dir, "beachside"), { recursive: true });
+    await writeFile(
+      configPath(),
+      JSON.stringify({
+        cloud: { url: cloud.url.origin, token: cloudToken, org: "org_demo" },
+      }),
+    );
+
+    const result = await cli([...fake, "--set", "region=north", "--try"], {
+      FAKE_TOKEN: token,
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+    });
+
+    expect(result).toMatchObject({ code: 1 });
+    expect(result.stdout).toContain("failed during cleanup");
+    expect(result.stdout).toContain("beachside rm --force init-fk-");
+    expect(result.stdout).toContain("(reported to Fleet)");
+  } finally {
+    await cloud.stop(true);
+  }
+});
