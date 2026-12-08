@@ -43,6 +43,9 @@ export const scenarios = [
   "storage-composition",
   "volume-persistence",
   "volume-crud",
+  "sandbox-fork",
+  "ssh-access",
+  "sandbox-labels",
 ] as const;
 
 const safeLabel = z

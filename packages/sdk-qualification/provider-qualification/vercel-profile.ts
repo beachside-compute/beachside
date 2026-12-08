@@ -90,6 +90,16 @@ export default defineProviderProfile({
         support: "conditional",
         note: "Named vercel-deny-all and vercel-allow-all policies map to native deny-all/allow-all; omitted create environment/policy use adapter defaults, and explicit values must match the configured policy. No measured isolation evidence. The existing E2B-only paired network suite cannot qualify this profile.",
       },
+      egressAllowlist: {
+        support: "conditional",
+        note: "Supports hostnames and IPv4 CIDRs via network: { allow: [...] }; no live qualification.",
+      },
+      fork: { support: "unsupported", note: "Vercel Sandbox exposes no native sandbox fork API." },
+      ssh: { support: "unsupported", note: "Vercel Sandbox exposes no native SSH target API." },
+      labels: {
+        support: "supported",
+        note: "Up to 4 caller-defined key-value labels stored as Vercel sandbox tags (excluding reserved beachside* keys); no live qualification.",
+      },
       snapshots: {
         support: "supported",
         note: "Filesystem-only native capture terminates the original disposable session, drops connections and restores fresh independent compute. No RAM capture, restart or replacement of the source. Exact artifact-ID inspect/list/delete; region and project verified. Retention consistency unknown; no minimum-retention guarantee. No live qualification.",
