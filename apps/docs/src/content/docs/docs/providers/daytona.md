@@ -58,23 +58,24 @@ Create-time `env` is sent as native sandbox environment variables, so it applies
 
 ## What works
 
-| Feature                      | Support                                                                                                          | Live tested |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------- |
-| Sandbox lifecycle            | Create, inspect and destroy. Destroy waits for confirmed deletion.                                               | Yes         |
-| Reconnect later              | `sandboxes.get(reference)` reopens the same sandbox without starting or extending it.                            | Yes         |
-| Lifetime renewal             | `renew()` resets the deadline, rounded up to whole minutes.                                                      | Yes         |
-| Pause and resume             | Native stop/start. Files are kept; processes are not.                                                            | Yes         |
-| Commands                     | argv and shell, exact stdout/stderr bytes up to 1 MiB per stream, deadline default 300 seconds.                  | Yes         |
-| Streaming and terminals      | `processes.start()`, signals, terminals and reattaching after reconnecting.                                      | Yes         |
-| Command input                | Finite byte stdin.                                                                                               | No          |
-| Files                        | Binary read and write of any size (byte streams underneath), overwrite and no-clobber.                           | Yes         |
-| Directories                  | List, stat, create, remove, copy and move.                                                                       | Yes         |
-| HTTP previews                | Protected with an `x-daytona-preview-token` header (live-tested), or public as an expiring signed URL per port.  | Partial     |
-| Images                       | Prepared snapshots and OCI builds; `images.get`, `list` and `delete` over native snapshots.                      | No          |
-| Network controls             | `daytona-default`, `internet`, strict `blocked` or an allowlist, set once per connection.                        | No          |
-| Snapshots                    | Filesystem capture and restore into a new sandbox.                                                               | Yes         |
-| Volumes and mounts           | Create, delete and mount object-backed volumes, including at restore.                                            | Yes         |
-| Listing sandboxes and images | `sandboxes.list()` returns Beachside-created sandboxes only; `images.list()` returns all organization snapshots. | No          |
+| Feature                      | Support                                                                                                                                      | Live tested |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| Sandbox lifecycle            | Create, inspect and destroy. Destroy waits for confirmed deletion.                                                                           | Yes         |
+| Reconnect later              | `sandboxes.get(reference)` reopens the same sandbox without starting or extending it.                                                        | Yes         |
+| Lifetime renewal             | `renew()` resets the deadline, rounded up to whole minutes.                                                                                  | Yes         |
+| Pause and resume             | Native stop/start on containers (files kept; processes end), and memory pause/resume on Linux VMs (files, memory and processes kept).        | Partial     |
+| Commands                     | argv and shell, exact stdout/stderr bytes up to 1 MiB per stream, deadline default 300 seconds.                                              | Yes         |
+| Streaming and terminals      | `processes.start()`, signals, terminals and reattaching after reconnecting.                                                                  | Yes         |
+| Command input                | Finite byte stdin.                                                                                                                           | No          |
+| Files                        | Binary read and write of any size (byte streams underneath), overwrite and no-clobber.                                                       | Yes         |
+| Directories                  | List, stat, create, remove, copy and move.                                                                                                   | Yes         |
+| HTTP previews                | Protected with an `x-daytona-preview-token` header (live-tested), or public as an expiring signed URL per port.                              | Partial     |
+| Images                       | Prepared snapshots and OCI builds; `images.get`, `list` and `delete` over native snapshots.                                                  | No          |
+| Network controls             | `daytona-default`, `internet`, strict `blocked` or an allowlist, set once per connection.                                                    | No          |
+| Snapshots                    | Cold filesystem capture and restore on containers and Linux VMs (live-tested on containers), plus hot memory snapshots on running Linux VMs. | Partial     |
+| Fork                         | Native copy-on-write fork of running, unmounted Linux VMs (`box.fork()`), preserving filesystem, memory and processes.                       | No          |
+| Volumes and mounts           | Create, delete and mount object-backed volumes, including at restore.                                                                        | Yes         |
+| Listing sandboxes and images | `sandboxes.list()` returns Beachside-created sandboxes only; `images.list()` returns all organization snapshots.                             | No          |
 
 Live results cover the tested image, region and network setting; see [Provider support](/docs/providers/support/). Live runs used the prepared `daytona-small` snapshot in `us` with `daytona-default`; other snapshots are not qualified.
 
@@ -133,7 +134,7 @@ Volumes are object storage, not POSIX filesystems: no file locking or atomic ren
 - Creates Daytona refuses map to `INVALID_ARGUMENT` (400, 422), `UNAUTHENTICATED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404) or `RATE_LIMIT` (429) with Daytona's reason; nothing was created. A 409, server error or lost response is `OUTCOME_UNKNOWN`, as is a refused create after an OCI snapshot was built, because that snapshot remains. See [Errors and recovery](/docs/guides/recovery/).
 - Command `deadlineSeconds` (default 300) sets Daytona's native timeout. Cleanup of child processes at timeout is not verified, and a lost response does not prove the command stopped. See [Execution and waiting timeouts](/docs/guides/resources/#execution-and-waiting-timeouts).
 - A preview token grants full sandbox access, including command execution and files. Treat it as a credential, send it with `redirect: "error"`, and know it cannot be revoked individually; stop/start rotates it. See [Preview access](/docs/guides/preview-access/).
-- Memory suspension and mounted suspension are not supported. Public previews are signed links that expire; they have not been live-tested.
+- Mounted suspension, mounted forks and container forks are not supported; memory suspension, hot snapshots and native forks require unmounted Linux VMs. Public previews are signed links that expire; they have not been live-tested.
 - `sandboxes.list()` only covers sandboxes with Beachside labels in the configured organization and region; pages can hold fewer items than `limit`.
 - `close()` does not stop compute. Snapshots you built from OCI images need separate cleanup.
 - Only the Daytona cloud endpoints are trusted by default.

@@ -232,7 +232,7 @@ export const officialSupport: SupportMetadata[] = [
       },
       suspension: {
         support: "conditional",
-        note: "Known unmounted Daytona containers retain files and end processes with auto-delete disabled; start from stopped/archived preserves UUID and reports fresh execution. Hard TTL keeps ticking. Bun lifecycle-suspend-resume passed at 6796b30 with confirmed owned cleanup.",
+        note: "Known unmounted Daytona containers retain files and end processes with auto-delete disabled; start from stopped/archived preserves UUID and reports fresh execution. Linux VMs support memory-preserving pause/resume via POST /sandbox/{id}/pause (fixture-tested; not yet live-qualified). Hard TTL keeps ticking. Bun lifecycle-suspend-resume passed on containers at 6796b30 with confirmed owned cleanup.",
       },
       termination: {
         support: "conditional",
@@ -288,7 +288,7 @@ export const officialSupport: SupportMetadata[] = [
       },
       snapshots: {
         support: "conditional",
-        note: "Eligible containers only: stop/cold filesystem capture/restart, fresh restored execution; no RAM. The Bun roundtrip passed at 1505ee0 in us with daytona-default, including two-way filesystem isolation, separate-process reference reopen, source deletion, second restore and confirmed owned cleanup.",
+        note: "Cold filesystem capture/restore works on eligible containers and Linux VMs (stop/capture/restart, fresh restored execution). Running Linux VMs also support hot FILESYSTEM_AND_MEMORY snapshots via includeMemory (fixture-tested; not yet live-qualified). The Bun container roundtrip passed at 1505ee0 in us with daytona-default, including two-way filesystem isolation, separate-process reference reopen, source deletion, second restore and confirmed owned cleanup.",
       },
       volumes: {
         support: "supported",
