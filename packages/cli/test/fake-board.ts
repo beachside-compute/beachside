@@ -4,6 +4,11 @@ export const boardToken = `bbr_${"x".repeat(43)}`;
 
 export const tokenId = "tok_abcdefghijkl";
 
+/** The admin key the fake Worker accepts for board management. */
+export const adminKey = "admin-key-0123456789abcdef";
+
+export const ownerToken = `bbr_${"o".repeat(43)}`;
+
 export type BoardMode = {
   rateLimited?: boolean;
   garbled?: boolean;
@@ -27,6 +32,7 @@ function failure(status: number, code: string, reason: string, message: string):
 export async function startFakeBoard() {
   const calls: BoardCall[] = [];
   let mode: BoardMode = {};
+  const boards = new Map<string, { id: string; name: string }>();
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -48,6 +54,58 @@ export async function startFakeBoard() {
         body,
         auth: request.headers.get("authorization"),
       });
+
+      // A self-hosted Worker's board management, with its admin key.
+      const admin = /^\/v1\/boards(?:\/([a-z0-9-]+))?$/.exec(url.pathname);
+
+      if (admin) {
+        if (request.headers.get("authorization") !== `Bearer ${adminKey}`)
+          return failure(401, "UNAUTHORIZED", "bad_admin_key", "That admin key is wrong.");
+
+        if (request.method === "GET" && !admin[1])
+          return reply({
+            ok: true,
+            data: [...boards.values()].map(({ id, name }) => ({
+              id,
+              name,
+              createdAt: 1,
+              archivedAt: null,
+            })),
+          });
+
+        if (request.method === "POST" && !admin[1]) {
+          // SAFETY: beachbar's admin client sends { name, owner }.
+          const { name, owner } = body as { name: string; owner: string };
+          const id = `b_${name.replaceAll("-", "")}`;
+
+          boards.set(name, { id, name });
+
+          return reply({
+            ok: true,
+            data: {
+              id,
+              name,
+              createdAt: 1,
+              archivedAt: null,
+              owner: {
+                id: "tok_ownerownerown",
+                agent: owner,
+                role: "owner",
+                createdAt: 1,
+                expiresAt: null,
+                revokedAt: null,
+                token: ownerToken,
+              },
+            },
+          });
+        }
+
+        if (request.method === "DELETE" && admin[1]) {
+          boards.delete(admin[1]);
+
+          return reply({ ok: true, data: null });
+        }
+      }
 
       if (request.method === "POST" && path === "/tokens") {
         if (mode.rateLimited)
@@ -105,6 +163,7 @@ export async function startFakeBoard() {
     reset() {
       mode = {};
       calls.length = 0;
+      boards.clear();
     },
     stop: () => server.stop(true),
   };

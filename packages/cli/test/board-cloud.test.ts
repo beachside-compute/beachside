@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { hostedBoardUrl, sameOrg } from "../src/board-cloud";
-import { startFakeBoard } from "./fake-board";
+import { adminKey, ownerToken, startFakeBoard } from "./fake-board";
 
 // `beachside board` and `create --board` while signed in: the org's boards through a stand-in
 // Beachside Cloud, with the board itself served by the fake beachbar Worker.
@@ -26,6 +26,9 @@ let provider: Awaited<ReturnType<typeof startFakeProviderServer>>;
 let board: Awaited<ReturnType<typeof startFakeBoard>>;
 let cloud: ReturnType<typeof Bun.serve>;
 let revokeGone = false;
+
+/** Boards a test created through the stand-in cloud. */
+const created = new Set<string>();
 
 /** Where the cloud says the board is served, when a test moves it. */
 let servedAt: string | null = null;
@@ -115,6 +118,8 @@ beforeAll(async () => {
         // SAFETY: the CLI sends { name }.
         const { name } = body as { name: string };
 
+        created.add(name);
+
         return Response.json({ ...info, id: "b_bbbbbbbbbbbbbbbbbbbb", name }, { status: 201 });
       }
 
@@ -122,7 +127,7 @@ beforeAll(async () => {
       const key = match?.[1];
       const tail = match?.[2] ?? "";
 
-      if (key !== "fix-auth" && key !== boardId)
+      if (key !== "fix-auth" && key !== boardId && !(key && created.has(key)))
         return failure(404, "board_not_found", "There is no such board.");
 
       if (request.method === "GET" && tail === "")
@@ -211,6 +216,7 @@ beforeEach(async () => {
   calls.length = 0;
   revokeGone = false;
   servedAt = null;
+  created.clear();
   dir = await mkdtemp(join(root, "case-"));
   await writeConfig("org_alpha");
 });
@@ -379,6 +385,33 @@ test("create --board refuses a person's name and an org board that does not exis
   expect(await sandboxEnv()).toEqual({});
 });
 
+test("create --board --create-board makes a missing org board first", async () => {
+  const made = await cli([
+    "create",
+    "--name",
+    "w",
+    "--prepared",
+    "fake-starter",
+    "--board",
+    "fresh",
+    "--create-board",
+    "--json",
+  ]);
+
+  expect(made.code, made.stderr).toBe(0);
+  expect(cloudCalls()).toEqual([
+    "POST /api/orgs/org_alpha/boards/fresh/tokens",
+    "POST /api/orgs/org_alpha/boards",
+    "POST /api/orgs/org_alpha/boards/fresh/tokens",
+  ]);
+  expect(await sandboxEnv()).toMatchObject({ BEACHBAR_TOKEN: agentToken });
+
+  const flagAlone = await cli(["create", "--name", "w2", "--create-board"]);
+
+  expect(flagAlone.code).toBe(2);
+  expect(flagAlone.stderr).toContain("--create-board needs --board");
+});
+
 test("a recorded org board token is revoked only through the org that issued it", async () => {
   const make = (name: string) =>
     cli(["create", "--name", name, "--prepared", "fake-starter", "--board", "fix-auth"]);
@@ -528,13 +561,17 @@ test("board token mint, ls and revoke work on the org board", async () => {
       ["board", "token", "mint", "a", "--board", "fix-auth", "--role", "owner"],
       "not an agent role",
     ],
-    [["board", "token", "ls", "--board", "fix-auth", "--server", "prod"], "--server"],
   ] as const) {
     const refused = await cli([...args]);
 
     expect(refused.code, refused.stderr).toBe(2);
     expect(refused.stderr).toContain(message);
   }
+
+  const unknown = await cli(["board", "token", "ls", "--board", "fix-auth", "--server", "prod"]);
+
+  expect(unknown.code).toBe(3);
+  expect(unknown.stderr).toContain("No self-hosted beachbar server named prod");
 });
 
 test("board tui and agent commands run as the person, and the session token is revoked after", async () => {
@@ -618,18 +655,203 @@ test("board set and guard change the org board's settings through the cloud", as
 });
 
 test("words with no org board equivalent fail and say so", async () => {
-  for (const args of [
-    ["board", "use", "fix-auth"],
-    ["board", "token", "renew", agentTokenId, "--board", "fix-auth"],
-    ["board", "mcp"],
-  ]) {
-    const refused = await cli(args);
+  const renew = await cli(["board", "token", "renew", agentTokenId, "--board", "fix-auth"]);
 
-    expect(refused.code, refused.stderr).toBe(4);
-    expect(refused.stderr).toContain("no equivalent for Beachside Cloud org boards");
-  }
+  expect(renew.code, renew.stderr).toBe(4);
+  expect(renew.stderr).toContain("no equivalent for Beachside Cloud org boards");
 
+  const login = await cli(["board", "login"]);
+
+  expect(login.code).toBe(4);
+  expect(login.stderr).toContain("beachside board server add");
   expect(calls).toEqual([]);
+  expect(board.calls).toEqual([]);
+});
+
+test("board use saves only the board's name, and later commands use it", async () => {
+  const used = await cli(["board", "use", "fix-auth"]);
+
+  expect(used.code, used.stderr).toBe(0);
+  expect(JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board).toEqual({
+    defaultBoard: "fix-auth",
+  });
+
+  const listed = await cli(["board", "token", "ls"]);
+
+  expect(listed.code, listed.stderr).toBe(0);
+  expect(cloudCalls()).toEqual([`GET /api/orgs/org_alpha/boards/fix-auth`, `GET ${tokens}`]);
+
+  const missing = await cli(["board", "use", "no-such-board"]);
+
+  expect(missing.code).toBe(3);
+
+  const ls = await cli(["board", "ls", "--json"]);
+
+  expect(JSON.parse(ls.stdout).data.boards).toEqual([
+    expect.objectContaining({ name: "fix-auth", source: "cloud", current: true }),
+  ]);
+});
+
+test("board mcp mints an agent token and prints a ready .mcp.json", async () => {
+  const mcp = await cli([
+    "board",
+    "mcp",
+    "reviewer",
+    "--board",
+    "fix-auth",
+    "--role",
+    "observer",
+    "--ttl",
+    "8h",
+    "--json",
+  ]);
+
+  expect(mcp.code, mcp.stderr).toBe(0);
+  const { data } = JSON.parse(mcp.stdout);
+  const url = board.hostedUrl("alpha", boardId);
+
+  expect(data.mcpJson.mcpServers.beachbar).toEqual({
+    type: "http",
+    url: `${url}/mcp`,
+    headers: { Authorization: `Bearer ${agentToken}` },
+  });
+  expect(data.env).toEqual({ BEACHBAR_URL: url, BEACHBAR_TOKEN: agentToken });
+  expect(calls[0]?.body).toEqual({ agent: "reviewer", role: "observer", ttlSeconds: 28_800 });
+
+  const plain = await cli(["board", "mcp", "--board", "fix-auth"]);
+
+  expect(plain.code, plain.stderr).toBe(0);
+  expect(plain.stdout).toContain("Bearer $BEACHBAR_TOKEN");
+});
+
+test("an agent's own board token wins for board operations, and Cloud still mints for workers", async () => {
+  const lead = `bbr_${"l".repeat(43)}`;
+
+  const own = {
+    BEACHBAR_URL: board.url("b_lead"),
+    BEACHBAR_TOKEN: lead,
+    BEACHBAR_BOARD: "fix-auth",
+  };
+
+  const agents = await cli(["board", "agents", "--json"], own);
+
+  expect(agents.code, agents.stderr).toBe(0);
+  expect(board.calls.at(-1)).toMatchObject({ path: "/agents", auth: `Bearer ${lead}` });
+  expect(calls).toEqual([]);
+
+  const minted = await cli(["board", "token", "mint", "worker-1", "--board", "fix-auth"], own);
+
+  expect(minted.code, minted.stderr).toBe(0);
+  expect(cloudCalls()).toEqual([`POST ${tokens}`]);
+});
+
+test("a self-hosted server works beside a Cloud sign-in, without logging out", async () => {
+  const env = { BEACHBAR_ADMIN_KEY: adminKey };
+  const origin = new URL(board.url("b_x")).origin;
+
+  const added = await cli(
+    ["board", "server", "add", "local", "--url", origin, "--admin-key", "env:BEACHBAR_ADMIN_KEY"],
+    env,
+  );
+
+  expect(added.code, added.stderr).toBe(0);
+
+  const created = await cli(["board", "create", "test", "--server", "local"], env);
+
+  expect(created.code, created.stderr).toBe(0);
+
+  const config = JSON.parse(await readFile(join(dir, "beachside.json"), "utf8"));
+
+  expect(config.board.servers.local).toEqual({ url: origin, adminKey: "env:BEACHBAR_ADMIN_KEY" });
+  expect(config.board.saved.test).toMatchObject({
+    server: "local",
+    url: board.url("b_test"),
+    agent: "owner",
+  });
+  // Signed in, a self-hosted board never becomes the default by itself.
+  expect(config.board.default).toBeUndefined();
+
+  const listed = await cli(
+    ["board", "token", "ls", "--board", "test", "--server", "local", "--json"],
+    env,
+  );
+
+  expect(listed.code, listed.stderr).toBe(0);
+  expect(board.calls.at(-1)).toMatchObject({ path: "/tokens", auth: `Bearer ${ownerToken}` });
+
+  const ls = await cli(["board", "ls", "--json"], env);
+  const sources = JSON.parse(ls.stdout).data.boards.map((row: { source: string }) => row.source);
+
+  expect(sources).toEqual(["cloud", "local"]);
+
+  // Cloud is still the default, so the org's board is reached as before.
+  calls.length = 0;
+  expect((await cli(["board", "token", "ls", "--board", "fix-auth"], env)).code).toBe(0);
+  expect(cloudCalls()).toEqual([`GET ${tokens}`]);
+
+  const removed = await cli(["board", "rm", "test", "--server", "local", "--yes"], env);
+
+  expect(removed.code, removed.stderr).toBe(0);
+  expect(
+    JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board.saved,
+  ).toBeUndefined();
+});
+
+test("a self-hosted board stays on its server: use, ls --server cloud and server rm", async () => {
+  const env = { BEACHBAR_ADMIN_KEY: adminKey };
+  const origin = new URL(board.url("b_x")).origin;
+  const read = async () => JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board;
+
+  await cli(
+    ["board", "server", "add", "prod", "--url", origin, "--admin-key", "env:BEACHBAR_ADMIN_KEY"],
+    env,
+  );
+  expect((await cli(["board", "create", "api-backend", "--server", "prod"], env)).code).toBe(0);
+
+  const used = await cli(["board", "use", "api-backend", "--server", "prod"], env);
+
+  expect(used.code, used.stderr).toBe(0);
+  expect(await read()).toMatchObject({ default: "prod", defaultBoard: "api-backend" });
+
+  const cloudOnly = await cli(["board", "ls", "--server", "cloud", "--json"], env);
+
+  const sources = JSON.parse(cloudOnly.stdout).data.boards.map(
+    (row: { source: string }) => row.source,
+  );
+
+  expect(sources).toEqual(["cloud"]);
+
+  const refused = await cli(["board", "server", "rm", "prod"], env);
+
+  expect(refused.code).toBe(2);
+  expect(refused.stderr).toContain("api-backend");
+
+  expect((await cli(["board", "server", "rm", "prod", "--yes"], env)).code).toBe(0);
+
+  const after = await read();
+
+  expect(after.servers).toBeUndefined();
+  expect(after.saved).toBeUndefined();
+  expect(after.default).toBeUndefined();
+  expect(after.defaultBoard).toBeUndefined();
+});
+
+test("a server URL edited to plain http is refused before any key is sent", async () => {
+  await writeFile(
+    join(dir, "beachside.json"),
+    JSON.stringify({
+      board: {
+        servers: { prod: { url: "http://bar.example.com", adminKey: "env:BEACHBAR_ADMIN_KEY" } },
+      },
+    }),
+  );
+
+  const result = await cli(["board", "usage", "--server", "prod"], {
+    BEACHBAR_ADMIN_KEY: adminKey,
+  });
+
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toContain("not HTTPS");
   expect(board.calls).toEqual([]);
 });
 

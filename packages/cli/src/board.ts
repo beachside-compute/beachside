@@ -19,7 +19,29 @@ import {
   type CloudBoardAuth,
   type CloudBoardDetail,
   type CloudBoardToken,
+  type CloudMintRequest,
 } from "./board-cloud";
+import {
+  adminKey,
+  type Backend,
+  beachbar,
+  beachbarFailure,
+  type BoardServer,
+  chosenBoard,
+  CLOUD,
+  createSelfHostedBoard,
+  legacyNote,
+  ownerToken,
+  parseStrict,
+  removeSelfHostedBoard,
+  resolveBackend,
+  type SavedBoard,
+  savedBoard,
+  selfHosted,
+  serverCommand,
+  storeOption,
+  useBackend,
+} from "./board-local";
 import type { Flags } from "./commands";
 import { CliError, registerSecret, usage } from "./output";
 import { renderRows } from "./profiles";
@@ -28,14 +50,15 @@ import type { SandboxBoardRecord, SandboxRecord } from "./store";
 import { parseDuration } from "./units";
 
 /**
- * `beachside board ...` and `create --board` have two homes. Signed in to Beachside Cloud, they use
- * the org's hosted boards through the cloud API, with nothing saved to disk. Signed out, they use
- * beachbar's library, which reads the owner's beachbar config, so self-hosted boards and owner
- * tokens stay in one place: `~/.config/beachbar/config.json`.
+ * `beachside board ...` and `create --board` reach three kinds of board. An agent's own board in
+ * BEACHBAR_URL and BEACHBAR_TOKEN always wins for board operations, so an agent shell is never
+ * taken over by a Cloud sign-in. Otherwise `--server`, then `board.default`, then the signed-in
+ * Beachside Cloud org, then the self-hosted servers in beachside.json (see board-local.ts) choose.
+ * Board operations run beachbar's own CLI in this process, under the `beachside board` prefix.
  */
 
-/** beachbar's board-management words; `beachside board create x` is `beachbar board create x`. */
-const boardActions = ["create", "ls", "show", "use", "archive", "rm", "set", "guard"] as const;
+/** beachbar's board-management words that run as `beachbar board <word>`. */
+const boardActions = ["show", "archive", "set", "guard"] as const;
 
 /** beachbar's global flags that take a value, which may come before the command word. */
 const valueFlags = new Set(["--board", "--sub", "--server"]);
@@ -63,6 +86,8 @@ export type BoardRequest = {
   /** The token's identity on the board; the sandbox name unless --board-agent names one. */
   agent?: string;
   ttlSeconds: number;
+  /** Create the board first when it does not exist yet (`--create-board`). */
+  createBoard: boolean;
 };
 
 /** `--board`, `--board-role`, `--board-agent`, `--board-ttl` from create, or null without --board. */
@@ -71,7 +96,10 @@ export function boardRequest(
   lifetimeSeconds: number | undefined,
 ): BoardRequest | null {
   const board = flags.string("board");
-  const related = ["board-role", "board-agent", "board-ttl"].find((name) => flags.has(name));
+
+  const related = ["board-role", "board-agent", "board-ttl", "create-board"].find((name) =>
+    flags.has(name),
+  );
 
   if (board === undefined) {
     if (related) throw usage(`--${related} needs --board <name>`);
@@ -113,63 +141,17 @@ export function boardRequest(
     role: z.enum(boardRoles).parse(role),
     ...(agent !== undefined && { agent }),
     ttlSeconds,
+    createBoard: flags.bool("create-board"),
   };
 }
 
 type Beachbar = typeof import("@beachside/beachbar");
 
-type BoardFailure = InstanceType<Beachbar["BoardError"]>;
-
-/** beachbar's library, loaded only by the commands that use a board. */
-async function beachbar(): Promise<Beachbar> {
-  try {
-    return await import("@beachside/beachbar");
-  } catch (cause) {
-    throw new CliError(
-      "BEACHBAR_NOT_INSTALLED",
-      `Cannot load beachbar, which \`beachside board\` and \`create --board\` use: ${cause instanceof Error ? cause.message : String(cause)}`,
-      "reinstall the Beachside CLI; @beachside/beachbar ships with it",
-    );
-  }
-}
-
-/** beachbar's error codes as Beachside's, so exit codes and `--retry` mean the same thing. */
-const codes = new Map([
-  ["UNAUTHORIZED", "UNAUTHENTICATED"],
-  ["NOT_FOUND", "NOT_FOUND"],
-  ["FORBIDDEN", "FORBIDDEN"],
-  ["RATE_LIMITED", "RATE_LIMIT"],
-  ["UNAVAILABLE", "UNAVAILABLE"],
-  ["INVALID", "INVALID_ARGUMENT"],
-  ["CONFLICT", "CONFLICT"],
-]);
-
-/** A beachbar error, as a Beachside error with its first hint. */
-function failed(lib: Beachbar, cause: unknown, what: string): CliError {
-  if (!(cause instanceof lib.BoardError))
-    return new CliError(
-      "BEACHBAR_FAILED",
-      `${what} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-    );
-
-  const code = codes.get(cause.code) ?? "BEACHBAR_FAILED";
-
-  return new CliError(
-    code,
-    `${what}: ${cause.message}`,
-    cause.next[0],
-    undefined,
-    "rejected",
-    undefined,
-    code === "RATE_LIMIT" || code === "UNAVAILABLE",
-  );
-}
-
 /**
  * True when the board answered with an error, so the write did not happen. beachbar reports
  * anything without a clear answer (unreachable, a garbled reply, a dropped socket) as UNAVAILABLE.
  */
-function rejected(lib: Beachbar, cause: unknown): cause is BoardFailure {
+function rejected(lib: Beachbar, cause: unknown): boolean {
   return cause instanceof lib.BoardError && cause.code !== "UNAVAILABLE";
 }
 
@@ -177,6 +159,22 @@ export type AcquiredBoardToken = {
   env: Record<(typeof boardEnv)[number], string>;
   record: SandboxBoardRecord;
 };
+
+/** Whether to create a board that does not exist: `--create-board`, or a yes at a terminal. */
+async function shouldCreate(session: Session, request: BoardRequest): Promise<boolean> {
+  if (request.createBoard) return true;
+
+  if (!session.ctx.terminal || session.ctx.out.json) return false;
+
+  const prompts = await import("@clack/prompts");
+
+  const answer = await prompts.confirm({
+    message: `Board ${request.board} does not exist. Create it?`,
+    initialValue: true,
+  });
+
+  return answer === true;
+}
 
 /** Mint a board token for a sandbox, before the sandbox exists. */
 export async function mintBoardToken(
@@ -192,27 +190,36 @@ export async function mintBoardToken(
       "name the sandbox's identity on the board with --board-agent <name>",
     );
 
-  const auth = await cloudBoardAuth(session);
+  const backend = await resolveBackend(session);
 
-  if (auth) return await mintOrgBoardToken(session, auth, request, agent);
+  if (backend.kind === "cloud")
+    return await mintOrgBoardToken(session, backend.auth, request, agent);
 
   const lib = await beachbar();
   const what = `minting a token on board ${request.board}`;
-
-  let opened: ReturnType<Beachbar["openSavedBoard"]>;
+  let saved: SavedBoard;
 
   try {
-    opened = lib.openSavedBoard(session.ctx.env, request.board);
+    saved = await savedBoard(session, backend, request.board);
   } catch (cause) {
-    throw failed(lib, cause, what);
+    if (
+      !(cause instanceof CliError && cause.code === "NOT_FOUND") ||
+      !backend.server ||
+      !(await shouldCreate(session, request))
+    )
+      throw cause;
+
+    await createSelfHostedBoard(session, backend.server, request.board, "owner", false);
+    saved = await savedBoard(session, backend, request.board);
   }
 
-  let minted: Awaited<ReturnType<typeof opened.client.mint>>;
+  const client = new lib.BoardClient(saved.url, await ownerToken(session, saved), null);
+  let minted: Awaited<ReturnType<typeof client.mint>>;
 
   try {
-    minted = await opened.client.mint(agent, request.role, request.ttlSeconds);
+    minted = await client.mint(agent, request.role, request.ttlSeconds);
   } catch (cause) {
-    if (rejected(lib, cause)) throw failed(lib, cause, what);
+    if (rejected(lib, cause)) throw beachbarFailure(lib, cause, what);
 
     throw new CliError(
       "BEACHBAR_FAILED",
@@ -226,13 +233,11 @@ export async function mintBoardToken(
   // The token is a credential: nothing the CLI prints may carry it.
   registerSecret(minted.token);
 
-  const url = opened.saved.url;
-
   return {
-    env: { BEACHBAR_URL: url, BEACHBAR_TOKEN: minted.token },
+    env: { BEACHBAR_URL: saved.url, BEACHBAR_TOKEN: minted.token },
     record: {
       board: request.board,
-      url,
+      url: saved.url,
       tokenId: minted.id,
       agent: minted.agent,
       role: minted.role,
@@ -254,12 +259,29 @@ async function mintOrgBoardToken(
       "name the sandbox's identity on the board with --board-agent <name>",
     );
 
-  const minted = await mintCloudBoardToken(session, auth, request.board, {
-    kind: "agent",
-    agent,
-    role: request.role,
-    ttlSeconds: request.ttlSeconds,
-  });
+  const mint = () =>
+    mintCloudBoardToken(session, auth, request.board, {
+      kind: "agent",
+      agent,
+      role: request.role,
+      ttlSeconds: request.ttlSeconds,
+    });
+
+  let minted: Awaited<ReturnType<typeof mint>>;
+
+  try {
+    minted = await mint();
+  } catch (cause) {
+    if (
+      !(cause instanceof CloudBoardError && cause.reason === "board_not_found") ||
+      !(await shouldCreate(session, request))
+    )
+      throw cause;
+
+    await createCloudBoard(session, auth, request.board);
+    session.ctx.out.note(`created board ${request.board} in your org`);
+    minted = await mint();
+  }
 
   return {
     env: { BEACHBAR_URL: minted.url, BEACHBAR_TOKEN: minted.token },
@@ -276,7 +298,7 @@ async function mintOrgBoardToken(
 
 /**
  * Revoke a token on the org board that issued it. The record's URL names the org; a token minted
- * in another org, or while signed in, is never revoked through beachbar's config.
+ * in another org, or while signed in, is never revoked through a self-hosted board.
  */
 async function revokeOrgBoardToken(
   session: Session,
@@ -336,26 +358,28 @@ export async function revokeBoardToken(
   if (hosted) return await revokeOrgBoardToken(session, record, hosted);
 
   const lib = await beachbar();
-  let opened: ReturnType<Beachbar["openSavedBoard"]>;
+  const saved = (await selfHosted(session)).saved.get(record.board);
 
-  try {
-    opened = lib.openSavedBoard(session.ctx.env, record.board);
-  } catch (cause) {
-    throw failed(lib, cause, `finding board ${record.board}`);
-  }
+  if (!saved)
+    throw new CliError(
+      "NOT_FOUND",
+      `no saved self-hosted board named ${record.board}, which issued token ${record.tokenId}`,
+    );
 
-  if (opened.saved.url.replace(/\/+$/, "") !== record.url.replace(/\/+$/, ""))
+  if (saved.url.replace(/\/+$/, "") !== record.url.replace(/\/+$/, ""))
     throw new CliError(
       "CONFLICT",
       `the saved board ${record.board} is not the board at ${record.url} that issued token ${record.tokenId}`,
     );
 
   try {
-    await opened.client.revoke(record.tokenId);
+    await new lib.BoardClient(saved.url, await ownerToken(session, saved), null).revoke(
+      record.tokenId,
+    );
   } catch (cause) {
     if (cause instanceof lib.BoardError && cause.reason === "token_not_found") return;
 
-    throw failed(lib, cause, `revoking token ${record.tokenId} on board ${record.board}`);
+    throw beachbarFailure(lib, cause, `revoking token ${record.tokenId} on board ${record.board}`);
   }
 }
 
@@ -406,35 +430,73 @@ function wordIndex(args: readonly string[]): number {
   return index;
 }
 
-/**
- * `tui [<board>]` is beachbar's `watch`, the board's terminal UI; a board named after it becomes
- * `--board <board>`.
- */
+/** `tui [<board>]` names its board as a word; beachbar takes `--board <board>`. */
 function tuiArguments(args: readonly string[], index: number): string[] {
   const named = args[index + 1];
-  const board = named !== undefined && !named.startsWith("-") ? named : undefined;
+
+  const board =
+    named !== undefined && !named.startsWith("-") && named !== "navigate" ? named : undefined;
 
   return [
     ...args.slice(0, index),
-    "watch",
+    "tui",
     ...(board === undefined ? [] : ["--board", board]),
     ...args.slice(index + (board === undefined ? 1 : 2)),
   ];
 }
 
-/** beachbar's arguments for `beachside board <args>`. */
+/** beachbar's arguments for `beachside board <args>`: `set`, `guard`, `show`, `archive` are `board <word>`. */
 export function beachbarArguments(args: readonly string[], json: boolean): string[] {
   const index = wordIndex(args);
   const first = args[index];
 
   const words =
-    first === "tui"
-      ? tuiArguments(args, index)
-      : first !== undefined && boardActions.some((action) => action === first)
-        ? [...args.slice(0, index), "board", ...args.slice(index)]
-        : [...args];
+    first !== undefined && boardActions.some((action) => action === first)
+      ? [...args.slice(0, index), "board", ...args.slice(index)]
+      : [...args];
 
   return json ? ["--json", ...words] : words;
+}
+
+/** The board and server a command names, and its arguments without them. */
+type Target = { board?: string; server?: string; args: string[] };
+
+/** Splits `--board`, `--server` (and `--name=value` forms) out of the arguments. */
+function targetFlags(args: readonly string[]): Target {
+  const found: Target = { args: [] };
+
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    const name = arg === "--board" || arg === "--server" ? arg.slice(2) : undefined;
+    const inline = /^--(board|server)=(.*)$/.exec(arg);
+
+    if (name === "board" || name === "server") {
+      const value = args[++index];
+
+      if (value === undefined || value.startsWith("-")) throw usage(`--${name} needs a name`);
+      found[name] = value;
+    } else if (inline) {
+      const key = inline[1] === "board" ? "board" : "server";
+
+      if (!inline[2]) throw usage(`--${key} needs a name`);
+      found[key] = inline[2];
+    } else found.args.push(arg);
+  }
+
+  return found;
+}
+
+/** Settings every beachbar run gets: the command prefix, the tui theme, and no beachbar config. */
+async function host(session: Session, watchScopeKey?: string) {
+  const theme = (await selfHosted(session)).settings.tui?.theme ?? null;
+
+  return {
+    commandPrefix: "beachside board",
+    config: {
+      load: () => ({ servers: {}, boards: {}, currentBoard: null, watch: { theme } }),
+    },
+    ...(watchScopeKey !== undefined && { watchScopeKey }),
+  };
 }
 
 /** beachbar's CLI in this process, with `env` as its environment. */
@@ -442,72 +504,522 @@ async function runBeachbar(
   session: Session,
   args: string[],
   env: Session["ctx"]["env"],
+  watchScopeKey?: string,
 ): Promise<number> {
   const lib = await beachbar();
 
-  return await lib.run(args, env, {
-    out: (text) => process.stdout.write(`${text}\n`),
-    err: (text) => process.stderr.write(`${text}\n`),
-    stdin: async () => {
-      const parts: Uint8Array[] = [];
+  return await lib.run(
+    args,
+    { ...env, BEACHBAR_CONFIG: undefined },
+    {
+      out: (text) => process.stdout.write(`${text}\n`),
+      err: (text) => process.stderr.write(`${text}\n`),
+      stdin: async () => {
+        const parts: Uint8Array[] = [];
 
-      for await (const chunk of session.ctx.stdin()) parts.push(chunk);
+        for await (const chunk of session.ctx.stdin()) parts.push(chunk);
 
-      return Buffer.concat(parts).toString("utf8");
+        return Buffer.concat(parts).toString("utf8");
+      },
     },
-  });
-}
-
-/**
- * `beachside board ...`. Signed in to Beachside Cloud, it works on the org's boards (see
- * `orgBoardCommand`). Signed out, it runs beachbar's own CLI in this process with the same
- * arguments, so the board's commands, help and `watch` work unchanged. Board management words
- * (`create`, `ls`, `guard`, ...) are `beachbar board <word>`, `tui` is `watch`, and everything else
- * is passed as it is.
- */
-export async function boardCommand(session: Session, flags: Flags): Promise<number> {
-  if (!flags.positionals.length) return await runBeachbar(session, ["help"], session.ctx.env);
-
-  // Help and the other words that need no board work whether or not the sign-in resolves.
-  if (localWords.has(flags.positionals[wordIndex(flags.positionals)] ?? ""))
-    return await runBeachbar(
-      session,
-      beachbarArguments(flags.positionals, session.ctx.out.json),
-      session.ctx.env,
-    );
-
-  const auth = await cloudBoardAuth(session);
-
-  if (auth) return await orgBoardCommand(session, auth, flags.positionals);
-
-  if (flags.positionals[wordIndex(flags.positionals)] === "usage")
-    throw new CliError(
-      "UNSUPPORTED",
-      "`beachside board usage` reports a Beachside Cloud org's board usage, and this CLI is not signed in",
-      "run `beachside login` to use your org's boards",
-    );
-
-  return await runBeachbar(
-    session,
-    beachbarArguments(flags.positionals, session.ctx.out.json),
-    session.ctx.env,
+    await host(session, watchScopeKey),
   );
 }
 
 /** beachbar's words that need no board, run as they are. */
-const localWords = new Set(["help", "guide", "version", "schema"]);
+const localWords = new Set(["help", "guide", "version", "schema", "skill", "integrations"]);
+
+/** Words that act on one board with a board token: the agent's own board comes first. */
+const boardOps = new Set([
+  "status",
+  "inbox",
+  "read",
+  "post",
+  "reply",
+  "dm",
+  "wait",
+  "tail",
+  "search",
+  "agents",
+  "channel",
+  "task",
+  "delete",
+  "tui",
+  "doctor",
+  "export",
+  "mcp",
+]);
+
+/** Every word `beachside board` takes first. */
+const knownWords = new Set([
+  ...localWords,
+  ...boardOps,
+  ...boardActions,
+  "server",
+  "use",
+  "ls",
+  "board",
+  "login",
+  "completion",
+  "create",
+  "rm",
+  "usage",
+  "token",
+]);
+
+/** Whether `tui` will draw interactively, so it needs OpenTUI (and, under Node, a relaunch). */
+function interactiveTui(session: Session, args: readonly string[]): boolean {
+  return (
+    !args.includes("--once") &&
+    session.ctx.env.TERM !== "dumb" &&
+    process.stdout.isTTY === true &&
+    process.stdin.isTTY === true
+  );
+}
+
+/**
+ * `beachside board ...`: one board CLI for Beachside Cloud org boards and self-hosted beachbar
+ * Workers. See the comment at the top of this file for how the board is chosen.
+ */
+export async function boardCommand(session: Session, flags: Flags): Promise<number> {
+  const given = [...flags.positionals, ...(flags.rest ? ["--", ...flags.rest] : [])];
+  const json = session.ctx.out.json;
+
+  if (!given.length) return await runBeachbar(session, ["help"], session.ctx.env);
+
+  const at = wordIndex(given);
+  const all = given[at] === "tui" ? tuiArguments(given, at) : given;
+  const target = targetFlags(all);
+  const args = target.args;
+  const index = wordIndex(args);
+  const word = args[index] ?? "";
+  const second = args[index + 1];
+  const env = session.ctx.env;
+
+  // Words that need no board work whether or not a sign-in or server resolves.
+  if (localWords.has(word) && !(word === "integrations" && second === "send-output"))
+    return await runBeachbar(session, beachbarArguments(args, json), env);
+
+  if (!knownWords.has(word))
+    throw usage(`unknown board command: ${word}`, "list them with `beachside board help`");
+
+  if (word === "server")
+    return await serverCommand(session, [
+      ...args.slice(index + 1),
+      ...(target.server ? ["--server", target.server] : []),
+    ]);
+
+  if (word === "use") return await useCommand(session, args.slice(index + 1), target);
+
+  if (word === "ls" || (word === "board" && second === "saved"))
+    return await listBoards(session, args.slice(index + (word === "ls" ? 1 : 2)), target.server);
+
+  if (word === "login")
+    throw new CliError(
+      "UNSUPPORTED",
+      "`beachside board login` is `beachside board server add` here",
+      "run `beachside board server add <name> --url <origin> --admin-key <ref|->`",
+    );
+
+  if (word === "completion")
+    throw usage(
+      "`beachside completion <shell>` completes every beachside command, boards included",
+    );
+
+  if (word === "tui" && second === "navigate") return await navigateTui(session, args, target);
+
+  // An agent's own board: BEACHBAR_URL and BEACHBAR_TOKEN, unless the command names another.
+  const mintsForAgent = word === "mcp" && second !== undefined && !second.startsWith("-");
+
+  if (
+    boardOps.has(word) &&
+    !mintsForAgent &&
+    !target.board &&
+    !target.server &&
+    env.BEACHBAR_URL &&
+    env.BEACHBAR_TOKEN
+  )
+    return await runBeachbar(session, beachbarArguments(args, json), {
+      ...env,
+      BEACHBAR_BOARD: undefined,
+    });
+
+  const backend = await resolveBackend(session, target.server);
+
+  if (backend.kind === "cloud")
+    return await orgBoardCommand(session, backend.auth, args, target.board);
+
+  return await selfHostedCommand(session, backend, args, target.board);
+}
+
+/** `board use cloud | --server <name> | <board> [--server <name>]`. */
+async function useCommand(
+  session: Session,
+  rest: readonly string[],
+  target: Target,
+): Promise<number> {
+  const name = rest[0] ?? target.board;
+
+  if (rest.length > 1) throw usage("board use takes one name: cloud, or a board");
+
+  if (name === CLOUD && !target.server) return await useBackend(session, CLOUD, undefined);
+
+  if (name === undefined) {
+    if (!target.server)
+      throw usage(
+        "board use needs a board, `cloud`, or --server <name>",
+        "for example `beachside board use api-backend` or `beachside board use --server local`",
+      );
+
+    return await useBackend(session, target.server, undefined);
+  }
+
+  if (!boardName.test(name))
+    throw usage(`${name} is not a board name: 1-48 lowercase letters, digits or '-'`);
+
+  const backend = await resolveBackend(session, target.server);
+
+  // The board must exist where it will be used, so a typo fails now and not on the next command.
+  if (backend.kind === "cloud") await showCloudBoard(session, backend.auth, name);
+  else await savedBoard(session, backend, name);
+
+  // Save where the board was found, so the next command resolves to the same backend.
+  const local = await selfHosted(session);
+  const savedOn = local.saved.get(name)?.server;
+
+  const home =
+    backend.kind === "cloud"
+      ? target.server
+      : (backend.server?.name ?? (savedOn && local.servers.has(savedOn) ? savedOn : undefined));
+
+  return await useBackend(session, home, name);
+}
+
+type BoardRow = {
+  name: string;
+  source: string;
+  id: string;
+  state: "active" | "archived" | "saved";
+  current: boolean;
+  url?: string;
+  agent?: string;
+  messages?: number;
+  reads?: number;
+};
+
+/**
+ * `board ls`: the Cloud org's boards (when signed in) and the self-hosted boards saved here, with
+ * the server each is on. `--server <name>` lists every board on that server instead.
+ */
+async function listBoards(
+  session: Session,
+  rest: readonly string[],
+  server?: string,
+): Promise<number> {
+  if (rest.length) throw usage("board ls takes no arguments");
+  const local = await selfHosted(session);
+  const backend = await resolveBackend(session, server);
+
+  const current = await chosenBoard(
+    session,
+    undefined,
+    backend ?? { kind: "server", server: null, explicit: false },
+  );
+
+  const rows: BoardRow[] = [];
+  const notes: string[] = [];
+
+  const onCloud = backend?.kind === "cloud";
+  const serverName = backend?.kind === "server" ? backend.server?.name : undefined;
+
+  if (server && server !== CLOUD) {
+    const lib = await beachbar();
+    const chosen = local.servers.get(server)!;
+    const admin = new lib.AdminClient(chosen.url, await adminKey(session, chosen));
+    let boards: Awaited<ReturnType<typeof admin.list>>;
+
+    try {
+      boards = await admin.list();
+    } catch (cause) {
+      throw beachbarFailure(lib, cause, `listing boards on ${server}`);
+    }
+
+    for (const board of boards) {
+      const saved = local.saved.get(board.name);
+
+      rows.push({
+        name: board.name,
+        source: server,
+        id: board.id,
+        state: board.archivedAt === null ? "active" : "archived",
+        current: current === board.name && saved?.server === server,
+        ...(saved && { url: saved.url, agent: saved.agent }),
+      });
+    }
+  } else {
+    // Signed in without a usable org is an error here too, never a quiet self-hosted list.
+    const auth = await cloudBoardAuth(session);
+
+    if (auth) {
+      const overview = await listCloudBoards(session, auth);
+
+      for (const board of overview.boards)
+        rows.push({
+          name: board.name,
+          source: CLOUD,
+          id: board.id,
+          state: board.archivedAt === null ? "active" : "archived",
+          current: onCloud && current === board.name,
+          messages: board.messages,
+          reads: board.reads,
+        });
+    }
+
+    for (const saved of server === CLOUD
+      ? []
+      : [...local.saved.values()].sort((a, b) => a.name.localeCompare(b.name)))
+      rows.push({
+        name: saved.name,
+        source: saved.server,
+        id: saved.id,
+        state: "saved",
+        current: !onCloud && current === saved.name && (!serverName || saved.server === serverName),
+        url: saved.url,
+        agent: saved.agent,
+      });
+  }
+
+  const note = legacyNote(local);
+
+  if (note) notes.push(note);
+
+  session.ctx.out.success(
+    { boards: rows },
+    [
+      rows.length
+        ? renderRows([
+            ["SOURCE", "NAME", "ID", "STATE", ""],
+            ...rows.map((row) => [
+              row.source,
+              row.name,
+              row.id,
+              row.state,
+              row.current ? "current" : "",
+            ]),
+          ])
+        : "no boards; create one with `beachside board create <name>` (add --server <name> for a self-hosted Worker)",
+      ...notes.map((line) => `note: ${line}`),
+    ].join("\n"),
+  );
+
+  return 0;
+}
+
+/**
+ * `tui navigate <rex-block-id>...`: points a running tui at a thread or view. It never mints a
+ * token: on Cloud it reads the board's URL and your name, which is how Cloud tuis are told apart.
+ */
+async function navigateTui(
+  session: Session,
+  args: readonly string[],
+  target: Target,
+): Promise<number> {
+  const env = session.ctx.env;
+  const json = session.ctx.out.json;
+
+  if (!target.board && !target.server && env.BEACHBAR_URL && env.BEACHBAR_TOKEN)
+    return await runBeachbar(session, beachbarArguments(args, json), env);
+
+  const backend = await resolveBackend(session, target.server);
+  const board = needBoard(await chosenBoard(session, target.board, backend), "tui navigate");
+
+  if (backend.kind === "cloud") {
+    const detail = await showCloudBoard(session, backend.auth, board);
+
+    return await runBeachbar(
+      session,
+      beachbarArguments(args, json),
+      // The token is never sent: navigation only reaches tuis on this machine.
+      { ...env, BEACHBAR_URL: detail.url, BEACHBAR_TOKEN: "-", BEACHBAR_BOARD: undefined },
+      `cloud:${detail.me.name}`,
+    );
+  }
+
+  const saved = await savedBoard(session, backend, board);
+
+  // As on Cloud, the owner token stays here: navigation only reaches tuis on this machine.
+  return await runBeachbar(
+    session,
+    beachbarArguments(args, json),
+    { ...env, BEACHBAR_URL: saved.url, BEACHBAR_TOKEN: "-", BEACHBAR_BOARD: undefined },
+    savedScope(saved),
+  );
+}
+
+/** The tui scope of a saved board, the same for `tui` and `tui navigate` whatever the token. */
+function savedScope(saved: SavedBoard): string {
+  return `server:${saved.server}:${saved.agent}`;
+}
+
+/** Self-hosted words the admin key answers. */
+const adminWords = new Set(["show", "archive", "usage"]);
+
+/**
+ * `beachside board ...` on a self-hosted server: `create` and `rm` keep beachside.json in step,
+ * `show`, `archive` and `usage` use the server's admin key, and the rest use the saved board's
+ * owner token. With nothing configured, an agent's BEACHBAR_URL and BEACHBAR_TOKEN still work.
+ */
+async function selfHostedCommand(
+  session: Session,
+  backend: Extract<Backend, { kind: "server" }>,
+  args: readonly string[],
+  boardFlag: string | undefined,
+): Promise<number> {
+  const env = session.ctx.env;
+  const json = session.ctx.out.json;
+  const index = wordIndex(args);
+  const word = args[index] ?? "";
+  const rest = [...args.slice(0, index), ...args.slice(index + 1)];
+
+  if (word === "create" || word === "rm") {
+    const parsed = parseStrict(
+      rest,
+      word,
+      word === "rm"
+        ? { yes: { type: "boolean" } }
+        : { as: { type: "string" }, use: { type: "boolean" }, store: { type: "string" } },
+    );
+
+    const name = needBoard(parsed.positionals[0] ?? boardFlag, word);
+    const server = await boardServer(session, backend, name, word);
+
+    if (word === "rm") {
+      if (!parsed.values.yes)
+        throw usage(`this deletes ${name} and everything on it for good; add --yes to confirm`);
+      await removeSelfHostedBoard(session, server, name);
+      session.ctx.out.success(
+        { deleted: name, server: server.name },
+        `deleted ${name} on ${server.name}`,
+      );
+
+      return 0;
+    }
+
+    const owner = z.string().optional().parse(parsed.values.as) ?? "owner";
+
+    if (!agentName.test(owner))
+      throw usage("--as takes 1-48 lowercase letters, digits, '.', '_' or '-'");
+
+    const created = await createSelfHostedBoard(
+      session,
+      server,
+      name,
+      owner,
+      parsed.values.use === true,
+      storeOption(z.string().optional().parse(parsed.values.store)),
+    );
+
+    session.ctx.out.success(
+      { name, server: server.name, ...created },
+      [
+        `created board ${name} (${created.id}) on ${server.name}; you are ${created.agent}, and the owner token is saved${created.current ? "; it is the default board" : ""}`,
+        `next: beachside create --board ${name}${created.current ? "" : ` (with \`beachside board use ${name} --server ${server.name}\`)`}`,
+        `      beachside board tui ${name}${created.current ? "" : ` --server ${server.name}`}`,
+      ].join("\n"),
+    );
+
+    return 0;
+  }
+
+  if (adminWords.has(word)) {
+    if (!backend.server && env.BEACHBAR_ADMIN_URL && env.BEACHBAR_ADMIN_KEY)
+      return await runBeachbar(session, beachbarArguments(args, json), env);
+
+    const server = needSelfHostedServer(backend, word);
+    const next = args[index + 1];
+    const positional = next !== undefined && !next.startsWith("-") ? next : undefined;
+
+    const words =
+      word === "usage"
+        ? [...args]
+        : [
+            ...args.slice(0, index),
+            word,
+            needBoard(positional ?? boardFlag, word),
+            ...args.slice(index + (positional ? 2 : 1)),
+          ];
+
+    return await runBeachbar(session, beachbarArguments(words, json), {
+      ...env,
+      BEACHBAR_ADMIN_URL: server.url,
+      BEACHBAR_ADMIN_KEY: await adminKey(session, server),
+      BEACHBAR_URL: undefined,
+      BEACHBAR_TOKEN: undefined,
+    });
+  }
+
+  const board = await chosenBoard(session, boardFlag, backend);
+
+  if (!board) {
+    // Nothing configured, but the agent's own board is in the environment.
+    if (env.BEACHBAR_URL && env.BEACHBAR_TOKEN)
+      return await runBeachbar(session, beachbarArguments(args, json), env);
+
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "No board is chosen here",
+      "inside a sandbox, set BEACHBAR_URL and BEACHBAR_TOKEN; otherwise pass --board <name>, run `beachside board use <name>`, or `beachside login` for your org's boards",
+    );
+  }
+
+  const saved = await savedBoard(session, backend, board);
+
+  return await runBeachbar(
+    session,
+    beachbarArguments(args, json),
+    {
+      ...env,
+      BEACHBAR_URL: saved.url,
+      BEACHBAR_TOKEN: await ownerToken(session, saved),
+      BEACHBAR_BOARD: undefined,
+    },
+    savedScope(saved),
+  );
+}
+
+/** The server a command on `name` goes to: the chosen one, else the one the board is saved on. */
+async function boardServer(
+  session: Session,
+  backend: Extract<Backend, { kind: "server" }>,
+  name: string,
+  command: string,
+): Promise<BoardServer> {
+  if (!backend.server) {
+    const local = await selfHosted(session);
+    const home = local.servers.get(local.saved.get(name)?.server ?? "");
+
+    if (home) return home;
+  }
+
+  return needSelfHostedServer(backend, command);
+}
+
+function needSelfHostedServer(
+  backend: Extract<Backend, { kind: "server" }>,
+  command: string,
+): BoardServer {
+  if (!backend.server)
+    throw new CliError(
+      "UNAUTHENTICATED",
+      `\`beachside board ${command}\` needs Beachside Cloud or a self-hosted beachbar server, and neither is set up`,
+      "run `beachside login`, or `beachside board server add <name> --url <origin> --admin-key <ref|->`",
+    );
+
+  return backend.server;
+}
 
 /** beachbar's words with no org board equivalent, and why. */
 const unsupportedWords = new Map([
-  [
-    "use",
-    "org boards are not saved on this machine; name one with --board <name> or BEACHBAR_BOARD",
-  ],
-  ["login", "org boards use your Beachside Cloud sign-in, not a beachbar server's admin key"],
-  [
-    "mcp",
-    "it would save a board token on this machine; mint one with `beachside board token mint`",
-  ],
   ["token renew", "Beachside Cloud has no API to renew a token; mint a new one and revoke the old"],
 ]);
 
@@ -539,16 +1051,11 @@ function settingsLines(board: string, settings: CloudBoardSettings): string {
   ].join("\n");
 }
 
-/** The org board a command names: `--board`, else BEACHBAR_BOARD. */
-function namedBoard(session: Session, flag: string | undefined): string | undefined {
-  return flag || session.ctx.env.BEACHBAR_BOARD || undefined;
-}
-
 function needBoard(board: string | undefined, command: string): string {
   if (!board)
     throw usage(
       `\`beachside board ${command}\` needs a board`,
-      "name one of your org's boards with --board <name> (see `beachside board ls`)",
+      "name one with --board <name> or `beachside board use <name>` (see `beachside board ls`)",
     );
 
   if (!boardName.test(board) && !/^b_[a-z0-9]+$/.test(board))
@@ -602,61 +1109,63 @@ function limit(used: number, max: number | null | undefined): string {
   return max === null || max === undefined ? `${used}` : `${used} of ${max}`;
 }
 
+/** An agent token request from `--role` and `--ttl`, checked here so a refusal is a usage error. */
+function agentMint(
+  agent: string | undefined,
+  role: string | undefined,
+  ttl: string | undefined,
+): Extract<CloudMintRequest, { kind: "agent" }> {
+  if (!agent || !agentName.test(agent) || agent.startsWith("u."))
+    throw usage(
+      "give an agent name: 1-48 lowercase letters, digits, '.', '_' or '-', not starting with u.",
+    );
+  const chosen = role ?? "worker";
+
+  if (!boardRoles.some((entry) => entry === chosen))
+    throw usage(`--role ${chosen} is not an agent role`, `use one of ${boardRoles.join(", ")}`);
+
+  if (ttl === "never")
+    throw usage("org board tokens always expire", "pick a duration from 60s to 366d");
+  const ttlSeconds = ttl === undefined ? undefined : parseDuration(ttl, "ttl");
+
+  if (ttlSeconds !== undefined && (ttlSeconds < minTtlSeconds || ttlSeconds > maxTtlSeconds))
+    throw usage("--ttl must be between 60s and 366d for a board token");
+
+  return { kind: "agent", agent, role: chosen, ...(ttlSeconds !== undefined && { ttlSeconds }) };
+}
+
 /**
- * `beachside board ...` signed in: the org's hosted boards. Management words go to the cloud API;
- * `tui` and beachbar's agent commands run as the signed-in person with a short session token that
- * is revoked when the command ends. Words with no hosted equivalent fail and say so.
+ * `beachside board ...` on the org's hosted boards. Management words go to the cloud API; `tui`
+ * and beachbar's agent commands run as the signed-in person with a short session token that is
+ * revoked when the command ends. `mcp <agent>` mints that agent a token and prints its config.
  */
 export async function orgBoardCommand(
   session: Session,
   auth: CloudBoardAuth,
   args: readonly string[],
+  boardFlag?: string,
 ): Promise<number> {
   const { out } = session.ctx;
   const index = wordIndex(args);
   const word = args[index];
   const second = args[index + 1];
   const pair = word === "token" && second !== undefined ? `token ${second}` : word;
+  const backend: Backend = { kind: "cloud", auth };
+  const defaultBoard = await chosenBoard(session, boardFlag, backend);
 
-  if (word === undefined || localWords.has(word))
-    return await runBeachbar(session, beachbarArguments(args, out.json), session.ctx.env);
-
-  const why = unsupportedWords.get(pair ?? "") ?? unsupportedWords.get(word);
+  const why = unsupportedWords.get(pair ?? "");
 
   if (why)
     throw new CliError(
       "UNSUPPORTED",
       `\`beachside board ${pair}\` has no equivalent for Beachside Cloud org boards: ${why}`,
-      "run `beachside logout` to use self-hosted beachbar boards from your beachbar config",
+      "pass --server <name> to use a self-hosted beachbar board",
     );
 
   // The words after the command word (and `token`'s action), with any flags before it.
   const rest = [...args.slice(0, index), ...args.slice(index + (word === "token" ? 2 : 1))];
 
   switch (pair) {
-    case "ls": {
-      parse(rest, "ls", {});
-      const overview = await listCloudBoards(session, auth);
-
-      out.success(
-        overview,
-        overview.boards.length
-          ? renderRows([
-              ["NAME", "ID", "STATE", "MESSAGES", "READS"],
-              ...overview.boards.map((board) => [
-                board.name,
-                board.id,
-                board.archivedAt === null ? "active" : "archived",
-                String(board.messages),
-                String(board.reads),
-              ]),
-            ])
-          : "no boards in this org; create one with `beachside board create <name>`",
-      );
-
-      return 0;
-    }
-
     case "usage": {
       parse(rest, "usage", {});
       const summary = await cloudBoardsUsage(session, auth);
@@ -681,17 +1190,10 @@ export async function orgBoardCommand(
     case "show":
     case "archive":
     case "rm": {
-      const parsed = parse(
-        rest,
-        pair,
-        pair === "rm"
-          ? { board: { type: "string" }, yes: { type: "boolean" } }
-          : { board: { type: "string" } },
-      );
+      const parsed = parse(rest, pair, pair === "rm" ? { yes: { type: "boolean" } } : {});
 
       const board = needBoard(
-        parsed.positionals[0] ??
-          namedBoard(session, z.string().optional().parse(parsed.values.board)),
+        parsed.positionals[0] ?? (pair === "create" ? boardFlag : defaultBoard),
         pair,
       );
 
@@ -732,12 +1234,11 @@ export async function orgBoardCommand(
 
     case "set": {
       const parsed = parse(rest, pair, {
-        board: { type: "string" },
         stale: { type: "string" },
         "worker-tasks": { type: "string" },
       });
 
-      const board = needBoard(namedBoard(session, parsed.values.board), pair);
+      const board = needBoard(defaultBoard, pair);
       const stale = parsed.values.stale;
       const workerTasks = parsed.values["worker-tasks"];
 
@@ -759,13 +1260,12 @@ export async function orgBoardCommand(
 
     case "guard": {
       const parsed = parse(rest, pair, {
-        board: { type: "string" },
         checks: { type: "string" },
         threshold: { type: "string" },
         "on-error": { type: "string" },
       });
 
-      const board = needBoard(namedBoard(session, parsed.values.board), pair);
+      const board = needBoard(defaultBoard, pair);
       const mode = guardModes.find((entry) => entry === parsed.positionals[0]);
 
       if (parsed.positionals[0] !== undefined && !mode)
@@ -802,8 +1302,8 @@ export async function orgBoardCommand(
     }
 
     case "token ls": {
-      const parsed = parse(rest, pair, { board: { type: "string" } });
-      const board = needBoard(namedBoard(session, parsed.values.board), pair);
+      parse(rest, pair, {});
+      const board = needBoard(defaultBoard, pair);
       const tokens = await listCloudBoardTokens(session, auth, board);
 
       out.success(tokens, tokenRows(tokens));
@@ -812,8 +1312,8 @@ export async function orgBoardCommand(
     }
 
     case "token revoke": {
-      const parsed = parse(rest, pair, { board: { type: "string" } });
-      const board = needBoard(namedBoard(session, parsed.values.board), pair);
+      const parsed = parse(rest, pair, {});
+      const board = needBoard(defaultBoard, pair);
       const id = parsed.positionals[0];
 
       if (!id)
@@ -835,44 +1335,11 @@ export async function orgBoardCommand(
     }
 
     case "token mint": {
-      const parsed = parse(rest, pair, {
-        board: { type: "string" },
-        role: { type: "string" },
-        ttl: { type: "string" },
-      });
+      const parsed = parse(rest, pair, { role: { type: "string" }, ttl: { type: "string" } });
+      const board = needBoard(defaultBoard, pair);
 
-      const board = needBoard(namedBoard(session, parsed.values.board), pair);
-      const agent = parsed.positionals[0];
-
-      if (!agent || !agentName.test(agent) || agent.startsWith("u."))
-        throw usage(
-          "give an agent name: 1-48 lowercase letters, digits, '.', '_' or '-', not starting with u.",
-        );
-      const role = parsed.values.role ?? "worker";
-
-      if (!boardRoles.some((entry) => entry === role))
-        throw usage(`--role ${role} is not an agent role`, `use one of ${boardRoles.join(", ")}`);
-      const ttl = parsed.values.ttl;
-
-      if (ttl === "never")
-        throw usage("org board tokens always expire", "pick a duration from 60s to 366d");
-      const ttlSeconds = ttl === undefined ? undefined : parseDuration(ttl, "ttl");
-
-      if (ttlSeconds !== undefined && (ttlSeconds < minTtlSeconds || ttlSeconds > maxTtlSeconds))
-        throw usage("--ttl must be between 60s and 366d for a board token");
-
-      const minted = await mintCloudBoardToken(
-        session,
-        auth,
-        board,
-        {
-          kind: "agent",
-          agent,
-          role,
-          ...(ttlSeconds !== undefined && { ttlSeconds }),
-        },
-        { printed: true },
-      );
+      const request = agentMint(parsed.positionals[0], parsed.values.role, parsed.values.ttl);
+      const minted = await mintCloudBoardToken(session, auth, board, request, { printed: true });
 
       // Shown once, on purpose: this is the command that hands a token out.
       out.success(
@@ -887,67 +1354,88 @@ export async function orgBoardCommand(
       return 0;
     }
 
+    case "mcp": {
+      const parsed = parse(rest, pair, { role: { type: "string" }, ttl: { type: "string" } });
+      const board = needBoard(defaultBoard, pair);
+      const lib = await beachbar();
+      const agent = parsed.positionals[0];
+
+      if (agent === undefined) {
+        if (parsed.values.role !== undefined || parsed.values.ttl !== undefined)
+          throw usage(
+            "--role and --ttl need an agent name",
+            "beachside board mcp <agent> --role worker",
+          );
+
+        const setup = lib.mcpSetup((await showCloudBoard(session, auth, board)).url, null);
+
+        out.success(
+          setup,
+          `${lib.mcpText(setup)}\nnext: beachside board mcp <agent> --board ${board}   (mint a token for one agent and print its config)`,
+        );
+
+        return 0;
+      }
+
+      const request = agentMint(agent, parsed.values.role, parsed.values.ttl);
+      const minted = await mintCloudBoardToken(session, auth, board, request, { printed: true });
+      const role = lib.ROLES.find((entry) => entry === minted.role) ?? "worker";
+      const setup = lib.mcpSetup(minted.url, { ...minted, role });
+
+      // Shown once, on purpose, like `token mint`: the config carries the agent's token.
+      out.success(
+        setup,
+        `${lib.mcpText(setup)}\nnext: beachside board token revoke ${minted.id} --board ${board}   (when the agent is done)`,
+      );
+
+      return 0;
+    }
+
     default:
-      return await asPerson(session, auth, args, index);
+      return await asPerson(session, auth, args, index, defaultBoard);
   }
-}
-
-/** Splits beachbar's `--board <name>` (or `--board=<name>`) out of the arguments. */
-function withoutBoardFlag(args: readonly string[]): { board?: string; args: string[] } {
-  const kept: string[] = [];
-  let board: string | undefined;
-
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index]!;
-
-    if (arg === "--board") {
-      board = args[++index];
-
-      if (board === undefined) throw usage("--board needs a board name");
-    } else if (arg.startsWith("--board=")) board = arg.slice("--board=".length);
-    else kept.push(arg);
-  }
-
-  return board === undefined ? { args: kept } : { board, args: kept };
 }
 
 /**
- * beachbar's agent commands (and `tui`, its `watch`) on an org board, as the signed-in person: a
- * 12-hour session token from Beachside Cloud goes to beachbar in its environment only, and is
- * revoked when the command ends.
+ * beachbar's agent commands and `tui` on an org board, as the signed-in person: a 12-hour session
+ * token from Beachside Cloud goes to beachbar in its environment only, and is revoked when the
+ * command ends. Under Node the interactive tui restarts with `--experimental-ffi` first, so the
+ * token is minted once, in the process that uses it.
  */
 async function asPerson(
   session: Session,
   auth: CloudBoardAuth,
   args: readonly string[],
   index: number,
+  named: string | undefined,
 ): Promise<number> {
-  const tui = args[index] === "tui";
-  const words = tui ? tuiArguments(args, index) : [...args];
-  const split = withoutBoardFlag(words);
+  const word = args[index] ?? "";
+  const tui = word === "tui";
   const { env } = session.ctx;
-
-  // Inside a sandbox, the board in BEACHBAR_URL and BEACHBAR_TOKEN is the one to use.
-  if (!split.board && !env.BEACHBAR_BOARD && env.BEACHBAR_URL && env.BEACHBAR_TOKEN)
-    return await runBeachbar(session, beachbarArguments(words, session.ctx.out.json), env);
-
-  const command = tui ? "tui" : (args[index] ?? "");
-  const board = needBoard(namedBoard(session, split.board), command);
+  const board = needBoard(named, word);
 
   if (!auth.person)
     throw new CliError(
       "FORBIDDEN",
-      `\`beachside board ${command}\` acts on board ${board} as you, and BEACHSIDE_TOKEN or a GitHub Actions workflow is not a person`,
-      `sign in with \`beachside login\`, or mint an agent token with \`beachside board token mint <agent> --board ${board}\` and set BEACHBAR_URL and BEACHBAR_TOKEN`,
+      `\`beachside board ${word}\` acts on board ${board} as you, and BEACHSIDE_TOKEN or a GitHub Actions workflow is not a person`,
+      `mint an agent token with \`beachside board token mint <agent> --board ${board}\` and set BEACHBAR_URL and BEACHBAR_TOKEN, or sign in with \`beachside login\``,
     );
+
+  if (tui && interactiveTui(session, args)) {
+    const lib = await beachbar();
+    const relaunched = await lib.relaunchForFfi(env);
+
+    if (relaunched !== null) return relaunched;
+  }
 
   const human = await mintCloudBoardToken(session, auth, board, { kind: "human" });
 
   try {
     return await runBeachbar(
       session,
-      session.ctx.out.json ? ["--json", ...split.args] : split.args,
+      session.ctx.out.json ? ["--json", ...args] : [...args],
       { ...env, BEACHBAR_URL: human.url, BEACHBAR_TOKEN: human.token, BEACHBAR_BOARD: undefined },
+      `cloud:${human.agent}`,
     );
   } finally {
     await revokeCloudBoardToken(session, auth, board, human.id, { detached: true }).catch((cause) =>

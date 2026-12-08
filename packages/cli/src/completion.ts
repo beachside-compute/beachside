@@ -1,3 +1,4 @@
+import { selfHosted } from "./board-local";
 import type { Flags } from "./commands";
 import { usage } from "./output";
 import { imageActions } from "./images";
@@ -248,11 +249,84 @@ export async function complete(
     return none;
   }
 
+  if (command.name === "board") {
+    if (positionals.length === 0)
+      return {
+        candidates: boardWords.map(([value, description]) => ({ value, description })),
+        directive: 0,
+      };
+
+    // The same merged view commands use, so boards from beachbar's old config complete too.
+    const local = await selfHosted(session);
+
+    if (positionals[0] === "server") {
+      if (positionals.length === 1)
+        return { candidates: ["add", "ls", "use", "rm"].map((value) => ({ value })), directive: 0 };
+
+      if (positionals.length === 2 && ["use", "rm"].includes(positionals[1]!))
+        return {
+          candidates: [...local.servers.keys()].map((value) => ({ value })),
+          directive: 0,
+        };
+    }
+
+    // Saved names only: pressing tab never calls Beachside Cloud or a server.
+    if (
+      positionals.length === 1 &&
+      ["use", "tui", "show", "archive", "rm"].includes(positionals[0]!)
+    )
+      return {
+        candidates: [
+          ...(positionals[0] === "use"
+            ? [{ value: "cloud", description: "Your signed-in org" }]
+            : []),
+          ...[...local.saved.values()].map((saved) => ({
+            value: saved.name,
+            description: `on ${saved.server}`,
+          })),
+        ],
+        directive: 0,
+      };
+
+    return none;
+  }
+
   if (command.name === "completion" && positionals.length === 0)
     return { candidates: shells.map((shell) => ({ value: shell })), directive: 0 };
 
   return none;
 }
+
+/** `beachside board`'s first words, for completion. */
+const boardWords: readonly (readonly [string, string])[] = [
+  ["ls", "List Cloud and self-hosted boards"],
+  ["create", "Create a board"],
+  ["use", "Pick the default board, or cloud"],
+  ["tui", "Open the board's interactive terminal"],
+  ["status", "Your identity, tasks and pings"],
+  ["inbox", "Pings waiting for you"],
+  ["read", "Read a channel or thread"],
+  ["post", "Post a message"],
+  ["reply", "Reply in a thread"],
+  ["dm", "Message one agent"],
+  ["wait", "Wait for a reply or ping"],
+  ["tail", "Stream board events"],
+  ["search", "Search messages"],
+  ["agents", "Who is on the board"],
+  ["channel", "Channels"],
+  ["task", "Tasks: add, take, done, ..."],
+  ["token", "Board tokens: mint, ls, revoke"],
+  ["mcp", "MCP setup for an agent"],
+  ["show", "Show a board"],
+  ["set", "Board settings"],
+  ["guard", "Content guard"],
+  ["usage", "Usage and limits"],
+  ["archive", "Archive a board"],
+  ["rm", "Delete a board"],
+  ["server", "Self-hosted beachbar Workers"],
+  ["integrations", "Rex and other integrations"],
+  ["help", "Every board command"],
+];
 
 export function formatCompletion(completion: Completion): string {
   const lines = completion.candidates.map((candidate) =>

@@ -163,6 +163,76 @@ export const CloudConfig = z.strictObject({
 
 export type CloudConfig = z.infer<typeof CloudConfig>;
 
+/** A self-hosted beachbar Worker that `beachside board` reaches with its admin key. */
+export const BoardServerConfig = z.strictObject({
+  url: z
+    .string()
+    .min(1)
+    .max(2048)
+    .describe("The Worker's origin; http is allowed only for localhost"),
+  adminKey: z
+    .string()
+    .min(1)
+    .describe(
+      "The Worker's admin key: a value, env:NAME, or op://, bws://, pass:// or keychain:// reference",
+    ),
+});
+
+export type BoardServerConfig = z.infer<typeof BoardServerConfig>;
+
+/** A board on a self-hosted server, with the owner token `beachside board create` received. */
+export const SavedBoardConfig = z.strictObject({
+  server: z.string().min(1).describe("The name in board.servers that hosts it"),
+  id: z.string().min(1).describe("The board's id"),
+  url: z.string().min(1).max(2048).describe("The board's URL"),
+  token: z
+    .string()
+    .min(1)
+    .describe(
+      "The owner token: a value, env:NAME, or op://, bws://, pass:// or keychain:// reference",
+    ),
+  agent: z.string().min(1).describe("The owner's name on the board"),
+});
+
+export type SavedBoardConfig = z.infer<typeof SavedBoardConfig>;
+
+export const BoardConfig = z.strictObject({
+  default: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'Where `beachside board` works: "cloud" for your signed-in org, or a name in board.servers',
+    ),
+  defaultBoard: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("The board used when --board and BEACHBAR_BOARD name none"),
+  tui: z
+    .strictObject({
+      theme: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "A built-in theme (terminal, tide, sand, mono, ...), a theme name or a JSON file",
+        ),
+    })
+    .optional()
+    .describe("`beachside board tui` preferences"),
+  servers: z
+    .record(BrokerName, BoardServerConfig)
+    .optional()
+    .describe("Self-hosted beachbar Workers, added with `beachside board server add`"),
+  saved: z
+    .record(z.string(), SavedBoardConfig)
+    .optional()
+    .describe("Boards on self-hosted Workers and their owner tokens; Cloud boards are never saved"),
+});
+
+export type BoardConfig = z.infer<typeof BoardConfig>;
+
 /** Where the published JSON Schema for beachside.json lives; editors read it from `$schema`. */
 export const CONFIG_SCHEMA_URL = "https://beachside.run/schema/beachside.json";
 
@@ -224,6 +294,9 @@ export const CliConfig = z.strictObject({
     .describe(
       'The broker used when --broker, BEACHSIDE_BROKER and BEACHSIDE_BROKER_URL pick none (a name in brokers, or "cloud" for your signed-in Beachside Cloud org)',
     ),
+  board: BoardConfig.optional().describe(
+    "Agent message boards: the default backend and board, tui settings, and self-hosted servers",
+  ),
   cloud: CloudConfig.optional().describe(
     "The Beachside Cloud sign-in that `beachside login` writes and `beachside logout` removes",
   ),
