@@ -3,7 +3,7 @@ title: Boat
 description: Use the Boat adapter for full Ubuntu VMs with commands, files, archive/resume, snapshots and renewal.
 ---
 
-The `@beachside/boat` package implements the public Beachside adapter interface for [Boat](https://boat.dev). Install it with `npm install beachside @beachside/boat`; it is experimental. Use Node 20+ or Bun. Native SDK version: `@boatdev/sdk@1.9.9`, Boat Public API v1.
+The `@beachside/boat` package implements the public Beachside adapter interface for [Boat](https://boat.dev). Install it with `npm install beachside @beachside/boat`; it is experimental. Use Node 20+ or Bun. Native SDK version: `@boatdev/sdk@1.16.0`, Boat Public API v1.
 
 ```ts
 import { Beachside } from "beachside";
@@ -34,14 +34,14 @@ The package also exports `boat()`, which takes credentials and config in one obj
 
 | Setting                     | Default        | Notes                                                                                                                                                                                                                         |
 | --------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `network`                   | `internet`     | The only value. Boat has no provider-level egress controls, so blocked or allowlisted creates fail before anything is allocated.                                                                                              |
+| `network`                   | `internet`     | `"internet"` (open), `"blocked"` (deny all), or `{ allow: [...] }` (1–100 domains, `*.domain` wildcards, public IPv4 addresses, or public IPv4 CIDRs; hosts and CIDRs can be mixed in one list).                              |
 | `image`                     | `ubuntu-24.04` | Boat's stock Ubuntu 24.04 machine. Any other value is a Boat named snapshot (`my-base`) or a `bsh_` share code, sent as `from`. OCI images are unsupported.                                                                   |
-| `resources`                 | `default` type | Minimum `{ vcpus, memoryMiB }`. Picks the smallest of `small` (2 vCPU, 4 GiB), `default` (4, 8 GiB), `large` (8, 16 GiB) or `xlarge` (16, 32 GiB; plan-dependent). Deprecated alias: `machine`.                               |
+| `resources`                 | `default` type | Minimum `{ vcpus, memoryMiB }`. Picks the smallest of `small` (2 vCPU, 4 GiB), `default` (4, 8 GiB), `large` (8, 16 GiB; $100/mo plan+) or `xlarge` (16, 32 GiB; $250/mo plan+). Deprecated alias: `machine`.                 |
 | `environment`               | none           | Name of a Boat environment to attach. **Omitted, sandboxes start with `noEnv`: none of your account's variables, secret files or logins.** Name an environment only for code you trust with them.                             |
 | `lifecycle.lifetimeSeconds` | 900            | 60 seconds to 30 days. Boat archives (not deletes) the sandbox when it expires; `renew()` moves the deadline. The timer counts from create or resume, not from activity. `create({ lifecycle })` can override it per sandbox. |
 | `snapshots.preserve`        | filesystem     | Boat snapshots keep the disk only. `Preserve.FILESYSTEM` is accepted; `Preserve.FILESYSTEM_AND_MEMORY` is rejected at connect. `lifecycle.suspension.preserve` works the same way.                                            |
 
-Boat runs sandboxes in the EU (Germany, Finland, France) and does not let you pick a region, so `region` and `labels` are rejected. Mounts, snapshot requirements and image builds are unsupported.
+Boat runs sandboxes in the EU (Germany, Finland, France) and does not let you pick a region, so `region` is rejected. Create, restore and fork accept up to 20 native `labels` (keys matching `[A-Za-z0-9][A-Za-z0-9._/-]{0,62}`, values up to 256 bytes). Mounts, snapshot requirements and image builds are unsupported.
 
 Create-time `env` is sent as Boat's per-sandbox environment, which applies to every command and shell on top of any attached environment's variables; per-call `env` overrides a name. It works with the default `noEnv` too, so a sandbox can get its own secret without your account's. Boat allows up to 100 variables and 64 KB in all, and reserves names such as `BOAT_ID` and `BOAT_CLI_TOKEN`; the adapter rejects those before creating anything. A restore keeps the env of the snapshot's source sandbox and takes no new `env`.
 
@@ -55,11 +55,14 @@ Everything below is tested on every change, using the real Boat client against a
 | Commands          | argv and shell, with `cwd`, `env` and create-time `env`; exact stdout/stderr bytes up to 1 MiB per stream; finite byte stdin; deadlines up to 600 seconds.                               | No          |
 | Streaming output  | Live stdout/stderr as UTF-8 text from detached commands, with no 600-second cap; stop with `terminate()`. No byte output.                                                                | No          |
 | Files             | Binary read and overwrite write up to 5 MiB, under `/home/user` or `/tmp`. No-clobber writes are unsupported.                                                                            | No          |
+| Directories       | Native `readDirectory`, `statFile`, `fileExists`, `makeDirectory`, `removeFile` (recursive opt-in) and `moveFile` (overwrite or no-clobber).                                             | No          |
+| Network controls  | `internet` (open), `blocked` (deny all) and `{ allow: [...] }` (up to 100 domains, wildcards, public IPv4 addresses or CIDRs).                                                           | No          |
 | Suspend/resume    | `suspend()` archives the disk and stops the machine; `resume()` restores the disk onto a fresh machine. Memory, processes and connections are not kept.                                  | No          |
 | Renewal           | `renew()` sets a new auto-stop window of 60 seconds to 30 days.                                                                                                                          | No          |
-| Snapshots         | Capture the disk of a running or archived sandbox as a named snapshot; inspect, list, restore onto a fresh machine and delete. See below.                                                | No          |
+| Snapshots         | Capture the disk of a running or archived sandbox as a named snapshot; inspect, list, restore onto a fresh machine (with optional labels) and delete. See below.                         | No          |
+| Fork              | Native `box.fork()` copies a running sandbox's disk onto a fresh independent machine without stopping the source; supports `labels` and `lifetimeSeconds`.                               | No          |
 | Previews          | `preview(port)` hosts the port on an ungated Boat HTTPS URL; anyone holding the URL can open it. Boat's token-gated URLs are not used, because they carry the token in the query string. | No          |
-| Unsupported       | Fork, snapshot sharing, restore size overrides, volumes, protected previews, piped input, byte streaming, terminals, directory operations, blocked egress, regions and labels.           | —           |
+| Unsupported       | Snapshot sharing, restore size overrides, volumes, protected previews, piped input, byte streaming, terminals, symlink-following stat, file copy and regions.                            | —           |
 
 ## SSH
 
@@ -96,8 +99,7 @@ If provisioning outlasts the in-call wait, the sandbox id is already saved and B
 ## Limits
 
 - Not yet tested against the live Boat service.
-- No blocked egress: sandboxes always reach the internet.
-- No fork, volumes, protected previews, piped input, byte streaming, terminals, directory operations, regions or labels.
+- No volumes, protected previews, piped input, byte streaming, terminals, file copy, symlink-following stat or region selection.
 - Command deadlines go up to 600 seconds; run longer work as a streamed process.
 - Files are limited to 5 MiB, under `/home/user` or `/tmp`, and no-clobber writes are unsupported.
 - Suspend archives the disk only; memory, processes and connections are lost.

@@ -56,14 +56,14 @@ test("Boat conformance: one native attempt, distinct accounts, lost and late res
   expect(fixture.count("POST", /^\/sandboxes$/)).toBe(3);
 });
 
-test("setup defaults to internet and rejects blocked egress before any effect", async () => {
+test("setup supports internet, blocked, and allowlist egress and rejects invalid policies before any effect", async () => {
   const { fixture, adapter } = setup();
 
   await expect(
     Beachside.connect({
       adapter,
       // Untyped on purpose: JavaScript callers can pass any value.
-      config: JSON.parse('{"network":"blocked"}'),
+      config: JSON.parse('{"network":"bogus"}'),
       credentials: { apiKey: "fixture-main" },
     }),
   ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
@@ -76,10 +76,7 @@ test("setup defaults to internet and rejects blocked egress before any effect", 
   });
 
   try {
-    expect((await client.capabilities()).network).toEqual(["internet"]);
-    await expect(client.sandboxes.create({ networkPolicy: "blocked" })).rejects.toMatchObject({
-      code: "UNSUPPORTED",
-    });
+    expect((await client.capabilities()).network).toEqual(["internet", "blocked"]);
     await expect(
       client.sandboxes.create({ environment: Image.oci("ubuntu:24.04") }),
     ).rejects.toMatchObject({ code: "UNSUPPORTED" });
@@ -87,8 +84,35 @@ test("setup defaults to internet and rejects blocked egress before any effect", 
       code: "UNSUPPORTED",
     });
     expect(fixture.effects.create).toBe(0);
+
+    const blocked = await client.sandboxes.create({ networkPolicy: "blocked" });
+    expect(fixture.calls.filter((call) => call.path === "/sandboxes").at(-1)?.body).toMatchObject({
+      network: { mode: "deny" },
+    });
+    await blocked.destroy();
   } finally {
     await client.close();
+  }
+
+  const allowClient = await Beachside.connect({
+    adapter,
+    config: { network: { allow: ["example.com", "*.github.com", "203.0.113.0/24"] } },
+    credentials: { apiKey: "fixture-main" },
+  });
+
+  try {
+    expect((await allowClient.capabilities()).network).toEqual(["allow"]);
+    await expect(allowClient.sandboxes.create({ networkPolicy: "internet" })).rejects.toMatchObject(
+      { code: "UNSUPPORTED" },
+    );
+
+    const allowed = await allowClient.sandboxes.create();
+    expect(fixture.calls.filter((call) => call.path === "/sandboxes").at(-1)?.body).toMatchObject({
+      network: { mode: "allow", allow: ["*.github.com", "example.com", "203.0.113.0/24"] },
+    });
+    await allowed.destroy();
+  } finally {
+    await allowClient.close();
   }
 });
 
@@ -566,6 +590,127 @@ test("Boat SSH targets authorize the caller's key on the sandbox and return its 
       ],
     });
     expect(fixture.authorizedKeys).toEqual([key]);
+  } finally {
+    await client.close();
+  }
+});
+
+test("create sends labels natively and rejects invalid labels before any call", async () => {
+  const { fixture, connect } = setup();
+  const client = await connect();
+
+  try {
+    await expect(client.sandboxes.create({ labels: { "-bad": "value" } })).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+    });
+    expect(fixture.effects.create).toBe(0);
+
+    const box = await client.sandboxes.create({ labels: { env: "test", "app/tier": "web" } });
+    expect(fixture.calls.filter((call) => call.path === "/sandboxes").at(-1)?.body).toMatchObject({
+      labels: { env: "test", "app/tier": "web" },
+    });
+    await box.destroy();
+  } finally {
+    await client.close();
+  }
+});
+
+test("fork copies a running sandbox natively with labels and lifetime and rejects non-running sources", async () => {
+  const { fixture, connect } = setup();
+  const client = await connect();
+
+  try {
+    const caps = await client.capabilities();
+    expect(caps.fork).toEqual({
+      status: "supported",
+      value: {
+        preserve: "filesystem",
+        interruption: "none",
+        execution: "fresh",
+        independentLifecycle: true,
+        options: {
+          labels: true,
+          lifetime: { minSeconds: 60, maxSeconds: 30 * 24 * 60 * 60 },
+        },
+      },
+    });
+
+    const source = await client.sandboxes.create();
+    await source.writeFile("/home/user/data.txt", new TextEncoder().encode("from-source"), {
+      overwrite: true,
+    });
+
+    const forked = await source.fork({ labels: { branch: "exp-1" }, lifetimeSeconds: 1800 });
+    expect(forked.id).not.toBe(source.id);
+    expect(forked.reference).toBeDefined();
+
+    const forkCall = fixture.calls.find(
+      (call) => call.method === "POST" && call.path === `/sandboxes/${source.id}/fork`,
+    );
+
+    expect(forkCall?.headers.get("idempotency-key")).toBeTruthy();
+    expect(forkCall?.body).toMatchObject({
+      ttlSeconds: 1800,
+      labels: { branch: "exp-1" },
+      noEnv: true,
+    });
+    expect(new TextDecoder().decode(await forked.readFile("/home/user/data.txt"))).toBe(
+      "from-source",
+    );
+
+    await source.suspend();
+    await expect(source.fork()).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // Lost fork response stays OUTCOME_UNKNOWN and is never replayed.
+    await source.resume();
+    fixture.loseNextCreateResponse();
+    const beforeForks = fixture.count("POST", /^\/sandboxes\/[^/]+\/fork$/);
+    await expect(source.fork()).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN" });
+    expect(fixture.count("POST", /^\/sandboxes\/[^/]+\/fork$/)).toBe(beforeForks + 1);
+
+    await forked.destroy();
+  } finally {
+    await client.close();
+  }
+});
+
+test("directory and file operations use Boat native file endpoints", async () => {
+  const { connect } = setup();
+  const client = await connect();
+
+  try {
+    const box = await client.sandboxes.create();
+
+    await box.makeDirectory("/home/user/work/sub", { recursive: true });
+    expect(await box.fileExists("/home/user/work/sub")).toBe(true);
+    expect(await box.fileExists("/home/user/missing")).toBe(false);
+
+    const dirStat = await box.statFile("/home/user/work/sub");
+    expect(dirStat.type).toBe("directory");
+    expect(dirStat.mode).toBe(0o755);
+
+    await box.writeFile("/home/user/work/sub/a.txt", new TextEncoder().encode("hello"), {
+      overwrite: true,
+    });
+
+    const listed = await box.readDirectory("/home/user/work/sub");
+    expect(listed.completeness).toBe("complete");
+    expect(listed.entries).toEqual([{ name: "a.txt", type: "file" }]);
+
+    await box.moveFile("/home/user/work/sub/a.txt", "/home/user/work/sub/b.txt");
+    expect(await box.fileExists("/home/user/work/sub/a.txt")).toBe(false);
+    expect(await box.fileExists("/home/user/work/sub/b.txt")).toBe(true);
+
+    const fileStat = await box.statFile("/home/user/work/sub/b.txt");
+    expect(fileStat.type).toBe("file");
+    expect(fileStat.sizeBytes).toBe(5);
+
+    // Non-recursive remove of non-empty directory rejects; recursive removes it.
+    await expect(box.removeFile("/home/user/work/sub")).rejects.toMatchObject({ code: "CONFLICT" });
+    await box.removeFile("/home/user/work/sub", { recursive: true });
+    expect(await box.fileExists("/home/user/work/sub")).toBe(false);
+
+    await box.destroy();
   } finally {
     await client.close();
   }

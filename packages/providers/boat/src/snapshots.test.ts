@@ -70,7 +70,7 @@ test("snapshots save the disk under a unique name and restore that exact capture
       restoreExecution: "fresh",
       state: "ready",
       source: { id: source.id, class: "boat-sandbox" },
-      restore: { networkPolicies: ["internet"], resources: false, mounts: false },
+      restore: { networkPolicies: ["internet", "blocked"], resources: false, mounts: false },
     });
 
     // A saved reference reopens in a fresh connection to the same account.
@@ -139,7 +139,7 @@ test("unmet capture and restore requests reject before any Boat effect", async (
     const { snapshot } = await source.snapshot();
     const before = creates(fixture).length;
 
-    await expect(snapshot.restore({ networkPolicy: "blocked" })).rejects.toMatchObject({
+    await expect(snapshot.restore({ networkPolicy: "allow" })).rejects.toMatchObject({
       code: "UNSUPPORTED",
     });
     await expect(snapshot.restore({ resources: { vcpu: 8 } })).rejects.toMatchObject({
