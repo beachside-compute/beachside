@@ -1,5 +1,11 @@
 # @beachside/boat
 
+## 0.28.0
+
+### Minor Changes
+
+- [#358](https://github.com/beachside-compute/beachside/pull/358) [`27e3f88`](https://github.com/beachside-compute/beachside/commit/27e3f887129a83d1eb15ca3ee4251ce0f0eca093) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Upgrade `@boatdev/sdk` to `1.16.0` and add native egress network controls (`blocked` and `{ allow: [...] }`), create/restore/fork labels, native `box.fork()`, and native directory/file operations (`readDirectory`, `statFile`, `fileExists`, `makeDirectory`, `removeFile`, and `moveFile`).
+
 ## 0.27.0
 
 ### Patch Changes
