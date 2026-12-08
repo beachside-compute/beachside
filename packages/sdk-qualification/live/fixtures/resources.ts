@@ -293,6 +293,7 @@ export class TestResources {
     network = this.network,
     configuredEnvironment = this.bounds.configuredEnvironment ?? false,
     env?: Record<string, string>,
+    labels?: Record<string, string>,
   ) {
     this.at(role);
 
@@ -303,10 +304,17 @@ export class TestResources {
           networkPolicy: network,
           mounts,
           env,
+          labels,
         },
         { signal: this.signal },
       ),
     );
+  }
+
+  async fork(role: string, source: AdapterSandbox) {
+    this.at(role);
+
+    return this.wait(await source.submitFork(undefined, { signal: this.signal }));
   }
 
   async volume(suffix?: "a" | "b") {

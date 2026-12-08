@@ -246,7 +246,47 @@ export async function cleanupOwned(
   for (const entry of pending) {
     try {
       // SAFETY: The SDK produced this direct custody reference; recover validates the full schema and connection binding before provider access.
-      const operation = await client.recover(entry.reference as AdapterRecoveryReference);
+      const creatorReference = entry.reference as AdapterRecoveryReference;
+
+      const tokenId = z.object({ id: z.string().min(1) }).safeParse(creatorReference.token);
+
+      if (
+        !entry.sandboxId &&
+        ["create", "snapshot_restore", "sandbox_fork"].includes(creatorReference.kind) &&
+        tokenId.success
+      ) {
+        const matchingDestroy = (await ledger.read()).stateMutations?.find((item) => {
+          const parsed = z
+            .object({ kind: z.literal("destroy"), sandboxId: z.literal(tokenId.data.id) })
+            .safeParse(item.reference);
+
+          return parsed.success;
+        });
+
+        if (matchingDestroy) {
+          // SAFETY: The SDK produced this direct custody reference; recover validates the full schema and connection binding before provider access.
+          const destroyOp = await client.recover(
+            matchingDestroy.reference as AdapterRecoveryReference,
+          );
+
+          const destroyed = await destroyOp.wait({ signal });
+          await persistReference(destroyOp.reference);
+
+          if (z.object({ computeStopped: z.literal(true) }).safeParse(destroyed).success) {
+            await ledger.update((value) => ({
+              ...value,
+              stateMutations: value.stateMutations?.map((item) =>
+                item.role === entry.role
+                  ? { ...item, sandboxId: tokenId.data.id, cleanup: "confirmed" }
+                  : item,
+              ),
+            }));
+            continue;
+          }
+        }
+      }
+
+      const operation = await client.recover(creatorReference);
       const result = await operation.wait({ signal });
       await persistReference(operation.reference);
       await ledger.update((value) => ({
