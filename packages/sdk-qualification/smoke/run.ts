@@ -235,6 +235,8 @@ const infoKeys = cloud
       "first_size",
       "swept",
       "rejected",
+      "cache_note_2",
+      "cache_note_3",
     ]
   : ["cli", "user", "tools", "net_client", "net_status", "clock_skew_s", "expires", "probe"];
 

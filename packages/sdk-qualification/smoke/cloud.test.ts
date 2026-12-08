@@ -269,7 +269,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     // Why a cache was not used is only said on stderr, so it goes in the report.
     if (cached && status !== "hit")
       info.set(
-        `${name.slice(-1)}_cache_note`,
+        `cache_note_${name.slice(-1)}`,
         run.stderr
           .split("\n")
           .filter((line) => line.includes("cache"))
