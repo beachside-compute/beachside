@@ -1,7 +1,11 @@
 import { connect, ensureTools, LABEL, READY, required } from "./shared";
 
-/** Freestyle deletes each image this long after capture; the weekly job replaces it first. */
-export const RETENTION_SECONDS = 14 * 24 * 3_600;
+/**
+ * Freestyle deletes each image this long after capture. The weekly job replaces it a day before
+ * that. Kept short because every repo that runs the reviewer builds its own image on the same
+ * Freestyle account, and the account caps how many snapshots it can hold at once.
+ */
+export const RETENTION_SECONDS = 8 * 24 * 3_600;
 
 /**
  * Boot the plain Ubuntu base, install the reviewer's tools, capture a Freestyle snapshot and
@@ -36,7 +40,7 @@ async function main() {
     );
 
     await Bun.write(out, `${id}\n`);
-    console.log(`Saved review image ${id}; Freestyle keeps it for 14 days.`);
+    console.log(`Saved review image ${id}; Freestyle keeps it for 8 days.`);
   } finally {
     await client.close();
   }

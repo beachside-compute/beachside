@@ -51,7 +51,7 @@ Every resource expires on its own, so cleanup steps are a backup:
 | --- | --- | --- |
 | Sandbox | Freestyle deletes it 30 minutes after creation. | Destroyed when the review ends, even after a failure. The hourly sweep destroys any sandbox labelled `beachside.pr-review` that is older than an hour. |
 | Grant | Broker expiry after 30 minutes. | Revoked when the sandbox is destroyed. |
-| Image snapshot | Freestyle deletes it 14 days after capture. | Replaced weekly. |
+| Image snapshot | Freestyle deletes it 8 days after capture. | Replaced weekly. |
 | Image build sandbox | Freestyle deletes it 30 minutes after creation. | Destroyed after capture; also covered by the sweep. |
 
 The review job has a 30-minute timeout. A runner that disappears mid-job leaves only resources that expire within 30 minutes.
@@ -114,7 +114,7 @@ Then run **PR review maintenance** once by hand to build the first image. Review
 
 ## Images
 
-`image.ts` boots `freestyle/ubuntu-sm`, installs Git and GitHub CLI from apt (GitHub's signed repository for `gh`), Node 24 from its checksummed release tarball, and Pi from npm at a pinned version, then captures a Freestyle snapshot with a 14-day retention. The snapshot ID goes into the Actions cache as `pr-review-image-<run>`, and review jobs restore the newest one. When the cached snapshot has expired, the review falls back to the base image and installs the tools itself. A version change in [`shared.ts`](shared.ts) makes older images reinstall until the next build. On November 21, 2026, a live build took 49 seconds, and a sandbox created from the snapshot was ready with no reinstall in under a second.
+`image.ts` boots `freestyle/ubuntu-sm`, installs Git and GitHub CLI from apt (GitHub's signed repository for `gh`), Node 24 from its checksummed release tarball, and Pi from npm at a pinned version, then captures a Freestyle snapshot with an 8-day retention. The retention is a day longer than the weekly schedule, so each repo holds one image most of the time. Every repo that runs the reviewer builds its own image on the same Freestyle account, and the account caps how many snapshots it can hold, so a longer retention makes the last repo's build fail with `429 LIMIT_EXCEEDED`. The snapshot ID goes into the Actions cache as `pr-review-image-<run>`, and review jobs restore the newest one. When the cached snapshot has expired, the review falls back to the base image and installs the tools itself. A version change in [`shared.ts`](shared.ts) makes older images reinstall until the next build. On November 21, 2026, a live build took 49 seconds, and a sandbox created from the snapshot was ready with no reinstall in under a second.
 
 ## Run it locally
 
