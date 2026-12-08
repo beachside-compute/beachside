@@ -76,7 +76,9 @@ providers' keys, and works in that org:
   revokes the token and checks that the next post is refused.
 
 Before it starts, it removes `smoke-<run>-cloud-<n>` sandboxes older than an hour that the fleet
-still lists, since Archil has no labels for `gc` and only pauses a sandbox at its TTL. The Freestyle
+still lists, since Archil has no labels for `gc` and only pauses a sandbox at its TTL, and archives
+the `failed` fleet rows that creates a provider refused leave behind (it does that for its own run
+too, at the end). The Freestyle
 sandboxes also carry the matrix's `ci=beachside-smoke` labels and a 15 minute TTL. The setup
 cache snapshot is kept on purpose; a stale one is replaced when the next run rebuilds it.
 

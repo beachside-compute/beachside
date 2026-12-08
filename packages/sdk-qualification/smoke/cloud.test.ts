@@ -210,6 +210,15 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       .parse(await api(`/api/orgs/${orgId}/fleet?name=${encodeURIComponent(name)}`)).sandboxes;
   }
 
+  /**
+   * A create the provider refused leaves a `failed` row in the fleet with nothing behind it at the
+   * provider; archiving it takes it out of the fleet.
+   */
+  async function archiveFailed(rows: z.infer<typeof FleetRow>[]) {
+    for (const row of rows.filter((candidate) => candidate.status === "failed"))
+      await (clis.get("sweep") ?? clis.get("first"))?.run(["archive", row.id, "--json"]);
+  }
+
   /** The Cloud state record the CLI wrote, with the setup and config pins it recorded. */
   async function stateRecord(name: string) {
     const ref = refs.get(name) ?? name;
@@ -328,17 +337,21 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     await writeFile(join(work, "bare.json"), JSON.stringify({ adapters: { searchProject: true } }));
     const sweeper = await cli("sweep", join(work, "bare.json"));
 
-    const stale = z
+    const ours = z
       .object({ sandboxes: z.array(FleetRow) })
       .parse(await api(`/api/orgs/${orgId}/fleet?q=-cloud-&limit=100`))
       .sandboxes.filter(
         (row) =>
           /^smoke-[0-9a-f]{8}-cloud-[1-3]$/.test(row.name) &&
-          [provider, cacheProvider].includes(row.provider) &&
-          Date.now() - Date.parse(row.createdAt) > 60 * 60_000,
+          [provider, cacheProvider].includes(row.provider),
       );
 
+    const stale = ours.filter(
+      (row) => row.status !== "failed" && Date.now() - Date.parse(row.createdAt) > 60 * 60_000,
+    );
+
     for (const row of stale) await sweeper.run(["rm", row.name, "--force", "--json"]);
+    await archiveFailed(ours);
 
     info.set("swept", String(stale.length));
   }, 600_000);
@@ -350,6 +363,8 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       for (const [index, name] of names.entries())
         if (attempted.has(name) && !removed.has(name))
           await clis.get(homes[index]!)?.run(["rm", name, "--force", "--json"]);
+
+      for (const name of attempted) await archiveFailed(await fleetRows(name).catch(() => []));
 
       if (minted && !revoked)
         await clis
