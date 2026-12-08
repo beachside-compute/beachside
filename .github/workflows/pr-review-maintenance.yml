@@ -1,6 +1,6 @@
 # Keeps the PR reviewer fast and leak-free: a weekly Freestyle snapshot with Git, GitHub CLI, Node
 # and Pi installed, and an hourly sweep that destroys any review sandbox older than an hour.
-# Sandboxes and grants also expire on their own after 30 minutes, and snapshots after 14 days.
+# Sandboxes and grants also expire on their own after 30 minutes, and snapshots after 8 days.
 name: PR review maintenance
 on:
   schedule:
