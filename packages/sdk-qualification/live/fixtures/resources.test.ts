@@ -691,3 +691,63 @@ test("cleanupOwned confirms pending creator from a matching destroy receipt for 
     await t.close();
   }
 });
+
+test("cleanupOwned keeps cleanup unresolved when a matching destroy receipt does not confirm computeStopped", async () => {
+  const f = await fixture();
+  const t = await resources(f);
+  const box = await t.create("sandbox/source");
+  await t.destroy("sandbox/source");
+
+  await f.ledger.update((state) => ({
+    ...state,
+    cleanup: "pending",
+    stateMutations: state.stateMutations?.map((entry) =>
+      entry.role === "sandbox/source"
+        ? {
+            ...entry,
+            sandboxId: undefined,
+            cleanup: "pending",
+            reference: Object.assign({}, entry.reference, { token: { id: box.id } }),
+          }
+        : entry,
+    ),
+  }));
+
+  const client = await f.connect((reference) => f.ledger.saveStateReference(reference));
+  const originalRecover = client.recover.bind(client);
+  let creatorWaited = false;
+
+  spyOn(client, "recover").mockImplementation(async (reference) => {
+    const op = await originalRecover(reference);
+
+    if (op.kind === "create")
+      spyOn(op, "wait").mockImplementation(async () => {
+        creatorWaited = true;
+
+        throw new Error("Creator should not be re-observed");
+      });
+
+    if (op.kind === "destroy")
+      spyOn(op, "wait").mockImplementation(async () => ({
+        computeStopped: false,
+        retainedResources: [],
+        retainedVolumes: [],
+      }));
+
+    return op;
+  });
+
+  try {
+    await expect(cleanupOwned(client, f.ledger, 1000)).rejects.toThrow("unresolved");
+    expect(creatorWaited).toBe(false);
+    const final = await f.ledger.read();
+    expect(final.cleanup).toBe("unresolved");
+    expect(final.stateMutations?.find((entry) => entry.role === "sandbox/source")).toMatchObject({
+      sandboxId: box.id,
+      cleanup: "pending",
+    });
+  } finally {
+    await client.close();
+    await expect(t.close()).rejects.toThrow("unresolved");
+  }
+});

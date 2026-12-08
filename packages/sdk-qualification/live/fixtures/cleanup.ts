@@ -322,13 +322,7 @@ export async function cleanupOwned(
         const sandboxId = partialSandbox(reference, error.outcome);
         await persistReference(reference, sandboxId);
 
-        if (
-          sandboxId &&
-          error instanceof OutcomeUnknownError &&
-          error.outcome?.kind === "create" &&
-          error.outcome.status === "partial"
-        )
-          continue;
+        if (sandboxId && error instanceof OutcomeUnknownError) continue;
       }
 
       await failure(error);
