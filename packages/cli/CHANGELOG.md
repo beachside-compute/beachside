@@ -1,5 +1,11 @@
 # @beachside/cli
 
+## 0.28.0
+
+### Minor Changes
+
+- [#359](https://github.com/beachside-compute/beachside/pull/359) [`9d4c754`](https://github.com/beachside-compute/beachside/commit/9d4c7548d4936dd602255b85e285198464761b26) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside board` is now the one board client. Self-hosted beachbar servers are added with `board server add` and work while signed in to Beachside Cloud (`--server <name>`), `board use <name|cloud>` and `board.default` pick the default backend and board, `board mcp [agent]` prints MCP setup, `create --board <name> --create-board` creates a missing board, and `BEACHBAR_URL` + `BEACHBAR_TOKEN` in the environment always win for agent commands. Board settings live under `board` in `beachside.json`, and the terminal UI is `board tui`. The CLI now needs Node 22 or newer.
+
 ## 0.27.3
 
 ### Patch Changes

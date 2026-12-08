@@ -88,7 +88,7 @@
     },
     "packages/cli": {
       "name": "@beachside/cli",
-      "version": "0.27.3",
+      "version": "0.28.0",
       "bin": {
         "beachside": "./dist/main.js",
       },
@@ -138,7 +138,7 @@
     },
     "packages/providers/boat": {
       "name": "@beachside/boat",
-      "version": "0.27.0",
+      "version": "0.28.0",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
         "@boatdev/sdk": "1.16.0",
