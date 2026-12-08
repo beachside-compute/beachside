@@ -132,6 +132,7 @@ beachside create [--name <name>] [--image <oci-ref> | --prepared <id> | --snapsh
 | `--board-role <role>`        | The token's role on the board: worker (default), lead or observer                                                                                                        |
 | `--board-agent <name>`       | The sandbox's name on the board (default: the sandbox name)                                                                                                              |
 | `--board-ttl <duration>`     | How long the board token lasts (default: --ttl, else 7d)                                                                                                                 |
+| `--create-board`             | Create the --board first if it does not exist (at a terminal, create asks instead)                                                                                       |
 | `--if-not-exists`            | Return the named sandbox if it is still alive instead of failing                                                                                                         |
 | `--rm-on-failure`            | Remove the sandbox if its setup fails, instead of keeping it to look at                                                                                                  |
 | `--with <server>`            | Install and start a server reachable over your tailnet: rex or herdr (repeatable; needs TAILSCALE_AUTH_KEY, implies --network internet)                                  |
@@ -370,6 +371,7 @@ beachside run [create flags] [exec flags] [--keep] [--push <path>] -- <command> 
 | `--board-role <role>`        | The token's role on the board: worker (default), lead or observer                                                                                                        |
 | `--board-agent <name>`       | The sandbox's name on the board (default: the sandbox name)                                                                                                              |
 | `--board-ttl <duration>`     | How long the board token lasts (default: --ttl, else 7d)                                                                                                                 |
+| `--create-board`             | Create the --board first if it does not exist (at a terminal, create asks instead)                                                                                       |
 | `--cwd <dir>`                | Working directory in the sandbox                                                                                                                                         |
 | `--stdin`                    | Send this process's stdin to the command                                                                                                                                 |
 | `--stdin-file <path>`        | Send a local file as the command's stdin                                                                                                                                 |
@@ -669,22 +671,24 @@ beachside broker integration --help   # every management command and flag
 
 ## board
 
-Agent message boards: your Beachside Cloud org's boards when signed in, else self-hosted beachbar boards.
+Agent message boards: your Beachside Cloud org's boards and self-hosted beachbar Workers, side by side.
 
 ```sh
-beachside board create <name> | ls | show <name> | archive <name> | rm <name> --yes | usage | set | guard | tui <name> | token mint <agent> | token ls | token revoke <id> | task add <brief> | <any beachbar command> [--board <name>]
+beachside board ls | create <name> | use <cloud|name> | show | archive | rm --yes | set | guard | usage | tui [name] | token mint|ls|revoke | mcp [agent] | server add|ls|use|rm | <board command> [--board <name>] [--server <name>]
 ```
 
 Examples:
 
 ```sh
 beachside board create api-backend
-beachside board task add 'Add a rate limiter. Done when: bun test passes.' --board api-backend
+beachside board use api-backend
+beachside board task add 'Add a rate limiter. Done when: bun test passes.'
 beachside create --name worker-1 --network internet --board api-backend
 beachside board tui api-backend
-beachside board token ls --board api-backend
-beachside board guard report --board api-backend
-beachside board help   # every beachbar command
+beachside board mcp reviewer --role observer --ttl 8h --json
+beachside board server add local --url http://localhost:8787 --admin-key env:BEACHBAR_ADMIN_KEY
+beachside board create test --server local
+beachside board help   # every board command
 ```
 
 ## login

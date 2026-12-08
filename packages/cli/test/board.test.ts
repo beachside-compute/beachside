@@ -131,47 +131,32 @@ test("board runs beachbar's own commands in process", async () => {
   const help = await cli(["board"]);
 
   expect(help.code).toBe(0);
-  expect(help.stdout).toContain("beachbar task take");
+  expect(help.stdout).toContain("beachside board task take");
+  expect(help.stdout).not.toContain("beachbar task take");
   expect((await cli(["board", "nonsense-command"])).code).toBe(2);
 
   const used = await cli(["board", "use", "fix-auth"]);
 
   expect(used.code, used.stderr).toBe(0);
-  expect(JSON.parse(await readFile(join(dir, "beachbar.json"), "utf8")).currentBoard).toBe(
-    "fix-auth",
-  );
+  expect(JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board).toEqual({
+    defaultBoard: "fix-auth",
+  });
+  // beachbar's own config is read, never written.
+  expect(JSON.parse(await readFile(join(dir, "beachbar.json"), "utf8")).currentBoard).toBeNull();
 });
 
-test("board words go under `board`, even after beachbar's global flags", () => {
-  expect(beachbarArguments(["create", "fix-auth"], false)).toEqual(["board", "create", "fix-auth"]);
-  expect(beachbarArguments(["--server", "prod", "create", "fix-auth"], false)).toEqual([
-    "--server",
-    "prod",
+test("settings words go under `board`, even after beachbar's global flags", () => {
+  expect(beachbarArguments(["guard", "report"], false)).toEqual(["board", "guard", "report"]);
+  expect(beachbarArguments(["--sub", "a", "set", "--stale", "off"], false)).toEqual([
+    "--sub",
+    "a",
     "board",
-    "create",
-    "fix-auth",
+    "set",
+    "--stale",
+    "off",
   ]);
-  expect(beachbarArguments(["task", "add", "x", "--board", "fix-auth"], true)).toEqual([
-    "--json",
-    "task",
-    "add",
-    "x",
-    "--board",
-    "fix-auth",
-  ]);
-  expect(beachbarArguments(["--board", "create", "status"], false)).toEqual([
-    "--board",
-    "create",
-    "status",
-  ]);
-  expect(beachbarArguments(["tui", "fix-auth", "--theme", "mono"], false)).toEqual([
-    "watch",
-    "--board",
-    "fix-auth",
-    "--theme",
-    "mono",
-  ]);
-  expect(beachbarArguments(["tui", "--once"], true)).toEqual(["--json", "watch", "--once"]);
+  expect(beachbarArguments(["task", "add", "x"], true)).toEqual(["--json", "task", "add", "x"]);
+  expect(beachbarArguments(["tui", "--once"], true)).toEqual(["--json", "tui", "--once"]);
 });
 
 test("signed out, board tui is beachbar's watch on the saved board, and usage needs a sign-in", async () => {
@@ -183,7 +168,7 @@ test("signed out, board tui is beachbar's watch on the saved board, and usage ne
   const usage = await cli(["board", "usage"]);
 
   expect(watched.stderr).not.toContain("beachside login");
-  expect(usage.code).toBe(4);
+  expect(usage.code).toBe(5);
   expect(usage.stderr).toContain("beachside login");
 });
 
@@ -259,7 +244,7 @@ test("--board refuses bad options locally and creates nothing when beachbar refu
   const failed = await cli(["create", "--name", "w", "--board", "nope"]);
 
   expect(failed.code).toBe(3);
-  expect(failed.stderr).toContain("No saved board named nope");
+  expect(failed.stderr).toContain("No saved self-hosted board named nope");
   expect(await sandboxEnv()).toEqual({});
   expect((await cli(["ls", "--offline"])).stdout).not.toContain(" w ");
 });

@@ -729,6 +729,110 @@
       "type": "string",
       "minLength": 1
     },
+    "board": {
+      "description": "Agent message boards: the default backend and board, tui settings, and self-hosted servers",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "Where `beachside board` works: \"cloud\" for your signed-in org, or a name in board.servers",
+          "type": "string",
+          "minLength": 1
+        },
+        "defaultBoard": {
+          "description": "The board used when --board and BEACHBAR_BOARD name none",
+          "type": "string",
+          "minLength": 1
+        },
+        "tui": {
+          "description": "`beachside board tui` preferences",
+          "type": "object",
+          "properties": {
+            "theme": {
+              "description": "A built-in theme (terminal, tide, sand, mono, ...), a theme name or a JSON file",
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "servers": {
+          "description": "Self-hosted beachbar Workers, added with `beachside board server add`",
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "The Worker's origin; http is allowed only for localhost"
+              },
+              "adminKey": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The Worker's admin key: a value, env:NAME, or op://, bws://, pass:// or keychain:// reference"
+              }
+            },
+            "required": [
+              "url",
+              "adminKey"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "saved": {
+          "description": "Boards on self-hosted Workers and their owner tokens; Cloud boards are never saved",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "server": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The name in board.servers that hosts it"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The board's id"
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "The board's URL"
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The owner token: a value, env:NAME, or op://, bws://, pass:// or keychain:// reference"
+              },
+              "agent": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The owner's name on the board"
+              }
+            },
+            "required": [
+              "server",
+              "id",
+              "url",
+              "token",
+              "agent"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "cloud": {
       "description": "The Beachside Cloud sign-in that `beachside login` writes and `beachside logout` removes",
       "type": "object",
