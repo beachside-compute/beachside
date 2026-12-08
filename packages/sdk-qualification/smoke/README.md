@@ -64,8 +64,7 @@ an org API token with the Developer role in `BEACHSIDE_TOKEN` and works in that 
   have the env set's variable and the profile's 2 vCPU and 3 GiB, and its Cloud record must pin the
   org profile.
 - **Fleet round trip:** the Cloud API's fleet shows the sandbox with its provider, `running` and a
-  fresh last-seen time; after `rm` it is gone from the fleet and listed as `removed` among the
-  sandboxes that ended.
+  fresh last-seen time; after `rm` it is gone from the fleet and its Cloud state record is gone.
 - **Setup cache:** with `smoke-archil-cache`, one sandbox restores the org's setup cache or builds
   it; another, created from an empty home, must hit it, so the cache was found in Cloud state, not
   on disk. That profile has no env set and its creates no `--ttl`, because Archil restores (forks)

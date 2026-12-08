@@ -66,10 +66,10 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   let work: string;
   let orgId = "";
   const clis = new Map<string, Cli>();
+  const attempted = new Set<string>();
   const created = new Set<string>();
   const removed = new Set<string>();
   const refs = new Map<string, string>();
-  const cloudIds = new Map<string, string>();
   let board = "";
   let minted: { id: string; token: string; url: string } | undefined;
   let revoked = false;
@@ -227,7 +227,8 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   /** Creates one sandbox from the org's profile alone; returns the create's setup cache status. */
   async function create(name: string, tag: string, bare: string, cached = false) {
     const runner = await cli(tag, bare);
-    created.add(name);
+    // A create whose outcome is unknown may still have made a sandbox, so cleanup tries them all.
+    attempted.add(name);
 
     // The cached profile's sandboxes have no TTL: the run's rm and the next run's sweep remove them.
     const { envelope } = await runner.json([
@@ -239,6 +240,9 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       ...(cached ? [] : ["--ttl", "15m"]),
     ]);
 
+    const parsed = data(envelope, `create ${name}`);
+    created.add(name);
+
     const result = z
       .object({
         setup: z
@@ -247,7 +251,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
           .optional(),
       })
       .loose()
-      .parse(data(envelope, `create ${name}`));
+      .parse(parsed);
 
     return result.setup?.cache?.status ?? "none";
   }
@@ -318,7 +322,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
 
     try {
       for (const [index, name] of names.entries())
-        if (created.has(name) && !removed.has(name))
+        if (attempted.has(name) && !removed.has(name))
           await clis.get(homes[index]!)?.run(["rm", name, "--force", "--json"]);
 
       if (minted && !revoked)
@@ -366,6 +370,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
           "config",
           "push",
           `profile/${profile}`,
+          `profile/${cacheProfile}`,
           "setup/smoke-cache",
           "env/smoke-env",
           "--note",
@@ -384,10 +389,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       await create(names[0]!, "first", join(work, "bare.json"));
       const [row] = await fleetRows(names[0]!);
 
-      if (row) {
-        refs.set(names[0]!, row.ref);
-        cloudIds.set(names[0]!, row.id);
-      }
+      if (row) refs.set(names[0]!, row.ref);
     },
     900_000,
   );
@@ -465,26 +467,20 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     300_000,
   );
 
-  check("fleet-ended", async () => {
-    // A removed sandbox leaves the active fleet and is listed among those that ended.
-    expect(await fleetRows(names[0]!)).toEqual([]);
-    const id = cloudIds.get(names[0]!);
+  check("fleet-removed", async () => {
+    // rm deletes the Cloud record: the sandbox leaves the org's fleet and its name is free again.
+    // (The list of ended sandboxes is for people only; an org token cannot read it.)
+    for (const name of names.filter((candidate) => removed.has(candidate))) {
+      expect(await fleetRows(name)).toEqual([]);
 
-    if (!id) throw new Error(`${names[0]} had no fleet row to follow`);
+      const response = await fetch(
+        `${cloudUrl}/api/orgs/${orgId}/state/sandbox/${encodeURIComponent(refs.get(name) ?? name)}`,
+        { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) },
+      );
 
-    const ended = z
-      .object({
-        ended: z.array(
-          z.object({ id: z.string(), name: z.string(), provider: z.string(), outcome: z.string() }),
-        ),
-      })
-      .parse(await api(`/api/orgs/${orgId}/fleet/history/ended?days=7`)).ended;
-
-    expect(ended.find((row) => row.id === id)).toMatchObject({
-      name: names[0],
-      provider,
-      outcome: "removed",
-    });
+      await response.body?.cancel();
+      expect(response.status).toBe(404);
+    }
   });
 
   check("board-mint", async () => {

@@ -59,7 +59,7 @@ export const cloudCheckNames = [
   "cache-first",
   "cache-hit",
   "rm",
-  "fleet-ended",
+  "fleet-removed",
   "board-mint",
   "board-post",
   "board-revoke",
