@@ -25,7 +25,7 @@ Scope is the account id from `GET /me` plus the fixed `https://boat.dev/api/v1` 
 
 | Setting | Behavior |
 | --- | --- |
-| `network` | Optional; `"internet"` (default, open), `"blocked"` (deny all), or `{ allow: [...] }` (1–100 domains, `*.domain` wildcards, public IPs, or public CIDRs; mixed lists allowed). |
+| `network` | Optional; `"internet"` (default, open), `"blocked"` (deny all), or `{ allow: [...] }` (1–100 domains, `*.domain` wildcards, public IPv4 addresses, or public IPv4 CIDRs; mixed lists allowed). |
 | `image` | `ubuntu-24.04` (stock machine), a named snapshot, or a `bsh_` share code. No OCI images. |
 | `resources` | Optional minimum `{ vcpus, memoryMiB }`; picks the smallest machine type: `small` (2 vCPU, 4 GiB), `default` (4, 8 GiB), `large` (8, 16 GiB; $100/mo plan+), `xlarge` (16, 32 GiB; $250/mo plan+). Default `default`. `inspect().resources` reports Boat's size. Deprecated alias: `machine`. |
 | `environment` | Omitted: `noEnv`, so sandboxes get none of the account's secrets. Set a Boat environment name to attach one. |

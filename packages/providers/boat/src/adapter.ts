@@ -12,6 +12,7 @@ import { z } from "zod";
 import {
   AdapterCheckpointError,
   AdapterError,
+  AdapterFilesystemError,
   ALLOW_NETWORK_POLICY,
   allowlistConfig,
   allowlistFromCanonical,
@@ -96,7 +97,7 @@ const Configuration = z
   .strictObject({
     /**
      * Outbound network policy: `"internet"` (default, open), `"blocked"` (deny all),
-     * or `{ allow: [...] }` (1–100 domains, `*.domain` wildcards, public IPs or CIDRs).
+     * or `{ allow: [...] }` (1–100 domains, `*.domain` wildcards, public IPv4 addresses or CIDRs).
      */
     network: NetworkConfig.optional(),
     /** Default prepared image: the stock machine, a named snapshot or a share code. */
@@ -254,13 +255,45 @@ function boatNetworkRequest(
   return undefined;
 }
 
+function boatNetworkMatches(
+  sandbox: NativeSandbox,
+  policy: string | undefined,
+  allowEntries: string[] | undefined,
+): boolean {
+  if (!policy || policy === "internet") return true;
+
+  if (policy === "blocked")
+    return sandbox.network?.mode === "deny" && sandbox.network.status === "enforced";
+
+  if (policy === ALLOW_NETWORK_POLICY) {
+    if (
+      sandbox.network?.mode !== "allow" ||
+      sandbox.network.status !== "enforced" ||
+      !allowEntries?.length
+    )
+      return false;
+
+    const actual = [...sandbox.network.allow].sort();
+    const expected = [...allowEntries].sort();
+
+    return (
+      actual.length === expected.length && actual.every((entry, index) => entry === expected[index])
+    );
+  }
+
+  return false;
+}
+
 const Id = z
   .string()
   .min(1)
   .max(128)
   .regex(/^[A-Za-z0-9_-]+$/);
 
-const CreateToken = z.strictObject({ id: Id });
+const CreateToken = z.strictObject({
+  id: Id,
+  networkPolicy: z.string().min(1).max(64).optional(),
+});
 
 const DestroyToken = z.strictObject({ id: Id, operation: Id.optional() });
 
@@ -643,10 +676,14 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
         id: string,
         creation: { operation: string; submission: string },
         ctx: ReadContext,
+        expectedPolicy?: string,
       ) => {
         const sandbox = await find(id, ctx);
 
         if (!sandbox || !running.has(sandbox.state)) return { sandbox };
+
+        if (!boatNetworkMatches(sandbox, expectedPolicy, allowEntries))
+          return { sandbox, policyMismatch: true as const };
 
         return {
           sandbox,
@@ -744,8 +781,10 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
           return rejection(ctx, error, "Boat create response was not confirmed");
         }
 
+        const checkpointToken = { id, networkPolicy: source.networkPolicy };
+
         try {
-          await ctx.checkpoint({ id });
+          await ctx.checkpoint(checkpointToken);
         } catch (error) {
           if (error instanceof AdapterCheckpointError) error.outcome = partial(id, ctx);
           throw error;
@@ -755,9 +794,9 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
 
         try {
           const result = await settle(ctx.signal, async (read) => {
-            const current = await created(id, creation, read);
+            const current = await created(id, creation, read, source.networkPolicy);
 
-            if (current.value) return current;
+            if (current.value || current.policyMismatch) return current;
 
             if (!current.sandbox || ["cancelled", "error"].includes(current.sandbox.state))
               return current;
@@ -766,6 +805,12 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
           });
 
           if (result?.value) return result.value;
+
+          if (result?.policyMismatch)
+            return ctx.unknown(
+              "Boat sandbox egress policy does not match the requested policy; do not replay",
+              partial(id, ctx),
+            );
 
           if (result?.sandbox?.state === "cancelled" || (result && !result.sandbox))
             return ctx.unknown(
@@ -782,7 +827,7 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
           /* A failed readiness read is not evidence; continue through observation. */
         }
 
-        return ctx.pending({ id }, { pollAfterMs: pollMs });
+        return ctx.pending(checkpointToken, { pollAfterMs: pollMs });
       };
 
       const observeLaunch = async (
@@ -801,9 +846,16 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
           token.data.id,
           { operation: attempt.operationId, submission: attempt.submissionId },
           ctx,
+          token.data.networkPolicy ?? config.networkPolicy,
         );
 
         if (current.value) return current.value;
+
+        if (current.policyMismatch)
+          return ctx.unknown(
+            "Boat sandbox egress policy does not match the requested policy; do not replay",
+            partial(token.data.id, attempt),
+          );
 
         if (!current.sandbox || ["cancelled", "error"].includes(current.sandbox.state))
           return ctx.unknown(
@@ -1509,8 +1561,8 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
           async move(input, ctx) {
             await requireRunning(input.sandbox, ctx);
 
-            await read(ctx, (request) =>
-              native.moveFile(
+            try {
+              await native.moveFile(
                 {
                   sandboxId: input.sandbox.id,
                   fileMoveRequest: {
@@ -1519,9 +1571,23 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
                     overwrite: input.overwrite,
                   },
                 },
-                request,
-              ),
-            );
+                init(ctx),
+              );
+            } catch (error) {
+              const nativeError = await failure(error);
+
+              if (refusedBeforeEffect(nativeError)) throw nativeError.error;
+
+              throw new AdapterFilesystemError(
+                nativeError.error.code,
+                "Boat file move was not confirmed",
+                {
+                  effect: "possible",
+                  source: input.source,
+                  destination: input.destination,
+                },
+              );
+            }
 
             return { acknowledged: true as const };
           },
@@ -1824,8 +1890,10 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
               return rejection(ctx, error, "Boat fork response was not confirmed");
             }
 
+            const checkpointToken = { id, networkPolicy: config.networkPolicy };
+
             try {
-              await ctx.checkpoint({ id });
+              await ctx.checkpoint(checkpointToken);
             } catch (error) {
               if (error instanceof AdapterCheckpointError) error.outcome = partialFork(id, ctx);
               throw error;
@@ -1835,9 +1903,9 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
 
             try {
               const result = await settle(ctx.signal, async (read) => {
-                const current = await created(id, creation, read);
+                const current = await created(id, creation, read, config.networkPolicy);
 
-                if (current.value) return current;
+                if (current.value || current.policyMismatch) return current;
 
                 if (!current.sandbox || ["cancelled", "error"].includes(current.sandbox.state))
                   return current;
@@ -1846,6 +1914,12 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
               });
 
               if (result?.value) return result.value;
+
+              if (result?.policyMismatch)
+                return ctx.unknown(
+                  "Boat forked sandbox egress policy does not match the requested policy; do not replay",
+                  partialFork(id, ctx),
+                );
 
               if (result?.sandbox?.state === "cancelled" || (result && !result.sandbox))
                 return ctx.unknown(
@@ -1862,7 +1936,7 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
               /* A failed readiness read is not evidence; continue through observation. */
             }
 
-            return ctx.pending({ id }, { pollAfterMs: pollMs });
+            return ctx.pending(checkpointToken, { pollAfterMs: pollMs });
           },
           observe: (attempt, ctx) => observeLaunch(attempt, ctx, partialFork),
         },

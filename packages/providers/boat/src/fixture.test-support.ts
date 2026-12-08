@@ -21,6 +21,7 @@ type FixtureSandbox = {
   noEnv?: boolean;
   environment?: string;
   snapshots?: boolean;
+  network?: { mode: string; allow?: string[] };
   polls: number;
   files: Map<string, Uint8Array>;
   dirs: Set<string>;
@@ -48,6 +49,9 @@ const Body = z
     from: z.string().optional(),
     noEnv: z.boolean().optional(),
     environment: z.string().optional(),
+    network: z
+      .object({ mode: z.string().optional(), allow: z.array(z.string()).optional() })
+      .optional(),
     path: z.string().default(""),
     content: z.string().default(""),
     encoding: z.string().optional(),
@@ -114,6 +118,12 @@ function view(box: FixtureSandbox) {
     desktopAvailable: false,
     snapshotAvailable: true,
     snapshots: box.snapshots ?? true,
+    network: {
+      mode: box.network?.mode ?? "open",
+      allow: box.network?.allow ?? [],
+      status: box.network?.mode && box.network.mode !== "open" ? "enforced" : "none",
+      updatedAt: new Date(0).toISOString(),
+    },
     createdById: box.createdById,
     stop: box.stop
       ? { ...box.stop, requestedAt: null, lastAttemptAt: null, error: null, endedAt: null }
@@ -296,6 +306,9 @@ export function boatFixture() {
           from: body.from,
           noEnv: body.noEnv,
           environment: body.environment,
+          network: body.network?.mode
+            ? { mode: body.network.mode, allow: body.network.allow }
+            : undefined,
           polls: 0,
           files: new Map(from?.files),
           dirs: new Set(["/", "/tmp", "/home", "/home/user"]),
@@ -496,6 +509,9 @@ export function boatFixture() {
           from: box.id,
           noEnv: body.noEnv ?? box.noEnv,
           environment: body.environment ?? box.environment,
+          network: body.network?.mode
+            ? { mode: body.network.mode, allow: body.network.allow }
+            : box.network,
           polls: 0,
           files: new Map(box.files),
           dirs: new Set(box.dirs),
