@@ -41,6 +41,15 @@ const VolumeCreateToken = z.strictObject({
     .optional(),
 });
 
+const ForkToken = z.strictObject({
+  state: z.enum(["uncertain", "accepted", "rejected"]),
+  source: z.string().min(1),
+  name: z.string().min(1).max(128),
+  operation: z.string().min(1),
+  submission: z.string().min(1),
+  sandboxId: z.string().min(1).optional(),
+});
+
 const NativeVolume = z.object({
   id: z.string(),
   name: z.string(),
@@ -63,6 +72,7 @@ const NativeSnapshot = z.object({
 const NativeBox = z
   .object({
     id: z.string(),
+    name: z.string().optional(),
     organizationId: z.string(),
     target: z.string(),
     state: z.string(),
@@ -204,6 +214,7 @@ type Fields = Pick<
   | "snapshotListCoverage"
   | "snapshotList"
   | "snapshotDelete"
+  | "sandboxFork"
   | "imageDelete"
   | "imageInspect"
   | "imageListCoverage"
@@ -1636,6 +1647,79 @@ export function daytonaState(input: {
     }
   }
 
+  function forkName(operationId: string) {
+    return `bs-fork-${createHash("sha256").update(operationId).digest("hex").slice(0, 24)}`;
+  }
+
+  async function validateForkSource(sandbox: Sandbox, ctx: ReadContext) {
+    const source = await box(sandbox.id, ctx, sandbox.reference);
+
+    if (source.state === "destroyed")
+      throw new AdapterError("NOT_FOUND", "Daytona sandbox is destroyed");
+
+    if (source.state !== "started")
+      throw new AdapterError(
+        "CONFLICT",
+        `Daytona forks a running Linux VM sandbox, not ${source.state}`,
+      );
+
+    if (source.sandboxClass !== "linux-vm")
+      throw new AdapterError("UNSUPPORTED", "Daytona native fork requires a Linux VM sandbox");
+
+    if (!source.mountsKnown || source.volumes.length > 0)
+      throw new AdapterError(
+        "UNSUPPORTED",
+        "Daytona native fork is unsupported on mounted sandboxes or sandboxes with unknown mount state",
+      );
+
+    const operation = source.labels?.["beachside.operation"];
+    const submission = source.labels?.["beachside.submission"];
+
+    if (!operation || !submission)
+      throw new AdapterError("CONFLICT", "Native sandbox creation correlation is missing");
+
+    return { source, operation, submission };
+  }
+
+  function forkMatches(candidate: z.infer<typeof NativeBox>, token: z.infer<typeof ForkToken>) {
+    return (
+      candidate.id !== token.source &&
+      candidate.organizationId === scope.authority.id &&
+      candidate.target === input.target &&
+      candidate.name === token.name &&
+      candidate.labels?.["beachside.operation"] === token.operation &&
+      candidate.labels?.["beachside.submission"] === token.submission
+    );
+  }
+
+  function forkResult(
+    forked: z.infer<typeof NativeBox>,
+    token: z.infer<typeof ForkToken>,
+    ctx: Pick<AttemptContext, "pending" | "unknown">,
+  ) {
+    if (!forkMatches(forked, token))
+      return ctx.unknown("Daytona forked sandbox identity is unverified; do not replay");
+
+    if (forked.state === "started") {
+      return {
+        id: forked.id,
+        reference: sandboxReference("daytona", scope, forked.id, {
+          operation: token.operation,
+          submission: token.submission,
+        }),
+        state: "running" as const,
+      };
+    }
+
+    if (["creating", "starting", "pending_build", "restoring", "resuming"].includes(forked.state))
+      return ctx.pending(
+        { ...token, state: "accepted", sandboxId: forked.id },
+        { pollAfterMs: 500 },
+      );
+
+    return ctx.unknown(`Daytona forked sandbox entered unexpected state ${forked.state}`);
+  }
+
   const fields: Fields = {
     snapshotProfiles: profiles,
     snapshotInspect: inspectSnapshot,
@@ -1889,6 +1973,157 @@ export function daytonaState(input: {
       },
     },
     snapshotDelete: deletion("snapshot"),
+    sandboxFork: {
+      recovery: { version: 1, token: ForkToken },
+      capabilities: {
+        preserve: "filesystem+memory",
+        interruption: "pause",
+        execution: "resume",
+        independentLifecycle: true,
+        options: {},
+      },
+      async prepare(value, ctx) {
+        await validateForkSource(value.sandbox, ctx);
+
+        return value;
+      },
+      async submit(value, ctx) {
+        let validated: Awaited<ReturnType<typeof validateForkSource>>;
+
+        try {
+          validated = await validateForkSource(value.sandbox, {
+            signal: ctx.signal,
+            deadline: Date.now() + 30000,
+          });
+        } catch (error) {
+          if (error instanceof AdapterError) return ctx.reject(error.code, error.message);
+          throw error;
+        }
+
+        const name = forkName(ctx.operationId);
+
+        const token: z.infer<typeof ForkToken> = {
+          state: "uncertain",
+          source: validated.source.id,
+          name,
+          operation: validated.operation,
+          submission: validated.submission,
+        };
+
+        await ctx.checkpoint(token);
+
+        if (ctx.signal.aborted) {
+          await ctx.checkpoint({ ...token, state: "rejected" });
+
+          return ctx.reject("UNAVAILABLE", "Fork cancelled before dispatch");
+        }
+
+        let response: Response;
+
+        try {
+          response = await request(
+            "POST",
+            `/sandbox/${encodeURIComponent(validated.source.id)}/fork`,
+            { name },
+            { signal: ctx.signal, deadline: Date.now() + 60000 },
+          );
+        } catch {
+          return ctx.unknown(
+            "Daytona fork response was not confirmed; recover by inspecting the fork name without replay",
+          );
+        }
+
+        if ([400, 401, 403, 404, 409, 422, 429].includes(response.status)) {
+          void response.body?.cancel().catch(() => undefined);
+          await ctx.checkpoint({ ...token, state: "rejected" });
+
+          return ctx.reject(
+            response.status === 404
+              ? "NOT_FOUND"
+              : [401, 403].includes(response.status)
+                ? "FORBIDDEN"
+                : response.status === 409
+                  ? "CONFLICT"
+                  : response.status === 429
+                    ? "RATE_LIMIT"
+                    : "INVALID_ARGUMENT",
+            "Daytona sandbox fork rejected",
+          );
+        }
+
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => undefined);
+
+          return ctx.unknown(
+            `Daytona fork HTTP ${response.status}; recover by inspecting the fork name without replay`,
+          );
+        }
+
+        let forked: z.infer<typeof NativeBox>;
+
+        try {
+          forked = await json(response, NativeBox);
+        } catch {
+          return ctx.unknown(
+            "Daytona fork response body was unreadable; recover by inspecting the fork name without replay",
+          );
+        }
+
+        if (!forkMatches(forked, token))
+          return ctx.unknown("Daytona fork response identity was unverified; do not replay");
+
+        const accepted: z.infer<typeof ForkToken> = {
+          ...token,
+          state: "accepted",
+          sandboxId: forked.id,
+        };
+
+        await ctx.checkpoint(accepted);
+
+        return forkResult(forked, accepted, ctx);
+      },
+      async observe(attempt, ctx) {
+        const parsed = ForkToken.safeParse(attempt.token);
+
+        if (!parsed.success || parsed.data.state === "rejected")
+          return ctx.unknown("Daytona fork attempt cannot be observed without replay");
+
+        const token = parsed.data;
+
+        if (attempt.resource?.kind !== "sandbox" || attempt.resource.nativeId !== token.source)
+          return ctx.unknown("Daytona fork attempt does not match its source; do not replay");
+
+        if (token.sandboxId) {
+          const detail = await box(token.sandboxId, ctx);
+
+          return forkResult(detail, token, ctx);
+        }
+
+        const listResponse = await request(
+          "GET",
+          `/sandbox?name=${encodeURIComponent(token.name)}&limit=2&includeErroredDeleted=true`,
+          undefined,
+          ctx,
+        );
+
+        const items = await json(
+          listResponse,
+          z.union([
+            z.array(NativeBox),
+            z.object({ items: z.array(NativeBox) }).transform((v) => v.items),
+          ]),
+        );
+
+        const matches = items.filter((item) => forkMatches(item, token));
+
+        if (matches.length !== 1)
+          return ctx.unknown("Daytona forked sandbox was not uniquely observed; do not replay");
+
+        const detail = await box(matches[0]!.id, ctx);
+
+        return forkResult(detail, { ...token, state: "accepted", sandboxId: detail.id }, ctx);
+      },
+    },
     imageDelete: deletion("image"),
     imageInspect: (ref, ctx) => inspectImage(ref, ctx),
     imageListCoverage: "provider-scope",
