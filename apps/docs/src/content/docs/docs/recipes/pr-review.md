@@ -143,7 +143,7 @@ Every resource expires on its own, so the cleanup steps are a backup:
 | ------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Review sandbox      | 30 minutes after creation. | Destroyed when the review ends, even after a failure. An hourly sweep destroys any sandbox labelled `beachside.pr-review` that is older than an hour. |
 | Grant               | 30 minutes.                | Revoked when the sandbox is destroyed.                                                                                                                |
-| Image snapshot      | 14 days after capture.     | Replaced weekly.                                                                                                                                      |
+| Image snapshot      | 8 days after capture.      | Replaced weekly.                                                                                                                                      |
 | Image build sandbox | 30 minutes after creation. | Destroyed after capture, and covered by the sweep.                                                                                                    |
 
 The review job has a 30-minute timeout, so a runner that disappears mid-job leaves only resources that expire within 30 minutes.
