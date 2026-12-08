@@ -2,17 +2,27 @@ import type {
   BoatApi,
   CreateSandboxRequest,
   FetchAPI,
+  ForkRequest,
   NamedSnapshot,
+  NetworkPolicyRequest,
   Sandbox as NativeSandbox,
 } from "@boatdev/sdk";
 import { createHash } from "node:crypto";
+import { posix as posixPath } from "node:path";
 import { z } from "zod";
 import {
   AdapterCheckpointError,
   AdapterError,
+  ALLOW_NETWORK_POLICY,
+  allowlistConfig,
+  allowlistFromCanonical,
+  AllowNetworkSetting,
   assertResourceScope,
   DEFAULT_LIFETIME_SECONDS,
   defineAdapter,
+  MAX_DIRECTORY_ENTRIES,
+  MAX_DIRECTORY_NAME_BYTES,
+  networkPolicyName,
   Preserve,
   PreviewPort,
   PreviewResult,
@@ -21,8 +31,11 @@ import {
   ResourceMinimums,
   sandboxReference,
   smallestSize,
+  throwAllowlistError,
   unknownSandboxFacts,
   type Fact,
+  type FileEntry,
+  type FileStat,
   type ObserveContext,
   type ResourceReference,
   type SnapshotInfo,
@@ -40,6 +53,7 @@ import {
   type SandboxInfo,
   type SandboxReference,
   type SandboxState,
+  type Scope,
 } from "@beachside/adapter";
 import { parseWrapper, wrapperScript } from "./exec";
 import {
@@ -76,10 +90,16 @@ const Image = z
     `Use "${BASE_IMAGE}", a Boat named snapshot, or a bsh_ share code`,
   );
 
+const NamedNetwork = z.enum(["internet", "blocked"]);
+const NetworkConfig = z.union([NamedNetwork, AllowNetworkSetting]);
+
 const Configuration = z
   .strictObject({
-    /** Boat sandboxes always have outbound internet access; `internet` is the only value. */
-    network: z.literal("internet").optional(),
+    /**
+     * Outbound network policy: `"internet"` (default, open), `"blocked"` (deny all),
+     * or `{ allow: [...] }` (1–100 domains, `*.domain` wildcards, public IPs or CIDRs).
+     */
+    network: NetworkConfig.optional(),
     /** Default prepared image: the stock machine, a named snapshot or a share code. */
     image: Image.default(BASE_IMAGE),
     /** Minimum size; the smallest Boat machine type that meets it is used. */
@@ -123,7 +143,19 @@ const Configuration = z
         message: "Supply resources or the deprecated machine, not both",
       });
   })
-  .transform(({ network, ...value }) => ({ ...value, networkPolicy: network ?? "internet" }));
+  .transform(({ network, ...value }) => {
+    const networkPolicy = network ? networkPolicyName(network) : "internet";
+
+    const allow = allowlistConfig("Boat", network, {
+      maxHosts: 100,
+      maxCidrs: 100,
+      wildcards: true,
+      cidrs: true,
+      mixed: true,
+    });
+
+    return { ...value, ...allow, networkPolicy };
+  });
 
 /** Boat machine types, smallest first (docs.boat.dev/pricing; GB read as GiB). */
 const MACHINES = [
@@ -185,6 +217,42 @@ function checkCreateEnv(env: Record<string, string> | undefined) {
 
   if (total > 64 * 1024)
     throw new AdapterError("INVALID_ARGUMENT", "Boat sandbox env is over 64 KB in all");
+}
+
+/**
+ * Labels Boat accepts on create and fork: at most 20 entries, keys `[A-Za-z0-9][A-Za-z0-9._/-]{0,62}`,
+ * values up to 256 UTF-8 bytes.
+ */
+function checkLabels(labels: Record<string, string> | undefined) {
+  if (!labels) return;
+
+  const entries = Object.entries(labels);
+
+  if (entries.length > 20)
+    throw new AdapterError("INVALID_ARGUMENT", "Boat sandboxes hold at most 20 labels");
+
+  for (const [key, value] of entries) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$/.test(key))
+      throw new AdapterError(
+        "INVALID_ARGUMENT",
+        "Boat label keys must match [A-Za-z0-9][A-Za-z0-9._/-]{0,62}",
+      );
+
+    if (new TextEncoder().encode(value).byteLength > 256)
+      throw new AdapterError("INVALID_ARGUMENT", `Boat label value for ${key} exceeds 256 bytes`);
+  }
+}
+
+function boatNetworkRequest(
+  policy: string,
+  allowEntries: string[] | undefined,
+): NetworkPolicyRequest | undefined {
+  if (policy === "blocked") return { mode: "deny" };
+
+  if (policy === ALLOW_NETWORK_POLICY && allowEntries?.length)
+    return { mode: "allow", allow: allowEntries };
+
+  return undefined;
 }
 
 const Id = z
@@ -255,6 +323,7 @@ type Native = Pick<
   BoatApi,
   | "me"
   | "create"
+  | "fork"
   | "get"
   | "sandboxes"
   | "sshKey"
@@ -264,6 +333,11 @@ type Native = Pick<
   | "stopCommand"
   | "readFile"
   | "writeFile"
+  | "listFiles"
+  | "getFileInfo"
+  | "createFolder"
+  | "deleteFile"
+  | "moveFile"
   | "stop"
   | "resume"
   | "update"
@@ -364,8 +438,8 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
         network: {
           env: "BOAT_NETWORK",
           required: false,
-          choices: ["internet"],
-          description: "Boat sandboxes always reach the internet; internet is the only value.",
+          choices: ["internet", "blocked"],
+          description: "Outbound network policy: internet (default), blocked, or an allowlist.",
         },
       },
       docs: "https://beachside.run/docs/providers/boat/",
@@ -373,6 +447,33 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
     config: Configuration,
     credentials: Credentials,
     async connect({ config, credentials, host }) {
+      throwAllowlistError(config);
+
+      const allowEntries = config.allowlist
+        ? (() => {
+            const parsed = allowlistFromCanonical(config.allowlist);
+            const entries = [...parsed.hosts, ...parsed.cidrs];
+
+            if (entries.length > 100)
+              throw new AdapterError(
+                "UNSUPPORTED",
+                `Boat allowlists hold at most 100 entries; this one has ${entries.length}`,
+              );
+
+            return entries;
+          })()
+        : undefined;
+
+      const supportedNetworks =
+        config.networkPolicy === ALLOW_NETWORK_POLICY
+          ? [ALLOW_NETWORK_POLICY]
+          : ["internet", "blocked"];
+
+      const restoreCapabilities = {
+        ...restoreSupport,
+        networkPolicies: supportedNetworks,
+      };
+
       // Exact depth choices Boat cannot honor reject before any provider IO.
       if (config.snapshots?.preserve === Preserve.FILESYSTEM_AND_MEMORY)
         throw new AdapterError(
@@ -413,9 +514,18 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
       if (me.user.suspended || me.user.closed)
         throw new AdapterError("FORBIDDEN", "The Boat account is suspended or closed");
 
-      const scope = {
+      const scope: Scope = {
         authority: { kind: "account", id: accountId.data },
-        partition: { endpoint: BOAT_API },
+        partition:
+          config.networkPolicy === ALLOW_NETWORK_POLICY && config.allowlist
+            ? {
+                endpoint: BOAT_API,
+                networkPolicy: ALLOW_NETWORK_POLICY,
+                allowlist: config.allowlist,
+              }
+            : config.networkPolicy === "blocked"
+              ? { endpoint: BOAT_API, networkPolicy: "blocked" }
+              : { endpoint: BOAT_API },
       };
 
       const checkedRef = (ref: SandboxReference) => {
@@ -571,9 +681,28 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
         mounts: [],
       });
 
+      const partialFork = (
+        id: string,
+        identity: { operationId: string; submissionId: string },
+      ) => ({
+        kind: "sandbox_fork" as const,
+        status: "unknown" as const,
+        sandbox: sandboxReference("boat", scope, id, {
+          operation: identity.operationId,
+          submission: identity.submissionId,
+        }),
+      });
+
       /** Create from the stock machine or a name, or restore a snapshot; then wait for readiness. */
       const launch = async (
-        source: { image: string; env?: Record<string, string> } | { snapshot: string },
+        source:
+          | {
+              image: string;
+              env?: Record<string, string>;
+              labels?: Record<string, string>;
+              networkPolicy: string;
+            }
+          | { snapshot: string; labels?: Record<string, string>; networkPolicy: string },
         ctx: AttemptContext<z.infer<typeof CreateToken>>,
         lifetimeSeconds = config.lifecycle.lifetimeSeconds,
       ) => {
@@ -592,6 +721,12 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
             // Boat gives per-sandbox env to every exec and shell, over the environment's variables.
             if (source.env && Object.keys(source.env).length) request.env = source.env;
           } else request.from = source.snapshot;
+
+          if (source.labels && Object.keys(source.labels).length) request.labels = source.labels;
+
+          const network = boatNetworkRequest(source.networkPolicy, allowEntries);
+
+          if (network) request.network = network;
 
           // Without a configured environment, withhold every account secret.
           if (config.environment === undefined) request.noEnv = true;
@@ -654,7 +789,7 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
       const observeLaunch = async (
         attempt: RecoveryAttempt,
         ctx: ObserveContext<z.infer<typeof CreateToken>>,
-        partial: typeof partialCreate | typeof partialRestore,
+        partial: typeof partialCreate | typeof partialRestore | typeof partialFork,
       ) => {
         const token = CreateToken.safeParse(attempt.token);
 
@@ -774,7 +909,7 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
         excludedPaths: null,
         mounts: [],
         mountHandling: "none",
-        restore: restoreSupport,
+        restore: restoreCapabilities,
         dependencies: [],
         nativeDependencies: null,
       });
@@ -912,7 +1047,7 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
         },
         supports: {
           images: ["prepared"],
-          network: ["internet"],
+          network: supportedNetworks,
           exec: { commands: ["argv", "shell"], maxOutputBytes: MAX_OUTPUT_BYTES },
           fileWrite: { overwrite: true, noClobber: false },
           lifetime: { minSeconds: 60, maxSeconds: MAX_TTL_SECONDS },
@@ -933,29 +1068,30 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
                 `Boat images are "${BASE_IMAGE}", a named snapshot, or a bsh_ share code`,
               );
 
-            if (input.networkPolicy !== "internet")
+            if (!supportedNetworks.includes(input.networkPolicy))
               throw new AdapterError(
                 "UNSUPPORTED",
-                "Boat sandboxes always have outbound internet; blocked or allowlisted egress is unavailable",
+                `Boat connection supports ${supportedNetworks.join(", ")} network policy, not ${input.networkPolicy}`,
               );
 
-            if (
-              input.region !== undefined ||
-              (input.labels && Object.keys(input.labels).length) ||
-              input.mounts?.length ||
-              input.requirements
-            )
+            if (input.region !== undefined || input.mounts?.length || input.requirements)
               throw new AdapterError(
                 "UNSUPPORTED",
-                "Boat has no region selection, labels, volume mounts or snapshot requirements",
+                "Boat has no region selection, volume mounts or snapshot requirements",
               );
             checkCreateEnv(input.env);
+            checkLabels(input.labels);
 
             return input;
           },
           submit: (input, ctx) =>
             launch(
-              { image: input.image.value, env: input.env },
+              {
+                image: input.image.value,
+                env: input.env,
+                labels: input.labels,
+                networkPolicy: input.networkPolicy,
+              },
               ctx,
               input.lifetimeSeconds ?? config.lifecycle.lifetimeSeconds,
             ),
@@ -1228,6 +1364,168 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
               }
             },
           },
+          async readDirectory(input, ctx) {
+            await requireRunning(input.sandbox, ctx);
+
+            const listed = await read(ctx, (request) =>
+              native.listFiles({ sandboxId: input.sandbox.id, path: input.path }, request),
+            );
+
+            if (listed.files.length > MAX_DIRECTORY_ENTRIES)
+              throw new AdapterError(
+                "CAPACITY",
+                `Boat directory listing exceeds ${MAX_DIRECTORY_ENTRIES} entries`,
+              );
+
+            let nameBytes = 0;
+
+            const entries: FileEntry[] = listed.files
+              .map((entry) => {
+                nameBytes += new TextEncoder().encode(entry.name).byteLength;
+
+                return {
+                  name: entry.name,
+                  type: entry.isSymlink
+                    ? ("symlink" as const)
+                    : entry.isDir
+                      ? ("directory" as const)
+                      : ("file" as const),
+                };
+              })
+              .sort((a, b) => a.name.localeCompare(b.name));
+
+            if (nameBytes > MAX_DIRECTORY_NAME_BYTES)
+              throw new AdapterError("CAPACITY", "Boat directory listing name bytes exceed bound");
+
+            return {
+              entries,
+              completeness: listed.truncated ? ("unknown" as const) : ("complete" as const),
+              observedAt: new Date().toISOString(),
+            };
+          },
+          async stat(input, ctx) {
+            await requireRunning(input.sandbox, ctx);
+
+            const info = await read(ctx, (request) =>
+              native.getFileInfo({ sandboxId: input.sandbox.id, path: input.path }, request),
+            );
+
+            if (input.followSymlinks && info.isSymlink)
+              throw new AdapterError("UNSUPPORTED", "Boat stat does not follow symlinks");
+
+            const result: FileStat = {
+              type: info.isSymlink ? "symlink" : info.isDir ? "directory" : "file",
+              sizeBytes: info.size,
+            };
+
+            if (!Number.isNaN(info.modifiedAt.getTime()))
+              result.modifiedAt = info.modifiedAt.toISOString();
+
+            if (/^[0-7]{3,4}$/.test(info.mode)) result.mode = Number.parseInt(info.mode, 8);
+
+            return result;
+          },
+          async exists(input, ctx) {
+            await requireRunning(input.sandbox, ctx);
+
+            try {
+              await native.getFileInfo(
+                { sandboxId: input.sandbox.id, path: input.path },
+                init(ctx),
+              );
+
+              return true;
+            } catch (error) {
+              const nativeError = await failure(error);
+
+              if (nativeError.status === 404) return false;
+              throw nativeError.error;
+            }
+          },
+          makeDirectory: {
+            async prepare(input, ctx) {
+              await requireRunning(input.sandbox, ctx);
+
+              if (!input.recursive) {
+                try {
+                  await native.getFileInfo(
+                    { sandboxId: input.sandbox.id, path: input.path },
+                    init(ctx),
+                  );
+
+                  throw new AdapterError("CONFLICT", `Path already exists: ${input.path}`);
+                } catch (error) {
+                  if (error instanceof AdapterError) throw error;
+                  const nativeError = await failure(error);
+
+                  if (nativeError.status !== 404) throw nativeError.error;
+                }
+
+                const parent = posixPath.dirname(input.path);
+
+                if (parent !== input.path && parent !== "/") {
+                  const parentInfo = await read(ctx, (request) =>
+                    native.getFileInfo({ sandboxId: input.sandbox.id, path: parent }, request),
+                  );
+
+                  if (!parentInfo.isDir)
+                    throw new AdapterError("CONFLICT", `Parent path is not a directory: ${parent}`);
+                }
+              }
+
+              return input;
+            },
+            async submit(input, ctx) {
+              try {
+                await native.createFolder(
+                  { sandboxId: input.sandbox.id, fileFolderRequest: { path: input.path } },
+                  init(readContext(ctx.signal)),
+                );
+
+                return { acknowledged: true as const };
+              } catch (error) {
+                return rejection(ctx, error, "Boat directory creation was not confirmed");
+              }
+            },
+          },
+          remove: {
+            async prepare(input, ctx) {
+              await requireRunning(input.sandbox, ctx);
+
+              return input;
+            },
+            async submit(input, ctx) {
+              try {
+                await native.deleteFile(
+                  { sandboxId: input.sandbox.id, path: input.path, recursive: input.recursive },
+                  init(readContext(ctx.signal)),
+                );
+
+                return { acknowledged: true as const };
+              } catch (error) {
+                return rejection(ctx, error, "Boat file removal was not confirmed");
+              }
+            },
+          },
+          async move(input, ctx) {
+            await requireRunning(input.sandbox, ctx);
+
+            await read(ctx, (request) =>
+              native.moveFile(
+                {
+                  sandboxId: input.sandbox.id,
+                  fileMoveRequest: {
+                    source: input.source,
+                    destination: input.destination,
+                    overwrite: input.overwrite,
+                  },
+                },
+                request,
+              ),
+            );
+
+            return { acknowledged: true as const };
+          },
         },
         async suspensionCapabilities() {
           return {
@@ -1456,10 +1754,118 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
         snapshotProfiles: async () => snapshotSupport,
         async resourceCapabilities() {
           return {
-            restore: { status: "supported", value: restoreSupport },
+            restore: { status: "supported", value: restoreCapabilities },
             volumes: { status: "unsupported", reason: "Boat has no volumes" },
             mounts: { status: "unsupported", reason: "Boat has no volume mounts" },
           };
+        },
+        sandboxFork: {
+          recovery: { version: 1, token: CreateToken },
+          capabilities: {
+            preserve: Preserve.FILESYSTEM,
+            interruption: "none",
+            execution: "fresh",
+            independentLifecycle: true,
+            options: {
+              labels: true,
+              lifetime: { minSeconds: 60, maxSeconds: MAX_TTL_SECONDS },
+            },
+          },
+          async prepare(input, ctx) {
+            const sandbox = await requireSandbox(input.sandbox, ctx);
+
+            if (!running.has(sandbox.state))
+              throw new AdapterError(
+                "CONFLICT",
+                `Boat forks a ready sandbox, not ${sandbox.state}`,
+              );
+
+            if (sandbox.snapshots === false)
+              throw new AdapterError(
+                "UNSUPPORTED",
+                "This Boat sandbox has snapshots off; it cannot be forked",
+              );
+
+            checkLabels(input.request.labels);
+
+            return input;
+          },
+          async submit(input, ctx) {
+            let id: string;
+
+            try {
+              const forkRequest: ForkRequest = {
+                ttlSeconds: input.request.lifetimeSeconds ?? config.lifecycle.lifetimeSeconds,
+              };
+
+              if (input.request.labels && Object.keys(input.request.labels).length)
+                forkRequest.labels = input.request.labels;
+
+              const network = boatNetworkRequest(config.networkPolicy, allowEntries);
+
+              if (network) forkRequest.network = network;
+
+              if (config.environment === undefined) forkRequest.noEnv = true;
+              else forkRequest.environment = config.environment;
+
+              const response = await native.fork(
+                {
+                  sandboxId: input.sandbox.id,
+                  idempotencyKey: ctx.submissionId,
+                  forkRequest,
+                },
+                init(readContext(ctx.signal)),
+              );
+
+              id = Id.parse(response.sandbox?.id);
+            } catch (error) {
+              if (error instanceof z.ZodError)
+                return ctx.unknown("Boat fork acknowledgement has no usable sandbox id");
+
+              return rejection(ctx, error, "Boat fork response was not confirmed");
+            }
+
+            try {
+              await ctx.checkpoint({ id });
+            } catch (error) {
+              if (error instanceof AdapterCheckpointError) error.outcome = partialFork(id, ctx);
+              throw error;
+            }
+
+            const creation = { operation: ctx.operationId, submission: ctx.submissionId };
+
+            try {
+              const result = await settle(ctx.signal, async (read) => {
+                const current = await created(id, creation, read);
+
+                if (current.value) return current;
+
+                if (!current.sandbox || ["cancelled", "error"].includes(current.sandbox.state))
+                  return current;
+
+                return undefined;
+              });
+
+              if (result?.value) return result.value;
+
+              if (result?.sandbox?.state === "cancelled" || (result && !result.sandbox))
+                return ctx.unknown(
+                  "Boat cancelled the forked sandbox before it became ready; nothing remains to clean up",
+                  partialFork(id, ctx),
+                );
+
+              if (result?.sandbox?.state === "error")
+                return ctx.unknown(
+                  "Boat reported an error while forking; inspect or destroy the sandbox",
+                  partialFork(id, ctx),
+                );
+            } catch {
+              /* A failed readiness read is not evidence; continue through observation. */
+            }
+
+            return ctx.pending({ id }, { pollAfterMs: pollMs });
+          },
+          observe: (attempt, ctx) => observeLaunch(attempt, ctx, partialFork),
         },
         snapshotCapture: {
           recovery: { version: 1, token: CaptureToken },
@@ -1540,9 +1946,8 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
         },
         snapshotRestore: {
           recovery: { version: 1, token: CreateToken },
-          // A restore keeps the env of the snapshot's source sandbox; Boat has no labels. The archive
-          // timer applies as on create.
-          options: { lifetime: { minSeconds: 60, maxSeconds: MAX_TTL_SECONDS } },
+          // A restore keeps the env of the snapshot's source sandbox; labels and archive timer apply as on create.
+          options: { labels: true, lifetime: { minSeconds: 60, maxSeconds: MAX_TTL_SECONDS } },
           async prepare(input, ctx) {
             if (input.request.resources || input.request.mounts?.length)
               throw new AdapterError(
@@ -1550,11 +1955,12 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
                 "Boat restores keep the captured machine type and take no mounts",
               );
 
-            if (!restoreSupport.networkPolicies.includes(input.request.networkPolicy))
+            if (!supportedNetworks.includes(input.request.networkPolicy))
               throw new AdapterError(
                 "UNSUPPORTED",
-                "Boat sandboxes always have outbound internet; restores require internet policy",
+                `Boat connection supports ${supportedNetworks.join(", ")} network policy, not ${input.request.networkPolicy}`,
               );
+            checkLabels(input.request.labels);
             await pinnedSnapshot(input.snapshot, ctx);
 
             return input;
@@ -1562,7 +1968,11 @@ export function createBoatAdapter(options: BoatAdapterOptions = {}) {
           // Boat restores by name; prepare checked the name still holds the pinned capture.
           submit: (input, ctx) =>
             launch(
-              { snapshot: input.snapshot.nativeId },
+              {
+                snapshot: input.snapshot.nativeId,
+                labels: input.request.labels,
+                networkPolicy: input.request.networkPolicy,
+              },
               ctx,
               input.request.lifetimeSeconds ?? config.lifecycle.lifetimeSeconds,
             ),

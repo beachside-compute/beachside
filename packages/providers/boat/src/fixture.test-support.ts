@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix as posixPath } from "node:path";
 import type { Json } from "@beachside/adapter";
 import { z } from "zod";
 
@@ -20,8 +20,10 @@ type FixtureSandbox = {
   from?: string;
   noEnv?: boolean;
   environment?: string;
+  snapshots?: boolean;
   polls: number;
   files: Map<string, Uint8Array>;
+  dirs: Set<string>;
   stop?: { id: string; status: string };
 };
 
@@ -111,7 +113,7 @@ function view(box: FixtureSandbox) {
         : new Date(Date.UTC(2030, 0, 1, 0, 0, box.ttlSeconds)).toISOString(),
     desktopAvailable: false,
     snapshotAvailable: true,
-    snapshots: true,
+    snapshots: box.snapshots ?? true,
     createdById: box.createdById,
     stop: box.stop
       ? { ...box.stop, requestedAt: null, lastAttemptAt: null, error: null, endedAt: null }
@@ -296,6 +298,7 @@ export function boatFixture() {
           environment: body.environment,
           polls: 0,
           files: new Map(from?.files),
+          dirs: new Set(["/", "/tmp", "/home", "/home/user"]),
         };
         sandboxes.set(box.id, box);
 
@@ -470,6 +473,206 @@ export function boatFixture() {
         status: "provisioning",
         sandbox: view(box),
       });
+    }
+
+    if (method === "POST" && rest === "fork") {
+      if (box.snapshots === false) return error(409, "snapshots_disabled");
+      const key = headers.get("idempotency-key") ?? "";
+      const sent = JSON.stringify(raw ?? {});
+      const prior = idempotency.get(`${account}:fork:${key}`);
+
+      if (prior && prior.body !== sent) return error(409, "idempotency_key_reused");
+      let forked = prior ? sandboxes.get(prior.id) : undefined;
+
+      if (!forked) {
+        effects.create++;
+        forked = {
+          id: `bx_${++sequence}`,
+          name: `sandbox-${sequence}`,
+          state: "provisioning",
+          type: body.type ?? box.type,
+          ttlSeconds: body.ttlSeconds === undefined ? 3600 : body.ttlSeconds,
+          createdById: account,
+          from: box.id,
+          noEnv: body.noEnv ?? box.noEnv,
+          environment: body.environment ?? box.environment,
+          polls: 0,
+          files: new Map(box.files),
+          dirs: new Set(box.dirs),
+        };
+        sandboxes.set(forked.id, forked);
+
+        if (key) idempotency.set(`${account}:fork:${key}`, { id: forked.id, body: sent });
+      }
+
+      if (loseNextCreate) {
+        loseNextCreate = false;
+        throw new TypeError("fetch failed");
+      }
+
+      return json(202, {
+        ok: true,
+        type: "sandbox.fork",
+        id: forked.id,
+        status: forked.state,
+        sandbox: view(forked),
+      });
+    }
+
+    if (rest === "files/list" && method === "GET") {
+      const dir = (url.searchParams.get("path") ?? "").replace(/\/+$/, "") || "/";
+
+      if (!box.dirs.has(dir)) return error(404, "file_not_found");
+
+      const prefix = dir === "/" ? "/" : `${dir}/`;
+      const seen = new Map<string, { name: string; path: string; isDir: boolean; size: number }>();
+
+      for (const candidate of box.dirs) {
+        if (!candidate.startsWith(prefix) || candidate === dir) continue;
+        const rel = candidate.slice(prefix.length);
+
+        if (rel.includes("/")) continue;
+        seen.set(rel, { name: rel, path: candidate, isDir: true, size: 0 });
+      }
+
+      for (const [filePath, bytes] of box.files) {
+        if (!filePath.startsWith(prefix)) continue;
+        const rel = filePath.slice(prefix.length);
+
+        if (rel.includes("/")) continue;
+        seen.set(rel, { name: rel, path: filePath, isDir: false, size: bytes.length });
+      }
+
+      return json(200, {
+        ok: true,
+        type: "file.list",
+        success: true,
+        path: dir,
+        truncated: false,
+        files: [...seen.values()].map((entry) => ({
+          ...entry,
+          isSymlink: false,
+          mode: entry.isDir ? "0755" : "0644",
+          modifiedAt: new Date(0).toISOString(),
+        })),
+      });
+    }
+
+    if (rest === "files/info" && method === "GET") {
+      const target = (url.searchParams.get("path") ?? "").replace(/\/+$/, "") || "/";
+      const file = box.files.get(target);
+
+      if (file) {
+        return json(200, {
+          ok: true,
+          type: "file.info",
+          success: true,
+          name: posixPath.basename(target),
+          path: target,
+          isDir: false,
+          isSymlink: false,
+          size: file.length,
+          mode: "0644",
+          modifiedAt: new Date(0).toISOString(),
+        });
+      }
+
+      if (box.dirs.has(target)) {
+        return json(200, {
+          ok: true,
+          type: "file.info",
+          success: true,
+          name: posixPath.basename(target) || "/",
+          path: target,
+          isDir: true,
+          isSymlink: false,
+          size: 0,
+          mode: "0755",
+          modifiedAt: new Date(0).toISOString(),
+        });
+      }
+
+      return error(404, "file_not_found");
+    }
+
+    if (rest === "files/folder" && method === "POST") {
+      const target = body.path.replace(/\/+$/, "") || "/";
+
+      if (!/^\/(home\/user|tmp)\//.test(target)) return error(400, "invalid_path");
+
+      let current = target;
+
+      while (current && current !== "/" && !box.dirs.has(current)) {
+        box.dirs.add(current);
+        current = posixPath.dirname(current);
+      }
+
+      return json(200, {
+        ok: true,
+        type: "folder.created",
+        success: true,
+        name: posixPath.basename(target),
+        path: target,
+        isDir: true,
+        isSymlink: false,
+        size: 0,
+        mode: "0755",
+        modifiedAt: new Date(0).toISOString(),
+      });
+    }
+
+    if (rest === "files/move" && method === "POST") {
+      // SAFETY: fixture reads only move fields sent by the adapter.
+      const moveBody = raw as { source: string; destination: string; overwrite?: boolean };
+      const sourceFile = box.files.get(moveBody.source);
+
+      if (!sourceFile) return error(404, "file_not_found");
+
+      if (
+        !moveBody.overwrite &&
+        (box.files.has(moveBody.destination) || box.dirs.has(moveBody.destination))
+      )
+        return error(409, "file_exists");
+
+      box.files.delete(moveBody.source);
+      box.files.set(moveBody.destination, sourceFile);
+
+      return json(200, {
+        ok: true,
+        type: "file.moved",
+        success: true,
+        source: moveBody.source,
+        destination: moveBody.destination,
+      });
+    }
+
+    if (rest === "files" && method === "DELETE") {
+      const target = (url.searchParams.get("path") ?? "").replace(/\/+$/, "") || "/";
+      const recursive = url.searchParams.get("recursive") === "true";
+
+      if (box.files.has(target)) {
+        box.files.delete(target);
+
+        return json(200, { ok: true, type: "file.deleted", success: true, path: target });
+      }
+
+      if (box.dirs.has(target)) {
+        const prefix = `${target}/`;
+
+        const hasChildren =
+          [...box.files.keys()].some((k) => k.startsWith(prefix)) ||
+          [...box.dirs].some((d) => d.startsWith(prefix));
+
+        if (hasChildren && !recursive) return error(409, "directory_not_empty");
+
+        for (const k of box.files.keys()) if (k.startsWith(prefix)) box.files.delete(k);
+
+        for (const d of box.dirs) if (d === target || d.startsWith(prefix)) box.dirs.delete(d);
+
+        return json(200, { ok: true, type: "file.deleted", success: true, path: target });
+      }
+
+      return error(404, "file_not_found");
     }
 
     if (rest === "files" && method === "PUT") {
