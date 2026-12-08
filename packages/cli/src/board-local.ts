@@ -263,14 +263,31 @@ export async function savedBoard(
   return saved;
 }
 
-/** A server's admin key, read from its reference. */
+/** A server's admin key, read from its reference, once its URL is one a key may go to. */
 export async function adminKey(session: Session, server: BoardServer): Promise<string> {
+  safeUrl(server.url, `board.servers.${server.name}.url`);
+
   return await readSecret(session, server.adminKey, `board.servers.${server.name}.adminKey`);
 }
 
-/** A saved board's owner token, read from its reference. */
+/** A saved board's owner token, read from its reference, once its URL is one a token may go to. */
 export async function ownerToken(session: Session, saved: SavedBoard): Promise<string> {
+  safeUrl(saved.url, `board.saved.${saved.name}.url`);
+
   return await readSecret(session, saved.token, `board.saved.${saved.name}.token`);
+}
+
+/** A URL from the config, refused unless it is HTTPS or loopback HTTP, so no key goes in clear. */
+function safeUrl(url: string, where: string): void {
+  try {
+    serverOrigin(url);
+  } catch {
+    throw new CliError(
+      "INVALID_ARGUMENT",
+      `${where} is ${url}, which is not HTTPS; credentials are only sent over HTTPS, or plain HTTP to localhost`,
+      "fix the URL in beachside.json, or add the server again with `beachside board server add`",
+    );
+  }
 }
 
 /** An http(s) origin; plain http only for the machine itself. */
@@ -316,12 +333,7 @@ async function keep(
   if (References.test(value)) return { stored: value, plain: false };
 
   if (store === "keychain") {
-    if (!(await keychainAvailable(session.ctx.env)))
-      throw new CliError(
-        "SECRET_TOOL_MISSING",
-        "There is no OS keychain to store the key in",
-        "macOS has one built in; on Linux install secret-tool (libsecret) and a keyring, or pass --store config",
-      );
+    await needKeychain(session);
 
     const reference = keychainReference(kind, name, randomBytes(4).toString("hex"));
 
@@ -331,6 +343,15 @@ async function keep(
   }
 
   return { stored: value, plain: true };
+}
+
+async function needKeychain(session: Session): Promise<void> {
+  if (!(await keychainAvailable(session.ctx.env)))
+    throw new CliError(
+      "SECRET_TOOL_MISSING",
+      "There is no OS keychain to store the key in",
+      "macOS has one built in; on Linux install secret-tool (libsecret) and a keyring, or pass --store config",
+    );
 }
 
 /** Remove a keychain item this CLI made for a server or board that is gone. */
@@ -556,7 +577,8 @@ async function listServers(session: Session, args: readonly string[]): Promise<n
 }
 
 async function removeServer(session: Session, args: readonly string[]): Promise<number> {
-  const [name, ...extra] = args;
+  const parsed = parseStrict(args, "server rm", { yes: { type: "boolean" } });
+  const [name, ...extra] = parsed.positionals;
 
   if (!name || extra.length) throw usage("board server rm takes one server name");
   const local = await selfHosted(session);
@@ -572,29 +594,50 @@ async function removeServer(session: Session, args: readonly string[]): Promise<
     (saved) => saved.server === name && !saved.legacy,
   );
 
+  const names = new Set(boards.map((saved) => saved.name));
+
+  // A saved board's owner token is its only credential here, so forgetting it takes a yes.
+  if (names.size && !parsed.values.yes)
+    throw usage(
+      `Removing server ${name} also forgets its saved boards: ${[...names].join(", ")}`,
+      `pass --yes to remove it; the boards stay on the server, and \`beachside board server add ${name}\` with the admin key reaches them again`,
+    );
+
   await changeBoard(session, (board) => {
     const { [name]: _gone, ...servers } = board.servers;
+
+    const saved = Object.fromEntries(
+      Object.entries(board.saved).filter(([key]) => !names.has(key)),
+    );
+
+    const wasDefault = board.settings.default === name;
 
     return {
       ...board,
       servers,
-      settings:
-        board.settings.default === name
-          ? { ...board.settings, default: undefined }
-          : board.settings,
+      saved,
+      settings: {
+        ...board.settings,
+        default: wasDefault ? undefined : board.settings.default,
+        // The default board went with the server, or would now resolve on another backend.
+        defaultBoard:
+          wasDefault || names.has(String(board.settings.defaultBoard ?? ""))
+            ? undefined
+            : board.settings.defaultBoard,
+      },
     };
   });
 
   await release(session, server.adminKey);
+
+  for (const saved of boards) await release(session, saved.token);
 
   session.ctx.out.success(
     { removed: name, boards: boards.map((saved) => saved.name) },
     [
       `removed server ${name}`,
       ...(boards.length
-        ? [
-            `note: ${boards.map((saved) => saved.name).join(", ")} stay saved and keep working with their owner tokens`,
-          ]
+        ? [`forgot ${boards.map((saved) => saved.name).join(", ")}; the boards stay on the server`]
         : []),
     ].join("\n"),
   );
@@ -657,6 +700,9 @@ export async function createSelfHostedBoard(
   const admin = new lib.AdminClient(server.url, await adminKey(session, server));
   let created: Awaited<ReturnType<typeof admin.create>>;
 
+  // Fail before the board exists, not after, when the owner token would have nowhere to go.
+  if (store === "keychain") await needKeychain(session);
+
   try {
     created = await admin.create(name, owner);
   } catch (cause) {
@@ -665,6 +711,25 @@ export async function createSelfHostedBoard(
 
   registerSecret(created.owner.token);
   const url = lib.boardUrl(admin.origin, created.id);
+
+  try {
+    return await saveCreated(session, server, name, created, url, makeDefault, store);
+  } catch (cause) {
+    // The owner token was never saved, so remove the board rather than strand it.
+    await admin.remove(name).catch(() => undefined);
+    throw cause;
+  }
+}
+
+async function saveCreated(
+  session: Session,
+  server: BoardServer,
+  name: string,
+  created: { id: string; owner: { token: string; agent: string } },
+  url: string,
+  makeDefault: boolean,
+  store: Store,
+): Promise<{ id: string; url: string; agent: string; current: boolean }> {
   const { stored, plain } = await keep(session, created.owner.token, "board", name, store);
   const local = await selfHosted(session);
   // The first board becomes the default only when no Cloud sign-in would otherwise be used.

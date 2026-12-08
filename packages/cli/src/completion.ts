@@ -1,3 +1,4 @@
+import { selfHosted } from "./board-local";
 import type { Flags } from "./commands";
 import { usage } from "./output";
 import { imageActions } from "./images";
@@ -255,7 +256,8 @@ export async function complete(
         directive: 0,
       };
 
-    const board = (await session.config()).value.board;
+    // The same merged view commands use, so boards from beachbar's old config complete too.
+    const local = await selfHosted(session);
 
     if (positionals[0] === "server") {
       if (positionals.length === 1)
@@ -263,7 +265,7 @@ export async function complete(
 
       if (positionals.length === 2 && ["use", "rm"].includes(positionals[1]!))
         return {
-          candidates: Object.keys(board?.servers ?? {}).map((value) => ({ value })),
+          candidates: [...local.servers.keys()].map((value) => ({ value })),
           directive: 0,
         };
     }
@@ -278,8 +280,8 @@ export async function complete(
           ...(positionals[0] === "use"
             ? [{ value: "cloud", description: "Your signed-in org" }]
             : []),
-          ...Object.entries(board?.saved ?? {}).map(([value, saved]) => ({
-            value,
+          ...[...local.saved.values()].map((saved) => ({
+            value: saved.name,
             description: `on ${saved.server}`,
           })),
         ],

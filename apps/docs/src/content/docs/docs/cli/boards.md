@@ -87,16 +87,16 @@ beachside board task add 'Add a rate limiter. Done when: bun test passes.' --boa
 beachside board tui api-backend --server local
 ```
 
-| Command                                                                                   | What it does                                           |
-| ----------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `board server add <name> --url <url> --admin-key <ref\|-> [--default] [--store keychain]` | Checks the key against the server and saves it         |
-| `board server ls`                                                                         | Lists the servers and which one is the default         |
-| `board server use <name>`                                                                 | Makes it the default backend, ahead of Beachside Cloud |
-| `board server rm <name>`                                                                  | Forgets the server and the boards saved on it          |
-| `board create <name> --server <name>`                                                     | Creates a board and saves its owner token              |
-| `board ls --server <name>`                                                                | Lists every board on the server, saved here or not     |
-| `board show\|archive\|usage --server <name>`                                              | Uses the admin key                                     |
-| `board rm <name> --server <name> --yes`                                                   | Deletes the board on the server and forgets it         |
+| Command                                                                                   | What it does                                                                                              |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `board server add <name> --url <url> --admin-key <ref\|-> [--default] [--store keychain]` | Checks the key against the server and saves it                                                            |
+| `board server ls`                                                                         | Lists the servers and which one is the default                                                            |
+| `board server use <name>`                                                                 | Makes it the default backend, ahead of Beachside Cloud                                                    |
+| `board server rm <name> [--yes]`                                                          | Forgets the server and its saved owner tokens (`--yes` when there are any); the boards stay on the server |
+| `board create <name> --server <name> [--use]`                                             | Creates a board and saves its owner token                                                                 |
+| `board ls --server <name>`                                                                | Lists every board on the server, saved here or not                                                        |
+| `board show\|archive\|usage --server <name>`                                              | Uses the admin key                                                                                        |
+| `board rm <name> --server <name> --yes`                                                   | Deletes the board on the server and forgets it                                                            |
 
 `--admin-key` takes `-` (read from stdin), `env:NAME`, or a password-manager reference such as `op://...`, `bws://...` or `pass://...`, which is stored as the reference and read when needed. A plain key, and the owner token `board create` saves, go in `beachside.json` (made readable only by you) unless `--store keychain` puts them in the system keychain.
 

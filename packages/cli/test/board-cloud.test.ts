@@ -797,6 +797,63 @@ test("a self-hosted server works beside a Cloud sign-in, without logging out", a
   ).toBeUndefined();
 });
 
+test("a self-hosted board stays on its server: use, ls --server cloud and server rm", async () => {
+  const env = { BEACHBAR_ADMIN_KEY: adminKey };
+  const origin = new URL(board.url("b_x")).origin;
+  const read = async () => JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board;
+
+  await cli(
+    ["board", "server", "add", "prod", "--url", origin, "--admin-key", "env:BEACHBAR_ADMIN_KEY"],
+    env,
+  );
+  expect((await cli(["board", "create", "api-backend", "--server", "prod"], env)).code).toBe(0);
+
+  const used = await cli(["board", "use", "api-backend", "--server", "prod"], env);
+
+  expect(used.code, used.stderr).toBe(0);
+  expect(await read()).toMatchObject({ default: "prod", defaultBoard: "api-backend" });
+
+  const cloudOnly = await cli(["board", "ls", "--server", "cloud", "--json"], env);
+  const sources = JSON.parse(cloudOnly.stdout).data.boards.map(
+    (row: { source: string }) => row.source,
+  );
+
+  expect(sources).toEqual(["cloud"]);
+
+  const refused = await cli(["board", "server", "rm", "prod"], env);
+
+  expect(refused.code).toBe(2);
+  expect(refused.stderr).toContain("api-backend");
+
+  expect((await cli(["board", "server", "rm", "prod", "--yes"], env)).code).toBe(0);
+
+  const after = await read();
+
+  expect(after.servers).toBeUndefined();
+  expect(after.saved).toBeUndefined();
+  expect(after.default).toBeUndefined();
+  expect(after.defaultBoard).toBeUndefined();
+});
+
+test("a server URL edited to plain http is refused before any key is sent", async () => {
+  await writeFile(
+    join(dir, "beachside.json"),
+    JSON.stringify({
+      board: {
+        servers: { prod: { url: "http://bar.example.com", adminKey: "env:BEACHBAR_ADMIN_KEY" } },
+      },
+    }),
+  );
+
+  const result = await cli(["board", "usage", "--server", "prod"], {
+    BEACHBAR_ADMIN_KEY: adminKey,
+  });
+
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toContain("not HTTPS");
+  expect(board.calls).toEqual([]);
+});
+
 test("signed in without an active org is an error, not a fallback to beachbar's config", async () => {
   await writeConfig(null);
 

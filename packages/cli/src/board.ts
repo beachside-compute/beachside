@@ -683,7 +683,16 @@ async function useCommand(
   if (backend.kind === "cloud") await showCloudBoard(session, backend.auth, name);
   else await savedBoard(session, backend, name);
 
-  return await useBackend(session, target.server, name);
+  // Save where the board was found, so the next command resolves to the same backend.
+  const local = await selfHosted(session);
+  const savedOn = local.saved.get(name)?.server;
+
+  const home =
+    backend.kind === "cloud"
+      ? target.server
+      : (backend.server?.name ?? (savedOn && local.servers.has(savedOn) ? savedOn : undefined));
+
+  return await useBackend(session, home, name);
 }
 
 type BoardRow = {
@@ -766,7 +775,9 @@ async function listBoards(
         });
     }
 
-    for (const saved of [...local.saved.values()].sort((a, b) => a.name.localeCompare(b.name)))
+    for (const saved of server === CLOUD
+      ? []
+      : [...local.saved.values()].sort((a, b) => a.name.localeCompare(b.name)))
       rows.push({
         name: saved.name,
         source: saved.server,
@@ -836,12 +847,18 @@ async function navigateTui(
 
   const saved = await savedBoard(session, backend, board);
 
-  return await runBeachbar(session, beachbarArguments(args, json), {
-    ...env,
-    BEACHBAR_URL: saved.url,
-    BEACHBAR_TOKEN: await ownerToken(session, saved),
-    BEACHBAR_BOARD: undefined,
-  });
+  // As on Cloud, the owner token stays here: navigation only reaches tuis on this machine.
+  return await runBeachbar(
+    session,
+    beachbarArguments(args, json),
+    { ...env, BEACHBAR_URL: saved.url, BEACHBAR_TOKEN: "-", BEACHBAR_BOARD: undefined },
+    savedScope(saved),
+  );
+}
+
+/** The tui scope of a saved board, the same for `tui` and `tui navigate` whatever the token. */
+function savedScope(saved: SavedBoard): string {
+  return `server:${saved.server}:${saved.agent}`;
 }
 
 /** Self-hosted words the admin key answers. */
@@ -874,7 +891,7 @@ async function selfHostedCommand(
     );
 
     const name = needBoard(parsed.positionals[0] ?? boardFlag, word);
-    const server = needSelfHostedServer(backend, word);
+    const server = await boardServer(session, backend, name, word);
 
     if (word === "rm") {
       if (!parsed.values.yes)
@@ -957,12 +974,34 @@ async function selfHostedCommand(
 
   const saved = await savedBoard(session, backend, board);
 
-  return await runBeachbar(session, beachbarArguments(args, json), {
-    ...env,
-    BEACHBAR_URL: saved.url,
-    BEACHBAR_TOKEN: await ownerToken(session, saved),
-    BEACHBAR_BOARD: undefined,
-  });
+  return await runBeachbar(
+    session,
+    beachbarArguments(args, json),
+    {
+      ...env,
+      BEACHBAR_URL: saved.url,
+      BEACHBAR_TOKEN: await ownerToken(session, saved),
+      BEACHBAR_BOARD: undefined,
+    },
+    savedScope(saved),
+  );
+}
+
+/** The server a command on `name` goes to: the chosen one, else the one the board is saved on. */
+async function boardServer(
+  session: Session,
+  backend: Extract<Backend, { kind: "server" }>,
+  name: string,
+  command: string,
+): Promise<BoardServer> {
+  if (!backend.server) {
+    const local = await selfHosted(session);
+    const home = local.servers.get(local.saved.get(name)?.server ?? "");
+
+    if (home) return home;
+  }
+
+  return needSelfHostedServer(backend, command);
 }
 
 function needSelfHostedServer(
