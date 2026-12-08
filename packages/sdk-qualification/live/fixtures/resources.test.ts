@@ -1,4 +1,5 @@
 import { afterEach, expect, test, spyOn } from "bun:test";
+import { OutcomeUnknownError, WaitAbortedError } from "beachside";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -541,4 +542,152 @@ test("initial OCI provenance stays borrowed without granting image build or dele
 
   expect(f.calls.create).toBe(0);
   expect((await ledger.read()).cleanup).toBe("not-required");
+});
+
+test("cleanupOwned destroys partial-create sandbox recovered from OutcomeUnknownError without prior sandboxId", async () => {
+  const f = await fixture({ partialCreate: true });
+  const t = await resources(f);
+  let capturedError: OutcomeUnknownError | undefined;
+
+  try {
+    await t.create("sandbox/source");
+  } catch (error) {
+    if (error instanceof OutcomeUnknownError) capturedError = error;
+  }
+
+  expect(capturedError?.outcome?.kind).toBe("create");
+  await f.ledger.update((state) => ({
+    ...state,
+    stateMutations: state.stateMutations?.map((entry) =>
+      entry.role === "sandbox/source" ? { ...entry, sandboxId: undefined } : entry,
+    ),
+  }));
+
+  const client = await f.connect((reference) => f.ledger.saveStateReference(reference));
+  const originalRecover = client.recover.bind(client);
+
+  spyOn(client, "recover").mockImplementation(async (reference) => {
+    const op = await originalRecover(reference);
+
+    if (reference.kind === "create")
+      spyOn(op, "wait").mockImplementation(async () => {
+        throw new OutcomeUnknownError(reference, "partial create", capturedError!.outcome);
+      });
+
+    return op;
+  });
+
+  try {
+    await cleanupOwned(client, f.ledger, 1000);
+    expect(f.calls.create).toBe(1);
+    expect(f.calls.destroy).toBe(1);
+    expect(f.boxes.size).toBe(0);
+    expect((await f.ledger.read()).cleanup).toBe("confirmed");
+  } finally {
+    await client.close();
+    await t.close();
+  }
+});
+
+test("cleanupOwned destroys known sandbox on WaitAbortedError partial outcome while keeping cleanup unresolved", async () => {
+  const f = await fixture({ partialCreate: true });
+  const t = await resources(f);
+  let capturedError: OutcomeUnknownError | undefined;
+
+  try {
+    await t.create("sandbox/source");
+  } catch (error) {
+    if (error instanceof OutcomeUnknownError) capturedError = error;
+  }
+
+  expect(capturedError?.outcome?.kind).toBe("create");
+  await f.ledger.update((state) => ({
+    ...state,
+    stateMutations: state.stateMutations?.map((entry) =>
+      entry.role === "sandbox/source" ? { ...entry, sandboxId: undefined } : entry,
+    ),
+  }));
+
+  const client = await f.connect((reference) => f.ledger.saveStateReference(reference));
+  const originalRecover = client.recover.bind(client);
+  let intercepted = false;
+
+  spyOn(client, "recover").mockImplementation(async (reference) => {
+    const op = await originalRecover(reference);
+
+    if (!intercepted && reference.kind === "create") {
+      intercepted = true;
+      spyOn(op, "wait").mockImplementation(async () => {
+        throw new WaitAbortedError(reference, "timeout", capturedError!.outcome);
+      });
+    }
+
+    return op;
+  });
+
+  try {
+    await expect(cleanupOwned(client, f.ledger, 1000)).rejects.toThrow("unresolved");
+    expect(f.calls.destroy).toBe(1);
+    expect(f.boxes.size).toBe(0);
+    expect((await f.ledger.read()).cleanup).toBe("unresolved");
+  } finally {
+    await client.close();
+    await t.close();
+  }
+});
+
+test("cleanupOwned confirms pending creator from a matching destroy receipt for token.id", async () => {
+  const f = await fixture();
+  const t = await resources(f);
+  const box = await t.create("sandbox/source");
+  await t.destroy("sandbox/source");
+
+  // Simulate a ledger where the creator lost sandboxId and cleanup confirmation,
+  // while the matching destroy receipt for token.id is present.
+  await f.ledger.update((state) => ({
+    ...state,
+    cleanup: "pending",
+    stateMutations: state.stateMutations?.map((entry) =>
+      entry.role === "sandbox/source"
+        ? {
+            ...entry,
+            sandboxId: undefined,
+            cleanup: "pending",
+            reference: Object.assign({}, entry.reference, { token: { id: box.id } }),
+          }
+        : entry,
+    ),
+  }));
+
+  const client = await f.connect((reference) => f.ledger.saveStateReference(reference));
+  const originalRecover = client.recover.bind(client);
+  let creatorRecovered = false;
+
+  spyOn(client, "recover").mockImplementation(async (reference) => {
+    if (reference.kind === "create") creatorRecovered = true;
+    const op = await originalRecover(reference);
+
+    if (op.kind === "destroy")
+      spyOn(op, "wait").mockImplementation(async () => ({
+        computeStopped: true,
+        retainedResources: [],
+        retainedVolumes: [],
+      }));
+
+    return op;
+  });
+
+  try {
+    await cleanupOwned(client, f.ledger, 1000);
+    expect(creatorRecovered).toBe(false);
+    const final = await f.ledger.read();
+    expect(final.cleanup).toBe("confirmed");
+    expect(final.stateMutations?.find((entry) => entry.role === "sandbox/source")).toMatchObject({
+      sandboxId: box.id,
+      cleanup: "confirmed",
+    });
+  } finally {
+    await client.close();
+    await t.close();
+  }
 });

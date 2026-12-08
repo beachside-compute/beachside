@@ -39,8 +39,7 @@ describe("Beachside create-time labels", () => {
         const listed = page.items.find((item) => item.id === box.id);
 
         expect(listed).toBeDefined();
-
-        if (listed?.labels) expect(listed.labels.beachside_qual).toBe(runId);
+        expect(listed?.labels).toEqual(expect.objectContaining({ beachside_qual: runId }));
       } finally {
         t.at("labels/owned-cleanup");
         await t.destroy("labels/source");
