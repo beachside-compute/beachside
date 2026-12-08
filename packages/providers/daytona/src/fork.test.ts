@@ -79,17 +79,19 @@ function fixture() {
       if (url.pathname === "/api/sandbox" && method === "GET") {
         const name = url.searchParams.get("name");
 
-        const items = boxes
-          .values()
-          .filter((box) => !name || box.name === name)
-          .map(({ id, name: boxName, organizationId, target, labels }) => ({
-            id,
-            name: boxName,
-            organizationId,
-            target,
-            labels,
-          }))
-          .toArray();
+        const items = [...boxes.values()].flatMap((box) =>
+          !name || box.name === name
+            ? [
+                {
+                  id: box.id,
+                  name: box.name,
+                  organizationId: box.organizationId,
+                  target: box.target,
+                  labels: box.labels,
+                },
+              ]
+            : [],
+        );
 
         return Response.json({ items });
       }
