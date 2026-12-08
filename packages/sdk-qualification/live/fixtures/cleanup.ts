@@ -81,6 +81,30 @@ export function partialResource(reference: AdapterRecoveryReference) {
   return resource;
 }
 
+export function partialSandbox(
+  reference: AdapterRecoveryReference,
+  outcome: OutcomeUnknownError["outcome"],
+): string | undefined {
+  if (
+    !outcome ||
+    (outcome.kind !== "create" &&
+      outcome.kind !== "snapshot_restore" &&
+      outcome.kind !== "sandbox_fork") ||
+    !outcome.sandbox
+  )
+    return undefined;
+
+  const { sandbox } = outcome;
+
+  if (sandbox.kind !== "sandbox" || sandbox.ownership !== "verified-created") return undefined;
+  assertResourceScope(sandbox, {
+    provider: reference.provider,
+    scope: reference.scope,
+  });
+
+  return sandbox.nativeId;
+}
+
 export function captureInProgress(reference: AdapterRecoveryReference) {
   const parsed = z
     .object({
@@ -192,13 +216,18 @@ export async function cleanupOwned(
     cleanupError ??= error;
   };
 
-  const persistReference = async (reference: AdapterRecoveryReference) =>
+  const persistReference = async (reference: AdapterRecoveryReference, sandboxId?: string) =>
     ledger.update((value) => ({
       ...value,
       stateMutations: value.stateMutations?.map((entry) =>
         // SAFETY: The SDK produced this direct custody reference; recover validates the full schema and connection binding before provider access.
         (entry.reference as AdapterRecoveryReference).submissionId === reference.submissionId
-          ? { ...entry, reference, resource: entry.resource ?? partialResource(reference) }
+          ? {
+              ...entry,
+              reference,
+              sandboxId: entry.sandboxId ?? sandboxId,
+              resource: entry.resource ?? partialResource(reference),
+            }
           : entry,
       ),
     }));
@@ -239,9 +268,15 @@ export async function cleanupOwned(
         ),
       }));
     } catch (error) {
-      if (error instanceof OutcomeUnknownError || error instanceof WaitAbortedError)
+      if (error instanceof OutcomeUnknownError || error instanceof WaitAbortedError) {
         // SAFETY: The SDK produced this direct custody reference; recover validates the full schema and connection binding before provider access.
-        await persistReference(error.reference as AdapterRecoveryReference);
+        const reference = error.reference as AdapterRecoveryReference;
+        const sandboxId = partialSandbox(reference, error.outcome);
+        await persistReference(reference, sandboxId);
+
+        if (sandboxId) continue;
+      }
+
       await failure(error);
     }
   }
