@@ -46,11 +46,15 @@ export const features = {
     workflow: "network-controls",
     scenarios: ["network-internet", "network-blocked"],
   },
+  egressAllowlist: { label: "Egress allowlists", scenarios: ["network-allowlist"] },
   storageComposition: {
     label: "Cold snapshot with selected storage",
     scenarios: ["storage-composition"],
   },
   snapshots: { label: "Snapshot roundtrip", scenarios: ["snapshot-roundtrip"] },
+  fork: { label: "Native sandbox fork", scenarios: ["sandbox-fork"] },
+  ssh: { label: "SSH access", scenarios: ["ssh-access"] },
+  labels: { label: "Create-time labels", scenarios: ["sandbox-labels"] },
   volumes: { label: "Volume CRUD", scenarios: ["volume-crud"] },
   persistence: { label: "Mounted persistence", scenarios: ["volume-persistence"] },
 } satisfies Record<string, { label: string; scenarios: Scenario[]; workflow?: Scenario }>;
@@ -99,6 +103,19 @@ export const upstashBoxSupport: SupportMetadata = {
     network: {
       support: "unsupported",
       note: "The HTTPS allowlist reached the configured public host and denied a second host. With native deny-all, the TCP probes connected and the HTTPS follow-up to beachside.run ended during TLS without an HTTP response. Beachside rejects blocked egress pending verification of broader outbound isolation.",
+    },
+    egressAllowlist: {
+      support: "conditional",
+      note: "Custom domain and IPv4 CIDR allowlists via network: { allow: [...] }; live-tested reaching the allowed HTTPS host and denying a disallowed host.",
+    },
+    fork: { support: "unsupported", note: "Upstash Box exposes no native sandbox fork API." },
+    ssh: {
+      support: "conditional",
+      note: "Native SSH access via box.sshTarget() over Upstash Box's SSH gateway; fixture-tested only.",
+    },
+    labels: {
+      support: "conditional",
+      note: "Supports up to 4 caller-defined key-value labels on create; fixture-tested only.",
     },
     termination: {
       support: "conditional",
@@ -170,6 +187,13 @@ export const renderSupport: SupportMetadata = {
       support: "supported",
       note: "Supports internet (allow-all), blocked (deny-all), and HTTPS hostname allowlists.",
     },
+    egressAllowlist: {
+      support: "supported",
+      note: "HTTPS hostname and wildcard allowlists via network: { allow: [...] }; live-qualified on Render Sandboxes.",
+    },
+    fork: { support: "unsupported", note: "Render Sandboxes expose no native sandbox fork API." },
+    ssh: { support: "unsupported", note: "Render Sandboxes expose no native SSH access." },
+    labels: { support: "unsupported", note: "Render Sandboxes do not support key-value labels." },
     termination: {
       support: "supported",
       note: "Detached guest processes support running status, SIGTERM/SIGKILL to the process group, output drain, and confirmed terminal exit.",
@@ -286,6 +310,22 @@ export const officialSupport: SupportMetadata[] = [
         support: "conditional",
         note: "daytona-default permits essential services and is not strict blocked egress. Tier-dependent strict blocking has no maintained positive-control qualification profile.",
       },
+      egressAllowlist: {
+        support: "conditional",
+        note: "Supports domainAllowList (up to 100 hosts) or networkAllowList (up to 10 IPv4 CIDRs), not mixed, on Tier 3+ organizations; fixture-tested only.",
+      },
+      fork: {
+        support: "conditional",
+        note: "Native copy-on-write Linux VM fork via POST /sandbox/{id}/fork preserving filesystem, memory and processes with an independent lifecycle; containers and mounted VMs are unsupported. Fixture-tested only.",
+      },
+      ssh: {
+        support: "conditional",
+        note: "Mints a short-lived token-in-username SSH target on ssh.app.daytona.io via POST /sandbox/{id}/ssh-access; fixture-tested only.",
+      },
+      labels: {
+        support: "conditional",
+        note: "Native create and restore key-value labels returned in sandboxes.list(); fixture-tested only.",
+      },
       snapshots: {
         support: "conditional",
         note: "Cold filesystem capture/restore works on eligible containers and Linux VMs (stop/capture/restart, fresh restored execution). Running Linux VMs also support hot FILESYSTEM_AND_MEMORY snapshots via includeMemory (fixture-tested; not yet live-qualified). The Bun container roundtrip passed at 1505ee0 in us with daytona-default, including two-way filesystem isolation, separate-process reference reopen, source deletion, second restore and confirmed owned cleanup.",
@@ -375,6 +415,19 @@ export const officialSupport: SupportMetadata[] = [
       persistence: {
         support: "unsupported",
         note: "Native mounts select reusable names without immutable volume-ID binding; the adapter rejects mounts before allocation. Volume artifact CRUD is a separate capability.",
+      },
+      egressAllowlist: {
+        support: "conditional",
+        note: "Supports hostnames and IPv4 CIDRs via network: { allow: [...] }; fixture-tested only.",
+      },
+      fork: {
+        support: "conditional",
+        note: "Native memory + filesystem fork of a running sandbox with independent lifecycle and configurable lifetime; fixture-tested only.",
+      },
+      ssh: { support: "unsupported", note: "E2B exposes no native SSH target API." },
+      labels: {
+        support: "conditional",
+        note: "Create and restore key-value labels stored in E2B sandbox metadata (excluding reserved beachside_* keys); fixture-tested only.",
       },
     },
   },
@@ -725,7 +778,11 @@ const overviewLabels: Record<keyof typeof features, string> = {
   previewPublic: "Public HTTP previews",
   oci: "Build images",
   network: "Block outbound network",
+  egressAllowlist: "Egress allowlists",
   snapshots: "Snapshot and restore",
+  fork: "Fork a running sandbox",
+  ssh: "SSH access",
+  labels: "Create-time labels",
   storageComposition: "Restore a snapshot with volumes",
   volumes: "Create and delete volumes",
   persistence: "Mount volumes",

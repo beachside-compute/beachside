@@ -22,7 +22,10 @@ const implemented = new Set([
   "renewal",
   "reopening",
   "snapshots",
+  "ssh",
+  "labels",
   "network",
+  "egressAllowlist",
   "termination",
 ]);
 
@@ -47,6 +50,11 @@ const notes: Partial<Record<keyof typeof features, string>> = {
     "Detached guest jobs with polled, byte-exact stdout and stderr; PTY terminals over WebSocket.",
   termination: "Process-group signals on the detached job.",
   network: "Blocked (empty firewall), internet, and IPv4 allowlists.",
+  egressAllowlist:
+    "IPv4 CIDR allowlists via `network: { allow: [...] }` (hostnames are rejected because Freestyle firewalls match IPv4 ranges only); fixture-tested.",
+  fork: "Freestyle exposes no native sandbox fork API.",
+  ssh: "Native SSH access via `box.sshTarget()` on Freestyle's SSH gateway; fixture-tested.",
+  labels: "Up to 64 create-time key-value labels stored in Freestyle VM metadata; fixture-tested.",
   oci: "No OCI images; images are Freestyle snapshots.",
 };
 

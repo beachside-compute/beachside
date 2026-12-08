@@ -21,34 +21,38 @@ A live pass covers the image, region and network setting it ran with, not every 
 | [Vercel Sandbox](/docs/providers/vercel/)   | Experimental | None yet                                | Not yet tested against the live Vercel service.                                                                                                                                                                                                                                                                                                                 |
 | [Boat](/docs/providers/boat/)               | Experimental | None yet                                | Not yet tested against the live Boat service.                                                                                                                                                                                                                                                                                                                   |
 | [exe.dev](/docs/providers/exe-dev/)         | Experimental | None yet                                | Checked by hand against the live exe.dev service; the qualification suite passed streaming and termination but has not yet completed the sandbox workflow.                                                                                                                                                                                                      |
-| [Upstash Box](/docs/providers/upstash-box/) | Supported    | 12 features, last run November 19, 2026 | Live-tested on ephemeral and regular boxes, including Alpine files, process control, previews and snapshots. Supports custom egress allowlists. Strict blocked egress is unavailable.                                                                                                                                                                           |
-| [Render](/docs/providers/render/)           | Supported    | 11 features, last run December 6, 2026  | Live-qualified on Render Sandboxes (default Debian image, 1c-2g): lifecycle, reopening, binary exec and finite stdin, atomic files and 32 MiB streaming directories, process streaming and termination, memory-preserving suspend/resume, filesystem snapshots, blocked egress and HTTPS host allowlists. Public previews require workspace ingress enablement. |
+| [Upstash Box](/docs/providers/upstash-box/) | Supported    | 13 features, last run November 19, 2026 | Live-tested on ephemeral and regular boxes, including Alpine files, process control, previews and snapshots. Supports custom egress allowlists. Strict blocked egress is unavailable.                                                                                                                                                                           |
+| [Render](/docs/providers/render/)           | Supported    | 12 features, last run December 6, 2026  | Live-qualified on Render Sandboxes (default Debian image, 1c-2g): lifecycle, reopening, binary exec and finite stdin, atomic files and 32 MiB streaming directories, process streaming and termination, memory-preserving suspend/resume, filesystem snapshots, blocked egress and HTTPS host allowlists. Public previews require workspace ingress enablement. |
 | Modal                                       | Experimental | None yet                                | Not yet tested against the live Modal service.                                                                                                                                                                                                                                                                                                                  |
 
 ## What has been tested live
 
 This table covers the supported providers. Vercel Sandbox, Boat, exe.dev, and Modal are experimental; see the notes above and each provider's guide.
 
-| Feature                               | boxd            | Freestyle       | Daytona         | E2B                  | Upstash Box   | Render          | Archil          |
-| ------------------------------------- | --------------- | --------------- | --------------- | -------------------- | ------------- | --------------- | --------------- |
-| Create, inspect and destroy sandboxes | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
-| Pause and resume                      | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
-| Protected HTTP previews               | Not tested live | Not supported   | Tested live     | Not tested live      | Tested live   | Not supported   | Tested live     |
-| Public HTTP previews                  | Tested live     | Tested live     | Not tested live | Tested live          | Tested live   | Not tested live | Not tested live |
-| Stop a running command                | Not tested live | Not tested live | Tested live     | Tested live          | Tested live   | Tested live     | Not tested live |
-| Extend a sandbox's lifetime           | Tested live     | Tested live     | Tested live     | Tested live          | Not supported | Not supported   | Tested live     |
-| Reconnect to a sandbox later          | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
-| Run commands and capture output       | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
-| Stream process output                 | Not supported   | Not tested live | Tested live     | Tested live          | Tested live   | Tested live     | Not tested live |
-| Send input to a command               | Tested live     | Tested live     | Not tested live | Not tested live      | Tested live   | Tested live     | Tested live     |
-| Read and write files                  | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
-| List, copy and move files             | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Tested live     |
-| Build images                          | Not supported   | Not supported   | Not tested live | Not tested live      | Not supported | Not tested live | Not tested live |
-| Block outbound network                | Not tested live | Not tested live | Not tested live | **Failed live test** | Not supported | Tested live     | Not tested live |
-| Restore a snapshot with volumes       | Not supported   | Not supported   | Tested live     | Not supported        | Not supported | Not supported   | Not supported   |
-| Snapshot and restore                  | Tested live     | Tested live     | Tested live     | Tested live          | Tested live   | Tested live     | Not tested live |
-| Create and delete volumes             | Tested live     | Not supported   | Tested live     | Not supported        | Not supported | Not supported   | Tested live     |
-| Mount volumes                         | Tested live     | Not supported   | Tested live     | Not supported        | Not supported | Not supported   | Tested live     |
+| Feature                               | boxd            | Freestyle       | Daytona         | E2B                  | Upstash Box     | Render          | Archil          |
+| ------------------------------------- | --------------- | --------------- | --------------- | -------------------- | --------------- | --------------- | --------------- |
+| Create, inspect and destroy sandboxes | Tested live     | Tested live     | Tested live     | Tested live          | Tested live     | Tested live     | Tested live     |
+| Pause and resume                      | Tested live     | Tested live     | Tested live     | Tested live          | Tested live     | Tested live     | Tested live     |
+| Protected HTTP previews               | Not tested live | Not supported   | Tested live     | Not tested live      | Tested live     | Not supported   | Tested live     |
+| Public HTTP previews                  | Tested live     | Tested live     | Not tested live | Tested live          | Tested live     | Not tested live | Not tested live |
+| Stop a running command                | Not tested live | Not tested live | Tested live     | Tested live          | Tested live     | Tested live     | Not tested live |
+| Extend a sandbox's lifetime           | Tested live     | Tested live     | Tested live     | Tested live          | Not supported   | Not supported   | Tested live     |
+| Reconnect to a sandbox later          | Tested live     | Tested live     | Tested live     | Tested live          | Tested live     | Tested live     | Tested live     |
+| Run commands and capture output       | Tested live     | Tested live     | Tested live     | Tested live          | Tested live     | Tested live     | Tested live     |
+| Stream process output                 | Not supported   | Not tested live | Tested live     | Tested live          | Tested live     | Tested live     | Not tested live |
+| Send input to a command               | Tested live     | Tested live     | Not tested live | Not tested live      | Tested live     | Tested live     | Tested live     |
+| Read and write files                  | Tested live     | Tested live     | Tested live     | Tested live          | Tested live     | Tested live     | Tested live     |
+| List, copy and move files             | Tested live     | Tested live     | Tested live     | Tested live          | Tested live     | Tested live     | Tested live     |
+| Build images                          | Not supported   | Not supported   | Not tested live | Not tested live      | Not supported   | Not tested live | Not tested live |
+| Block outbound network                | Not tested live | Not tested live | Not tested live | **Failed live test** | Not supported   | Tested live     | Not tested live |
+| Egress allowlists                     | Not tested live | Not tested live | Not tested live | Not tested live      | Tested live     | Tested live     | Not tested live |
+| Restore a snapshot with volumes       | Not supported   | Not supported   | Tested live     | Not supported        | Not supported   | Not supported   | Not supported   |
+| Snapshot and restore                  | Tested live     | Tested live     | Tested live     | Tested live          | Tested live     | Tested live     | Not tested live |
+| Fork a running sandbox                | Not tested live | Not supported   | Not tested live | Not tested live      | Not supported   | Not supported   | Not tested live |
+| SSH access                            | Not tested live | Not tested live | Not tested live | Not supported        | Not tested live | Not supported   | Not supported   |
+| Create-time labels                    | Not tested live | Not tested live | Not tested live | Not tested live      | Not tested live | Not supported   | Not tested live |
+| Create and delete volumes             | Tested live     | Not supported   | Tested live     | Not supported        | Not supported   | Not supported   | Tested live     |
+| Mount volumes                         | Tested live     | Not supported   | Tested live     | Not supported        | Not supported   | Not supported   | Tested live     |
 
 ## Known limits
 

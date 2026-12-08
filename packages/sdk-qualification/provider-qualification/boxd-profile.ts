@@ -26,7 +26,11 @@ const implemented = new Set([
   "volumes",
   "persistence",
   "snapshots",
+  "fork",
+  "ssh",
+  "labels",
   "network",
+  "egressAllowlist",
   "termination",
 ]);
 
@@ -60,6 +64,11 @@ const notes: Partial<Record<keyof typeof features, string>> = {
   termination: "Terminate cancels the native exec call, which kills the command's process group.",
   network:
     "Internet (the setup default), blocked and `{ allow }` allowlists through the native egress allowlist. A create from an OCI image applies it right after create, before hand-out; restores send it in the machine spec, in force from first boot. Peer/metadata isolation is enabled either way.",
+  egressAllowlist:
+    "Hostnames, wildcards and IPv4 CIDRs via `network: { allow: [...] }`; checked live by hand.",
+  fork: "Native memory + filesystem fork of a running machine with independent lifecycle; checked live by hand.",
+  ssh: "Native SSH access via `box.sshTarget()` using boxd's SSH gateway; fixture-tested.",
+  labels: "Native create, restore and fork key-value labels; fixture-tested.",
   oci: "OCI images boot directly; no Beachside image-build hook or retained image artifact.",
   directories:
     "Native complete bounded readDirectory, plus Python 3 complete list, lstat/stat/exists, recursive-opt-in mkdir/remove, copy and staged 1 MiB streams.",
