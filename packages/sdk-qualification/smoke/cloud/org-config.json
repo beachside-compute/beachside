@@ -1,0 +1,47 @@
+{
+  "$schema": "https://beachside.run/schema/beachside.json",
+  "adapters": {
+    "searchProject": true
+  },
+  "profiles": {
+    "smoke-archil": {
+      "provider": "archil",
+      "credentials": {
+        "apiKey": "env:ARCHIL_API_KEY"
+      },
+      "config": {
+        "network": "internet",
+        "resources": {
+          "vcpus": 2,
+          "memoryMiB": 3072
+        }
+      },
+      "setup": ["smoke-cache"],
+      "envSets": ["smoke-env"]
+    }
+  },
+  "setups": {
+    "smoke-cache": {
+      "setup": [
+        {
+          "name": "marker",
+          "run": "mkdir -p /var/tmp/beachside-smoke && date -u +%s > /var/tmp/beachside-smoke/cache-built"
+        }
+      ],
+      "cache": {
+        "maxAge": "7d"
+      }
+    }
+  },
+  "env": {
+    "smoke-env": {
+      "description": "Provider smoke: checks that org env sets reach the sandbox",
+      "values": {
+        "SMOKE_ORG_ENV": {
+          "kind": "plain",
+          "value": "from-org-env-set"
+        }
+      }
+    }
+  }
+}

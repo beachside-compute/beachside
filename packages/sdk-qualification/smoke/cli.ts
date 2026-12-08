@@ -37,7 +37,13 @@ export class Cli {
     readonly scrubber: Scrubber,
   ) {}
 
-  async run(args: string[], stdin?: Uint8Array, timeoutMs = 300_000): Promise<CliRun> {
+  async run(
+    args: string[],
+    stdin?: Uint8Array,
+    timeoutMs = 300_000,
+    /** Keeps stdout out of the log, for a command that prints a secret on purpose. */
+    secretStdout = false,
+  ): Promise<CliRun> {
     const started = performance.now();
     let firstStdoutMs: number | null = null;
 
@@ -81,18 +87,23 @@ export class Cli {
       elapsedMs: performance.now() - started,
     };
 
-    await this.log(result);
+    await this.log(
+      secretStdout ? { ...result, stdout: new TextEncoder().encode("[not logged]") } : result,
+    );
 
     return result;
   }
 
   /** Runs with --json and parses the single envelope the CLI prints. */
-  async json(args: string[]): Promise<{ run: CliRun; envelope: Envelope }> {
+  async json(args: string[], secretStdout = false): Promise<{ run: CliRun; envelope: Envelope }> {
     // Flags after `--` belong to the remote command, so --json goes before it.
     const split = args.indexOf("--");
 
     const run = await this.run(
       split < 0 ? [...args, "--json"] : [...args.slice(0, split), "--json", ...args.slice(split)],
+      undefined,
+      undefined,
+      secretStdout,
     );
 
     const text = new TextDecoder().decode(run.stdout).trim();

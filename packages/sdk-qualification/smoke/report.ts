@@ -49,6 +49,25 @@ export const checkNames = [
 
 export type CheckName = (typeof checkNames)[number];
 
+/** Every check of the Beachside Cloud suite (cloud.test.ts), in report order. */
+export const cloudCheckNames = [
+  "config-push",
+  "create",
+  "config-profile",
+  "config-env",
+  "fleet-record",
+  "cache-first",
+  "cache-hit",
+  "rm",
+  "fleet-ended",
+  "board-mint",
+  "board-post",
+  "board-revoke",
+  "board-rejected",
+] as const;
+
+export type CloudCheckName = (typeof cloudCheckNames)[number];
+
 export const CheckStatus = z.enum(["pass", "fail", "unsupported", "restricted", "skipped"]);
 
 export type CheckStatus = z.infer<typeof CheckStatus>;

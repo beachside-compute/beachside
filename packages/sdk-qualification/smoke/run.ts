@@ -5,6 +5,7 @@
  *   bun run smoke -- --provider boxd,e2b           a subset
  *   bun run smoke -- --cli-version 0.19.0          a released CLI from npm instead
  *   bun run smoke -- --env-file ~/.config/x.env    keys from another file
+ *   bun run smoke -- --suite cloud                 Beachside Cloud checks on Archil (BEACHSIDE_TOKEN)
  *
  * Keys come from the environment, then from --env-file (default ~/.config/beachside.env). Every
  * log and report is scrubbed of them; nothing raw is printed.
@@ -14,7 +15,13 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs, parseEnv } from "node:util";
-import { checkNames, smokeProviders, SmokeReport, type CheckStatus } from "./report";
+import {
+  checkNames,
+  cloudCheckNames,
+  smokeProviders,
+  SmokeReport,
+  type CheckStatus,
+} from "./report";
 import { Scrubber, secretValues } from "./scrub";
 
 const root = resolve(import.meta.dir, "../../..");
@@ -26,6 +33,7 @@ const { values: flags } = parseArgs({
     "env-file": { type: "string" },
     "cli-version": { type: "string" },
     "no-build": { type: "boolean" },
+    suite: { type: "string", default: "providers" },
   },
 });
 
@@ -37,7 +45,20 @@ if (existsSync(envFile))
   for (const [key, value] of Object.entries(parseEnv(await readFile(envFile, "utf8"))))
     environment[key] ??= value;
 
-const selected = flags.provider ? flags.provider.split(",") : Object.keys(smokeProviders);
+const cloud = flags.suite === "cloud";
+
+if (!cloud && flags.suite !== "providers") throw new Error(`Unknown suite ${flags.suite}`);
+
+// The Cloud suite runs on one provider, so a provider outage never reads as a Cloud failure.
+const selected = flags.provider
+  ? flags.provider.split(",")
+  : cloud
+    ? ["archil"]
+    : Object.keys(smokeProviders);
+
+const suiteChecks: readonly string[] = cloud ? cloudCheckNames : checkNames;
+
+const reportName = (provider: string) => `${provider}${cloud ? ".cloud" : ""}.json`;
 
 for (const provider of selected)
   if (!smokeProviders[provider]) throw new Error(`Unknown provider ${provider}`);
@@ -99,13 +120,17 @@ if (flags["cli-version"]) {
   await sh(["bun", "run", "build:packages"]);
 }
 
-console.log(`Run ${runId}: ${selected.join(", ")}. Reports in ${reportDirectory}`);
+console.log(
+  `Run ${runId}${cloud ? " (Cloud suite)" : ""}: ${selected.join(", ")}. Reports in ${reportDirectory}`,
+);
 
 const outcomes = await Promise.all(
   selected.map(async (provider) => {
     const entry = smokeProviders[provider]!;
 
-    const missing = entry.env.filter((name) => !environment[name]);
+    const missing = [...entry.env, ...(cloud ? ["BEACHSIDE_TOKEN"] : [])].filter(
+      (name) => !environment[name],
+    );
 
     if (missing.length) return { provider, missing };
 
@@ -118,13 +143,13 @@ const outcomes = await Promise.all(
       Object.entries(environment).filter(([key]) => !others.has(key) || entry.env.includes(key)),
     );
 
-    const junit = join(reportDirectory, `${provider}.junit.xml`);
+    const junit = join(reportDirectory, `${provider}${cloud ? ".cloud" : ""}.junit.xml`);
 
     const child = Bun.spawn(
       [
         "bun",
         "test",
-        join(import.meta.dir, "smoke.test.ts"),
+        join(import.meta.dir, cloud ? "cloud.test.ts" : "smoke.test.ts"),
         "--reporter=junit",
         `--reporter-outfile=${junit}`,
       ],
@@ -134,6 +159,7 @@ const outcomes = await Promise.all(
           ...own,
           ...Object.fromEntries(cliEnvironment),
           SMOKE_PROVIDER: provider,
+          ...(cloud && { SMOKE_SUITE: "cloud" }),
           SMOKE_RUN_ID: runId,
           SMOKE_REPORT_DIR: reportDirectory,
         },
@@ -149,7 +175,7 @@ const outcomes = await Promise.all(
     ]);
 
     await writeFile(
-      join(reportDirectory, `${provider}.bun-test.log`),
+      join(reportDirectory, `${provider}${cloud ? ".cloud" : ""}.bun-test.log`),
       scrubber.scrub(`${stdout}\n${stderr}`),
       { mode: 0o600 },
     );
@@ -174,7 +200,7 @@ const symbol: Record<CheckStatus, string> = {
 const reports = new Map<string, SmokeReport>();
 
 for (const { provider } of outcomes) {
-  const path = join(reportDirectory, `${provider}.json`);
+  const path = join(reportDirectory, reportName(provider));
 
   if (existsSync(path))
     reports.set(provider, SmokeReport.parse(JSON.parse(await readFile(path, "utf8"))));
@@ -182,7 +208,7 @@ for (const { provider } of outcomes) {
 
 const header = ["check", ...outcomes.map(({ provider }) => provider)];
 
-const rows = checkNames.map((check) => [
+const rows = suiteChecks.map((check) => [
   check,
   ...outcomes.map(({ provider, missing }) => {
     if (missing.length) return "no keys";
@@ -192,16 +218,19 @@ const rows = checkNames.map((check) => [
   }),
 ]);
 
-const infoKeys = [
-  "cli",
-  "user",
-  "tools",
-  "net_client",
-  "net_status",
-  "clock_skew_s",
-  "expires",
-  "probe",
-];
+const infoKeys = cloud
+  ? [
+      "cli",
+      "org",
+      "role",
+      "board",
+      "first_cache",
+      "second_cache",
+      "first_size",
+      "swept",
+      "rejected",
+    ]
+  : ["cli", "user", "tools", "net_client", "net_status", "clock_skew_s", "expires", "probe"];
 
 const infoRows = infoKeys.map((key) => [
   key,
@@ -221,7 +250,7 @@ const failures = [...reports.values()].flatMap((report) =>
 
 const markdown = scrubber.scrub(
   [
-    `## Provider smoke ${runId}`,
+    `## ${cloud ? "Beachside Cloud smoke" : "Provider smoke"} ${runId}`,
     "",
     table([header, ...rows]),
     "",
