@@ -42,8 +42,12 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   const entry = smokeProviders[provider];
   const runId = process.env.SMOKE_RUN_ID ?? crypto.randomUUID().slice(0, 8);
   const profile = `smoke-${provider}`;
-  // Two sandboxes: the first may build the setup cache, the second must hit it.
-  const names = [`smoke-${runId}-cloud-1`, `smoke-${runId}-cloud-2`] as const;
+  // Archil restores take no env or TTL, so the setup cache has its own profile without either.
+  const cacheProfile = `smoke-${provider}-cache`;
+  // One sandbox for config and Fleet; then one that may build the setup cache and one, from
+  // another home, that must hit it.
+  const names = [1, 2, 3].map((n) => `smoke-${runId}-cloud-${n}`);
+  const homes = ["first", "first", "second"];
   const agent = `smoke-${runId}`;
 
   const reportDirectory = resolve(
@@ -221,18 +225,18 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   }
 
   /** Creates one sandbox from the org's profile alone; returns the create's setup cache status. */
-  async function create(name: string, tag: string, bare: string) {
+  async function create(name: string, tag: string, bare: string, cached = false) {
     const runner = await cli(tag, bare);
     created.add(name);
 
+    // The cached profile's sandboxes have no TTL: the run's rm and the next run's sweep remove them.
     const { envelope } = await runner.json([
       "create",
       "--name",
       name,
       "--profile",
-      profile,
-      "--ttl",
-      "15m",
+      cached ? cacheProfile : profile,
+      ...(cached ? [] : ["--ttl", "15m"]),
     ]);
 
     const result = z
@@ -299,7 +303,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       .parse(await api(`/api/orgs/${orgId}/fleet?q=-cloud-&limit=100`))
       .sandboxes.filter(
         (row) =>
-          /^smoke-[0-9a-f]{8}-cloud-[12]$/.test(row.name) &&
+          /^smoke-[0-9a-f]{8}-cloud-[1-3]$/.test(row.name) &&
           row.provider === provider &&
           Date.now() - Date.parse(row.createdAt) > 60 * 60_000,
       );
@@ -313,8 +317,9 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     if (!entry || !work) return;
 
     try {
-      for (const name of created)
-        if (!removed.has(name)) await clis.get("first")?.run(["rm", name, "--force", "--json"]);
+      for (const [index, name] of names.entries())
+        if (created.has(name) && !removed.has(name))
+          await clis.get(homes[index]!)?.run(["rm", name, "--force", "--json"]);
 
       if (minted && !revoked)
         await clis
@@ -376,33 +381,31 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   check(
     "create",
     async () => {
-      const status = await create(names[0], "first", join(work, "bare.json"));
-      info.set("first_cache", status);
-
-      const [row] = await fleetRows(names[0]);
+      await create(names[0]!, "first", join(work, "bare.json"));
+      const [row] = await fleetRows(names[0]!);
 
       if (row) {
-        refs.set(names[0], row.ref);
-        cloudIds.set(names[0], row.id);
+        refs.set(names[0]!, row.ref);
+        cloudIds.set(names[0]!, row.id);
       }
     },
     900_000,
   );
 
   check("config-profile", async () => {
-    const pinned = await stateRecord(names[0]);
+    const pinned = await stateRecord(names[0]!);
 
     // The profile is in no local file this CLI read, so it can only have come from the org.
     expect(pinned.config?.profile).toMatchObject({ name: profile, source: "org" });
-    await checkSize(names[0], "first");
+    await checkSize(names[0]!, "first");
   });
 
   check("config-env", async () => {
-    await checkEnv(names[0], "first");
+    await checkEnv(names[0]!, "first");
   });
 
   check("fleet-record", async () => {
-    const rows = await fleetRows(names[0]);
+    const rows = await fleetRows(names[0]!);
     expect(rows).toHaveLength(1);
     const [row] = rows;
 
@@ -414,35 +417,38 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     expect(Date.now() - Date.parse(row?.lastSeenAt ?? "")).toBeLessThan(20 * 60_000);
   });
 
-  check("cache-first", async () => {
-    const status = info.get("first_cache");
-
-    // The first sandbox of the day restores the org's cache, or builds it if it is stale or gone.
-    expect(["hit", "built"]).toContain(status ?? "");
-    const marker = await shell(names[0], "first", `cat ${expected.marker}`);
-    expect(Number(marker)).toBeGreaterThan(0);
-  });
+  check(
+    "cache-first",
+    async () => {
+      // The first cached sandbox of the day restores the org's cache, or builds it if it is stale
+      // or gone.
+      const status = await create(names[1]!, "first", join(work, "bare.json"), true);
+      info.set("first_cache", status);
+      expect(["hit", "built"]).toContain(status);
+      expect(Number(await shell(names[1]!, "first", `cat ${expected.marker}`))).toBeGreaterThan(0);
+    },
+    900_000,
+  );
 
   check(
     "cache-hit",
     async () => {
-      // A second machine with an empty home: no local record of the cache, so a hit means the
+      const startedAt = Date.now() / 1000;
+      // Another machine with an empty home: no local record of the cache, so a hit means the
       // cache was found in the org's Beachside Cloud state.
-      const status = await create(names[1], "second", join(work, "bare.json"));
+      const status = await create(names[2]!, "second", join(work, "bare.json"), true);
       info.set("second_cache", status);
       expect(status).toBe("hit");
 
-      const [row] = await fleetRows(names[1]);
+      const [row] = await fleetRows(names[2]!);
 
-      if (row) refs.set(names[1], row.ref);
-      expect((await stateRecord(names[1])).setup?.cache?.status).toBe("hit");
+      if (row) refs.set(names[2]!, row.ref);
+      expect((await stateRecord(names[2]!)).setup?.cache?.status).toBe("hit");
 
-      // The setup step did not run here: its marker is the one the cache was built with.
-      const marker = Number(await shell(names[1], "second", `cat ${expected.marker}`));
-      expect(Date.now() / 1000 - marker).toBeGreaterThan(0);
-      // Env sets and the profile's size still apply to a restored sandbox.
-      await checkEnv(names[1], "second");
-      await checkSize(names[1], "second");
+      // The setup step did not run here: its marker is older than this create.
+      const marker = Number(await shell(names[2]!, "second", `cat ${expected.marker}`));
+      expect(marker).toBeGreaterThan(0);
+      expect(marker).toBeLessThan(startedAt);
     },
     900_000,
   );
@@ -452,7 +458,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     async () => {
       for (const [index, name] of names.entries()) {
         if (!created.has(name)) continue;
-        ok(await clis.get(index ? "second" : "first")!.run(["rm", name]), `rm ${name}`);
+        ok(await clis.get(homes[index]!)!.run(["rm", name]), `rm ${name}`);
         removed.add(name);
       }
     },
@@ -461,8 +467,8 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
 
   check("fleet-ended", async () => {
     // A removed sandbox leaves the active fleet and is listed among those that ended.
-    expect(await fleetRows(names[0])).toEqual([]);
-    const id = cloudIds.get(names[0]);
+    expect(await fleetRows(names[0]!)).toEqual([]);
+    const id = cloudIds.get(names[0]!);
 
     if (!id) throw new Error(`${names[0]} had no fleet row to follow`);
 
@@ -495,7 +501,9 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     board = process.env.SMOKE_BOARD || boards[0]?.name || "";
 
     if (!boards.some((row) => row.name === board))
-      throw new Error(`no active org board ${board || "at all"} to mint a token on`);
+      throw new Error(
+        `no active org board ${board || "at all"} to mint a token on (${boards.length} active)`,
+      );
     info.set("board", board);
 
     const { envelope } = await pusher.json(

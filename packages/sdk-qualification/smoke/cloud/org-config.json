@@ -16,8 +16,17 @@
           "memoryMiB": 3072
         }
       },
-      "setup": ["smoke-cache"],
       "envSets": ["smoke-env"]
+    },
+    "smoke-archil-cache": {
+      "provider": "archil",
+      "credentials": {
+        "apiKey": "env:ARCHIL_API_KEY"
+      },
+      "config": {
+        "network": "internet"
+      },
+      "setup": ["smoke-cache"]
     }
   },
   "setups": {
