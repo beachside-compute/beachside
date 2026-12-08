@@ -112,7 +112,8 @@ if (flags["cli-version"]) {
   await sh(["npm", "install", "--prefix", prefix, `@beachside/cli@${flags["cli-version"]}`]);
   const bin = join(prefix, "node_modules", ".bin", "beachside");
 
-XX, `${provider}@${flags["cli-version"]}`], root, {
+  for (const provider of new Set([...selected, ...extraProviders]))
+    await sh([bin, "adapter", "add", `${provider}@${flags["cli-version"]}`], root, {
       ...environment,
       XDG_CONFIG_HOME: config,
       BEACHSIDE_TELEMETRY: "0",
@@ -135,9 +136,7 @@ const outcomes = await Promise.all(
     const missing = [
       ...entry.env,
       ...(cloud ? [...smokeProviders[cacheProvider]!.env, "BEACHSIDE_TOKEN"] : []),
-    ].filter(
-      (name) => !environment[name],
-    );
+    ].filter((name) => !environment[name]);
 
     if (missing.length) return { provider, missing };
 
