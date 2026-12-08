@@ -264,6 +264,13 @@ export async function cleanupOwned(
         });
 
         if (matchingDestroy) {
+          await ledger.update((value) => ({
+            ...value,
+            stateMutations: value.stateMutations?.map((item) =>
+              item.role === entry.role ? { ...item, sandboxId: tokenId.data.id } : item,
+            ),
+          }));
+
           // SAFETY: The SDK produced this direct custody reference; recover validates the full schema and connection binding before provider access.
           const destroyOp = await client.recover(
             matchingDestroy.reference as AdapterRecoveryReference,
@@ -272,17 +279,18 @@ export async function cleanupOwned(
           const destroyed = await destroyOp.wait({ signal });
           await persistReference(destroyOp.reference);
 
-          if (z.object({ computeStopped: z.literal(true) }).safeParse(destroyed).success) {
-            await ledger.update((value) => ({
-              ...value,
-              stateMutations: value.stateMutations?.map((item) =>
-                item.role === entry.role
-                  ? { ...item, sandboxId: tokenId.data.id, cleanup: "confirmed" }
-                  : item,
-              ),
-            }));
-            continue;
-          }
+          if (!z.object({ computeStopped: z.literal(true) }).safeParse(destroyed).success)
+            throw new Error("Recovered compute cleanup unconfirmed");
+
+          await ledger.update((value) => ({
+            ...value,
+            stateMutations: value.stateMutations?.map((item) =>
+              item.role === entry.role
+                ? { ...item, sandboxId: tokenId.data.id, cleanup: "confirmed" }
+                : item,
+            ),
+          }));
+          continue;
         }
       }
 
@@ -314,7 +322,7 @@ export async function cleanupOwned(
         const sandboxId = partialSandbox(reference, error.outcome);
         await persistReference(reference, sandboxId);
 
-        if (sandboxId) continue;
+        if (sandboxId && error instanceof OutcomeUnknownError) continue;
       }
 
       await failure(error);
