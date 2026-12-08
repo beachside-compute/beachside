@@ -234,6 +234,7 @@ const infoKeys = cloud
       "second_cache",
       "first_size",
       "swept",
+      "archived",
       "rejected",
       "cache_note_2",
       "cache_note_3",

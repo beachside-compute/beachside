@@ -215,8 +215,15 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
    * provider; archiving it takes it out of the fleet.
    */
   async function archiveFailed(rows: z.infer<typeof FleetRow>[]) {
-    for (const row of rows.filter((candidate) => candidate.status === "failed"))
-      await (clis.get("sweep") ?? clis.get("first"))?.run(["archive", row.id, "--json"]);
+    for (const row of rows.filter((candidate) => candidate.status === "failed")) {
+      const run = await (clis.get("sweep") ?? clis.get("first"))?.run([
+        "archive",
+        row.id,
+        "--json",
+      ]);
+
+      if (run?.code === 0) info.set("archived", String(Number(info.get("archived") ?? 0) + 1));
+    }
   }
 
   /** The Cloud state record the CLI wrote, with the setup and config pins it recorded. */
