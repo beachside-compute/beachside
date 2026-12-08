@@ -1,3 +1,4 @@
+import type { BeachsideClient } from "beachside";
 import { z } from "zod";
 import { checkCredentials, type Flags } from "./commands";
 import type { ProfileConfig } from "./config";
@@ -21,13 +22,14 @@ import {
   sameAdapter,
   storeFlag,
   targetFromFlags,
+  TRY_COMMAND_DISPLAY,
   trySandbox,
   writeProfiles,
-  type CheckResult,
   type Draft,
   type Given,
   type InitTarget,
   type Storage,
+  type TryPhase,
   type TryResult,
 } from "./init";
 import { describeError, exitCodeFor, usage } from "./output";
@@ -78,7 +80,11 @@ export type Prompter = {
     validate?: (value: string) => string | undefined;
   }): Promise<string>;
   /** Show a spinner while `work` runs, then the line `done` makes from its result. */
-  spin<T>(message: string, work: () => Promise<T>, done: (value: T) => string): Promise<T>;
+  spin<T>(
+    message: string,
+    work: (update: (message: string) => void) => Promise<T>,
+    done: (value: T) => string,
+  ): Promise<T>;
 };
 
 const required = (value: string) => (value.trim() ? undefined : "This is required");
@@ -595,13 +601,13 @@ async function wizard(session: Session, flags: Flags, prompt: Prompter): Promise
   const checks = flags.bool("no-check")
     ? null
     : await prompt.spin(
-        "Checking keys",
+        drafts.length > 1 ? "Checking keys" : `Checking ${drafts[0]!.target.label} key`,
         () => Promise.all(drafts.map((draft) => checkDraft(session, draft))),
         (results) =>
           results
             .map(
               (result, index) =>
-                `${result.status === "ok" ? "✓" : "✗"} ${drafts[index]!.target.label}`,
+                `${result.status === "ok" ? "✓" : "✗"} ${drafts[index]!.target.label} ${result.status === "ok" ? "key verified" : "key check failed"}`,
             )
             .join("  "),
       );
@@ -622,31 +628,75 @@ async function wizard(session: Session, flags: Flags, prompt: Prompter): Promise
     return failure?.status === "failed" ? exitCodeFor(failure.code) : 1;
   }
 
+  const verified = (checks ?? []).flatMap((check, index) =>
+    check.status === "ok" ? [{ draft: drafts[index]!, client: check.client }] : [],
+  );
+
   const tries =
     checks &&
     (flags.bool("try") ||
       (await prompt.confirm({
-        message: `Try a sandbox on ${passed.length > 1 ? "each" : passed[0]!.target.label} now? It takes a few seconds and is deleted after.`,
+        message: `Try a sandbox on ${verified.length > 1 ? "each" : verified[0]!.draft.target.label} now? Creates one, runs \`${TRY_COMMAND_DISPLAY}\`, and deletes it.`,
         initial: true,
       })))
       ? await prompt.spin(
-          "Creating test sandboxes",
-          () => tryEach(session, checks),
+          verified.length > 1
+            ? "Testing sandboxes"
+            : `${verified[0]!.draft.target.label}: creating test sandbox`,
+          (update) =>
+            tryEach(
+              session,
+              verified,
+              verified.length === 1
+                ? (phase, sandbox) =>
+                    update(tryPhaseMessage(verified[0]!.draft.target.label, phase, sandbox))
+                : undefined,
+            ),
           (results) =>
             results
-              .map(
-                (result, index) =>
-                  `${result.status === "ok" ? "✓" : "✗"} ${passed[index]!.target.label}${result.status === "ok" ? ` ${result.seconds}s` : ""}`,
-              )
+              .map((result, index) => {
+                const label = verified[index]!.draft.target.label;
+
+                if (result.status !== "ok") return `✗ ${label} (${result.phase} failed)`;
+
+                const state = result.destroyed ? "deleted" : "created";
+
+                return verified.length === 1
+                  ? `✓ ${label} — created ${result.sandbox}, ran command, ${state} (${result.seconds}s)`
+                  : `✓ ${label} (${result.sandbox}, ${state}, ${result.seconds}s)`;
+              })
               .join("  "),
         )
       : null;
 
-  for (const [index, result] of (tries ?? []).entries())
-    if (result.status === "failed")
+  for (const [index, result] of (tries ?? []).entries()) {
+    const label = verified[index]!.draft.target.label;
+
+    if (result.status === "ok") {
+      const header = result.recordedInCloud
+        ? `${label} (${result.sandbox}) · reported to Beachside Cloud Fleet`
+        : `${label} (${result.sandbox})`;
+
+      const outputLines = result.output
+        ? result.output.split("\n").map((line) => `  ${line}`)
+        : ["  (no output)"];
+
+      prompt.info([header, `  $ ${result.command}`, ...outputLines].join("\n"));
+    } else {
+      const cleanup =
+        result.destroyed && result.leftover
+          ? `test sandbox ${result.sandbox} was deleted; drop the stale record with \`beachside rm --force ${result.leftover}\``
+          : result.destroyed
+            ? `test sandbox ${result.sandbox} was deleted`
+            : result.leftover
+              ? `run \`beachside rm ${result.leftover}\` to clean up`
+              : "no sandbox was left behind";
+
       prompt.warn(
-        `${passed[index]!.target.label}: the key works but a test sandbox failed: ${result.reason}${result.leftover ? ` (check for sandbox ${result.leftover})` : ""}`,
+        `${label}: the key works, but the smoke test failed during ${result.phase}: ${result.reason} (${cleanup})`,
       );
+    }
+  }
 
   // The default must be a profile that is saved.
   const savedDefault =
@@ -688,13 +738,28 @@ async function wizard(session: Session, flags: Flags, prompt: Prompter): Promise
   return passed.length < drafts.length || failed ? 1 : 0;
 }
 
+function tryPhaseMessage(label: string, phase: TryPhase, sandbox: string): string {
+  switch (phase) {
+    case "creating":
+      return `${label}: creating test sandbox ${sandbox}`;
+    case "running":
+      return `${label}: running \`${TRY_COMMAND_DISPLAY}\` in ${sandbox}`;
+    case "destroying":
+      return `${label}: deleting test sandbox ${sandbox}`;
+  }
+}
+
 /**
  * Try a sandbox on every checked provider. Each one finishes, destroying its sandbox, before an
  * interruption ends the run, so Ctrl-C never leaves a test sandbox behind unreported.
  */
-async function tryEach(session: Session, checks: CheckResult[]): Promise<TryResult[]> {
+async function tryEach(
+  session: Session,
+  targets: { draft: Draft; client: BeachsideClient<true> }[],
+  onPhase?: (phase: TryPhase, sandbox: string) => void,
+): Promise<TryResult[]> {
   const settled = await Promise.allSettled(
-    checks.flatMap((check) => (check.status === "ok" ? [trySandbox(session, check.client)] : [])),
+    targets.map(({ draft, client }) => trySandbox(session, draft, client, onPhase)),
   );
 
   const failed = settled.find((result) => result.status === "rejected");

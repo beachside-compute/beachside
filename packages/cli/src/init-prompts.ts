@@ -76,15 +76,20 @@ export function clackPrompter(signal: AbortSignal): Prompter {
 
     async spin(message, work, done) {
       const spinner = clack.spinner(common);
-      spinner.start(message);
+      let current = message;
+      spinner.start(current);
 
       try {
-        const value = await work();
+        const value = await work((next) => {
+          current = next;
+          spinner.message(next);
+        });
+
         spinner.stop(done(value));
 
         return value;
       } catch (cause) {
-        spinner.error(message);
+        spinner.error(current);
         throw cause;
       }
     },
