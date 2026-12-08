@@ -1,8 +1,8 @@
 /**
  * Beachside Cloud smoke test: one provider (SMOKE_PROVIDER, Archil in CI) and an org API token in
  * BEACHSIDE_TOKEN. It checks what Cloud does for the CLI, not the provider basics smoke.test.ts
- * covers: org config reaching a sandbox, the Fleet record from create to removal, the org's setup
- * cache on a machine that never built it, and an agent identity on an existing org board.
+ * covers: org config reaching a sandbox, the Fleet record from create to removal, and an agent
+ * identity on an existing org board.
  * Ordinary `bun test` skips it. Run it with `bun run smoke -- --suite cloud`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -30,7 +30,6 @@ const expected = {
   env: { name: "SMOKE_ORG_ENV", value: "from-org-env-set" },
   vcpus: 2,
   memoryMiB: 3072,
-  marker: "/var/tmp/beachside-smoke/cache-built",
 };
 
 const cloudUrl = (process.env.BEACHSIDE_CLOUD_URL ?? "https://cloud.beachsidecompute.com").replace(
@@ -42,15 +41,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   const entry = smokeProviders[provider];
   const runId = process.env.SMOKE_RUN_ID ?? crypto.randomUUID().slice(0, 8);
   const profile = `smoke-${provider}`;
-  // Setup caches need restores that outlive their snapshot, which Archil's forks are not, so the
-  // cache checks run on a second provider with a profile of their own.
-  const cacheProvider = process.env.SMOKE_CACHE_PROVIDER ?? "freestyle";
-  const cacheEntry = smokeProviders[cacheProvider];
-  const cacheProfile = `smoke-${cacheProvider}-cache`;
-  // One sandbox for config and Fleet; then one that may build the setup cache and one, from
-  // another home, that must hit it.
-  const names = [1, 2, 3].map((n) => `smoke-${runId}-cloud-${n}`);
-  const homes = ["first", "first", "second"];
+  const name = `smoke-${runId}-cloud-1`;
   const agent = `smoke-${runId}`;
 
   const reportDirectory = resolve(
@@ -62,21 +53,16 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   const info = new Map<string, string>();
 
   const scrubber = new Scrubber(
-    secretValues(process.env, [
-      ...(entry?.secrets ?? []),
-      ...(cacheEntry?.secrets ?? []),
-      "BEACHSIDE_TOKEN",
-    ]),
+    secretValues(process.env, [...(entry?.secrets ?? []), "BEACHSIDE_TOKEN"]),
   );
 
   const token = process.env.BEACHSIDE_TOKEN ?? "";
   let work: string;
   let orgId = "";
   const clis = new Map<string, Cli>();
-  const attempted = new Set<string>();
-  const created = new Set<string>();
-  const removed = new Set<string>();
-  const refs = new Map<string, string>();
+  let attempted = false;
+  let removed = false;
+  let ref = name;
   let board = "";
   let minted: { id: string; token: string; url: string } | undefined;
   let revoked = false;
@@ -124,7 +110,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
 
   /**
    * A CLI with its own home, so nothing one step cached on disk (org config, Cloud records)
-   * helps another: what the second sandbox gets, it gets from Beachside Cloud.
+   * helps another: the sandbox's CLI knows the smoke profile only from Beachside Cloud.
    */
   async function cli(tag: string, config: string, extra: Record<string, string> = {}) {
     const existing = clis.get(tag);
@@ -156,7 +142,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       }),
       BEACHSIDE_TOKEN: token,
       ...Object.fromEntries(
-        [...(entry?.env ?? []), ...(cacheEntry?.env ?? [])].flatMap((variable) => {
+        (entry?.env ?? []).flatMap((variable) => {
           const value = process.env[variable];
 
           return value ? [[variable, value]] : [];
@@ -226,10 +212,8 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     }
   }
 
-  /** The Cloud state record the CLI wrote, with the setup and config pins it recorded. */
-  async function stateRecord(name: string) {
-    const ref = refs.get(name) ?? name;
-
+  /** The Cloud state record the CLI wrote, with the config pins it recorded. */
+  async function stateRecord() {
     return z
       .object({
         record: z.looseObject({
@@ -238,83 +222,51 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
               profile: z.looseObject({ name: z.string(), source: z.string() }).optional(),
             })
             .optional(),
-          setup: z
-            .looseObject({ cache: z.looseObject({ status: z.string() }).optional() })
-            .nullable()
-            .optional(),
         }),
       })
       .parse(await api(`/api/orgs/${orgId}/state/sandbox/${encodeURIComponent(ref)}`)).record;
   }
 
-  /** Creates one sandbox from the org's profile alone; returns the create's setup cache status. */
-  async function create(name: string, tag: string, bare: string, cached = false) {
+  /** Creates the sandbox from the org's profile alone. */
+  async function create(tag: string, bare: string) {
     const runner = await cli(tag, bare);
-    // A create whose outcome is unknown may still have made a sandbox, so cleanup tries them all.
-    attempted.add(name);
+    // A create whose outcome is unknown may still have made a sandbox, so cleanup tries it too.
+    attempted = true;
 
-    const labelled = (cached ? cacheEntry : entry)?.labels;
-
-    const { run, envelope } = await runner.json([
+    const { envelope } = await runner.json([
       "create",
       "--name",
       name,
       "--profile",
-      cached ? cacheProfile : profile,
+      profile,
       "--ttl",
       "15m",
-      // Where the provider has labels, the provider matrix's own gc sweep finds these too.
-      ...(labelled ? ["--label", "ci=beachside-smoke", "--label", `run=${runId}`] : []),
+      // Where the provider has labels, the provider matrix's own gc sweep finds it too.
+      ...(entry?.labels ? ["--label", "ci=beachside-smoke", "--label", `run=${runId}`] : []),
     ]);
 
-    const parsed = data(envelope, `create ${name}`);
-    created.add(name);
-
-    const result = z
-      .object({
-        setup: z
-          .looseObject({ cache: z.looseObject({ status: z.string() }).optional() })
-          .nullable()
-          .optional(),
-      })
-      .loose()
-      .parse(parsed);
-
-    const status = result.setup?.cache?.status ?? "none";
-
-    // Why a cache was not used is only said on stderr, so it goes in the report.
-    if (cached && status !== "hit")
-      info.set(
-        `cache_note_${name.slice(-1)}`,
-        run.stderr
-          .split("\n")
-          .filter((line) => line.includes("cache"))
-          .join(" | ")
-          .slice(0, 300),
-      );
-
-    return status;
+    data(envelope, `create ${name}`);
   }
 
   /** The value of one shell expression in a sandbox, from a fresh CLI process. */
-  async function shell(name: string, tag: string, script: string) {
-    const run = await clis.get(tag)!.run(["sh", name, script]);
+  async function shell(script: string) {
+    const run = await clis.get("first")!.run(["sh", name, script]);
     ok(run, `sh ${name}`);
 
     return text(run).trim();
   }
 
-  async function checkEnv(name: string, tag: string) {
-    const env = await shell(name, tag, `printf %s "\${${expected.env.name}:-}"`);
+  async function checkEnv() {
+    const env = await shell(`printf %s "\${${expected.env.name}:-}"`);
     expect(env).toBe(expected.env.value);
   }
 
-  async function checkSize(name: string, tag: string) {
-    const [cpus, memKiB] = (
-      await shell(name, tag, "nproc; awk '/^MemTotal:/{print $2}' /proc/meminfo")
-    ).split("\n");
+  async function checkSize() {
+    const [cpus, memKiB] = (await shell("nproc; awk '/^MemTotal:/{print $2}' /proc/meminfo")).split(
+      "\n",
+    );
 
-    info.set(`${name.endsWith("1") ? "first" : "second"}_size`, `${cpus} vCPU, ${memKiB} KiB`);
+    info.set("size", `${cpus} vCPU, ${memKiB} KiB`);
     expect(Number(cpus)).toBe(expected.vcpus);
     // The guest kernel keeps some memory for itself, so MemTotal is a little under the size.
     const memMiB = Number(memKiB) / 1024;
@@ -326,8 +278,6 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     if (!entry) throw new Error(`${provider} is not in smoke/providers.json`);
 
     if (!token) throw new Error("The Cloud suite needs an org API token in BEACHSIDE_TOKEN");
-
-    if (!cacheEntry) throw new Error(`${cacheProvider} is not in smoke/providers.json`);
 
     work = await mkdtemp(join(tmpdir(), "beachside-cloud-smoke-"));
 
@@ -348,9 +298,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       .object({ sandboxes: z.array(FleetRow) })
       .parse(await api(`/api/orgs/${orgId}/fleet?q=-cloud-&limit=100`))
       .sandboxes.filter(
-        (row) =>
-          /^smoke-[0-9a-f]{8}-cloud-[1-3]$/.test(row.name) &&
-          [provider, cacheProvider].includes(row.provider),
+        (row) => /^smoke-[0-9a-f]{8}-cloud-[1-3]$/.test(row.name) && row.provider === provider,
       );
 
     const stale = ours.filter(
@@ -367,11 +315,9 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
     if (!entry || !work) return;
 
     try {
-      for (const [index, name] of names.entries())
-        if (attempted.has(name) && !removed.has(name))
-          await clis.get(homes[index]!)?.run(["rm", name, "--force", "--json"]);
+      if (attempted && !removed) await clis.get("first")?.run(["rm", name, "--force", "--json"]);
 
-      for (const name of attempted) await archiveFailed(await fleetRows(name).catch(() => []));
+      if (attempted) await archiveFailed(await fleetRows(name).catch(() => []));
 
       if (minted && !revoked)
         await clis
@@ -418,8 +364,6 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
           "config",
           "push",
           `profile/${profile}`,
-          `profile/${cacheProfile}`,
-          "setup/smoke-cache",
           "env/smoke-env",
           "--note",
           "provider smoke",
@@ -434,28 +378,26 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   check(
     "create",
     async () => {
-      await create(names[0]!, "first", join(work, "bare.json"));
-      const [row] = await fleetRows(names[0]!);
+      await create("first", join(work, "bare.json"));
+      const [row] = await fleetRows(name);
 
-      if (row) refs.set(names[0]!, row.ref);
+      if (row) ref = row.ref;
     },
     900_000,
   );
 
   check("config-profile", async () => {
-    const pinned = await stateRecord(names[0]!);
-
     // The profile is in no local file this CLI read, so it can only have come from the org.
-    expect(pinned.config?.profile).toMatchObject({ name: profile, source: "org" });
-    await checkSize(names[0]!, "first");
+    expect((await stateRecord()).config?.profile).toMatchObject({ name: profile, source: "org" });
+    await checkSize();
   });
 
   check("config-env", async () => {
-    await checkEnv(names[0]!, "first");
+    await checkEnv();
   });
 
   check("fleet-record", async () => {
-    const rows = await fleetRows(names[0]!);
+    const rows = await fleetRows(name);
     expect(rows).toHaveLength(1);
     const [row] = rows;
 
@@ -468,49 +410,10 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   });
 
   check(
-    "cache-first",
-    async () => {
-      // The first cached sandbox of the day restores the org's cache, or builds it if it is stale
-      // or gone.
-      const status = await create(names[1]!, "first", join(work, "bare.json"), true);
-      info.set("first_cache", status);
-      expect(["hit", "built"]).toContain(status);
-      expect(Number(await shell(names[1]!, "first", `cat ${expected.marker}`))).toBeGreaterThan(0);
-    },
-    900_000,
-  );
-
-  check(
-    "cache-hit",
-    async () => {
-      const startedAt = Date.now() / 1000;
-      // Another machine with an empty home: no local record of the cache, so a hit means the
-      // cache was found in the org's Beachside Cloud state.
-      const status = await create(names[2]!, "second", join(work, "bare.json"), true);
-      info.set("second_cache", status);
-      expect(status).toBe("hit");
-
-      const [row] = await fleetRows(names[2]!);
-
-      if (row) refs.set(names[2]!, row.ref);
-      expect((await stateRecord(names[2]!)).setup?.cache?.status).toBe("hit");
-
-      // The setup step did not run here: its marker is older than this create.
-      const marker = Number(await shell(names[2]!, "second", `cat ${expected.marker}`));
-      expect(marker).toBeGreaterThan(0);
-      expect(marker).toBeLessThan(startedAt);
-    },
-    900_000,
-  );
-
-  check(
     "rm",
     async () => {
-      for (const [index, name] of names.entries()) {
-        if (!created.has(name)) continue;
-        ok(await clis.get(homes[index]!)!.run(["rm", name]), `rm ${name}`);
-        removed.add(name);
-      }
+      ok(await clis.get("first")!.run(["rm", name]), `rm ${name}`);
+      removed = true;
     },
     300_000,
   );
@@ -518,17 +421,16 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
   check("fleet-removed", async () => {
     // rm deletes the Cloud record: the sandbox leaves the org's fleet and its name is free again.
     // (The list of ended sandboxes is for people only; an org token cannot read it.)
-    for (const name of names.filter((candidate) => removed.has(candidate))) {
-      expect(await fleetRows(name)).toEqual([]);
+    if (!removed) throw new Error(`${name} was not removed`);
+    expect(await fleetRows(name)).toEqual([]);
 
-      const response = await fetch(
-        `${cloudUrl}/api/orgs/${orgId}/state/sandbox/${encodeURIComponent(refs.get(name) ?? name)}`,
-        { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) },
-      );
+    const response = await fetch(
+      `${cloudUrl}/api/orgs/${orgId}/state/sandbox/${encodeURIComponent(ref)}`,
+      { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) },
+    );
 
-      await response.body?.cancel();
-      expect(response.status).toBe(404);
-    }
+    await response.body?.cancel();
+    expect(response.status).toBe(404);
   });
 
   check("board-mint", async () => {

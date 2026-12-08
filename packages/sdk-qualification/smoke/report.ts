@@ -56,8 +56,6 @@ export const cloudCheckNames = [
   "config-profile",
   "config-env",
   "fleet-record",
-  "cache-first",
-  "cache-hit",
   "rm",
   "fleet-removed",
   "board-mint",

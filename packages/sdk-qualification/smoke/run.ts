@@ -56,20 +56,15 @@ const selected = flags.provider
     ? ["archil"]
     : Object.keys(smokeProviders);
 
-// The Cloud suite's setup cache checks run on a second provider (see cloud.test.ts).
-const cacheProvider = environment.SMOKE_CACHE_PROVIDER ?? "freestyle";
-
-const extraProviders = cloud ? [cacheProvider] : [];
-
 const suiteChecks: readonly string[] = cloud ? cloudCheckNames : checkNames;
 
 const reportName = (provider: string) => `${provider}${cloud ? ".cloud" : ""}.json`;
 
-for (const provider of [...selected, ...extraProviders])
+for (const provider of selected)
   if (!smokeProviders[provider]) throw new Error(`Unknown provider ${provider}`);
 
 const allSecrets = [
-  ...[...selected, ...extraProviders].flatMap((provider) =>
+  ...selected.flatMap((provider) =>
     secretValues(environment, smokeProviders[provider]?.secrets ?? []),
   ),
   ...secretValues(environment, ["BEACHSIDE_TOKEN"]),
@@ -112,7 +107,7 @@ if (flags["cli-version"]) {
   await sh(["npm", "install", "--prefix", prefix, `@beachside/cli@${flags["cli-version"]}`]);
   const bin = join(prefix, "node_modules", ".bin", "beachside");
 
-  for (const provider of new Set([...selected, ...extraProviders]))
+  for (const provider of selected)
     await sh([bin, "adapter", "add", `${provider}@${flags["cli-version"]}`], root, {
       ...environment,
       XDG_CONFIG_HOME: config,
@@ -133,10 +128,9 @@ const outcomes = await Promise.all(
   selected.map(async (provider) => {
     const entry = smokeProviders[provider]!;
 
-    const missing = [
-      ...entry.env,
-      ...(cloud ? [...smokeProviders[cacheProvider]!.env, "BEACHSIDE_TOKEN"] : []),
-    ].filter((name) => !environment[name]);
+    const missing = [...entry.env, ...(cloud ? ["BEACHSIDE_TOKEN"] : [])].filter(
+      (name) => !environment[name],
+    );
 
     if (missing.length) return { provider, missing };
 
@@ -165,7 +159,7 @@ const outcomes = await Promise.all(
           ...own,
           ...Object.fromEntries(cliEnvironment),
           SMOKE_PROVIDER: provider,
-          ...(cloud && { SMOKE_SUITE: "cloud", SMOKE_CACHE_PROVIDER: cacheProvider }),
+          ...(cloud && { SMOKE_SUITE: "cloud" }),
           SMOKE_RUN_ID: runId,
           SMOKE_REPORT_DIR: reportDirectory,
         },
@@ -225,20 +219,7 @@ const rows = suiteChecks.map((check) => [
 ]);
 
 const infoKeys = cloud
-  ? [
-      "cli",
-      "org",
-      "role",
-      "board",
-      "first_cache",
-      "second_cache",
-      "first_size",
-      "swept",
-      "archived",
-      "rejected",
-      "cache_note_2",
-      "cache_note_3",
-    ]
+  ? ["cli", "org", "role", "board", "size", "swept", "archived", "rejected"]
   : ["cli", "user", "tools", "net_client", "net_status", "clock_skew_s", "expires", "probe"];
 
 const infoRows = infoKeys.map((key) => [

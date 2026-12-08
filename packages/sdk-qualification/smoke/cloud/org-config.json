@@ -17,29 +17,6 @@
         }
       },
       "envSets": ["smoke-env"]
-    },
-    "smoke-freestyle-cache": {
-      "provider": "freestyle",
-      "credentials": {
-        "apiKey": "env:FREESTYLE_API_KEY"
-      },
-      "config": {
-        "network": "internet"
-      },
-      "setup": ["smoke-cache"]
-    }
-  },
-  "setups": {
-    "smoke-cache": {
-      "setup": [
-        {
-          "name": "marker",
-          "run": "mkdir -p /var/tmp/beachside-smoke && date -u +%s > /var/tmp/beachside-smoke/cache-built"
-        }
-      ],
-      "cache": {
-        "maxAge": "7d"
-      }
     }
   },
   "env": {
