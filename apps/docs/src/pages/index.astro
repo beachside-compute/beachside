@@ -84,11 +84,14 @@ const cliSessions: { id: string; label: string; done: string; via: string; lines
 // Feature counts come from the generated support matrix: every row a provider doesn't mark "Not supported".
 function featureCounts(markdown: string): Map<string, number> {
   const section = markdown.slice(markdown.indexOf("## What has been tested live"));
+
   const rows = section
     .split("\n")
     .filter((line) => line.startsWith("|") && !/^\|\s*-/.test(line))
     .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+
   const [header, ...features] = rows;
+
   const counts = new Map<string, number>();
 
   header?.slice(1).forEach((name, column) => {
