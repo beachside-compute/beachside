@@ -814,6 +814,7 @@ test("a self-hosted board stays on its server: use, ls --server cloud and server
   expect(await read()).toMatchObject({ default: "prod", defaultBoard: "api-backend" });
 
   const cloudOnly = await cli(["board", "ls", "--server", "cloud", "--json"], env);
+
   const sources = JSON.parse(cloudOnly.stdout).data.boards.map(
     (row: { source: string }) => row.source,
   );
