@@ -58,10 +58,10 @@ const notes: Partial<Record<keyof typeof features, string>> = {
     "`blocked`, `internet` and allowlists need a paid plan; the Free plan uses `archil-managed`, Archil's managed allowlist.",
   egressAllowlist:
     "Hostnames, wildcards and IPv4 CIDRs via `network: { allow: [...] }` on paid plans (Free plan uses `archil-managed`); fixture-tested.",
-  fork: "Native memory + filesystem fork of a running sandbox (`box.fork()`); checked live by hand.",
+  fork: "Native memory + filesystem fork of a running sandbox (`box.fork()`).",
   ssh: "Archil exposes no native SSH target API.",
   labels:
-    "Up to 32 native key-value labels on create, fork and restore, returned in `sandboxes.list()`; fixture-tested.",
+    "Up to 32 native key-value labels on create, fork and restore, returned in `sandboxes.list()`.",
   oci: "Any amd64 OCI image, plus `beachside image build` for prepared image ids.",
 };
 
