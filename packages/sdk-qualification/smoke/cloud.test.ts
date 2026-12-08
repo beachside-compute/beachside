@@ -239,7 +239,7 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
 
     const labelled = (cached ? cacheEntry : entry)?.labels;
 
-    const { envelope } = await runner.json([
+    const { run, envelope } = await runner.json([
       "create",
       "--name",
       name,
@@ -264,7 +264,20 @@ describe.skipIf(!enabled)(`cloud smoke: ${provider}`, () => {
       .loose()
       .parse(parsed);
 
-    return result.setup?.cache?.status ?? "none";
+    const status = result.setup?.cache?.status ?? "none";
+
+    // Why a cache was not used is only said on stderr, so it goes in the report.
+    if (cached && status !== "hit")
+      info.set(
+        `${name.slice(-1)}_cache_note`,
+        run.stderr
+          .split("\n")
+          .filter((line) => line.includes("cache"))
+          .join(" | ")
+          .slice(0, 300),
+      );
+
+    return status;
   }
 
   /** The value of one shell expression in a sandbox, from a fresh CLI process. */
