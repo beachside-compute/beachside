@@ -1,5 +1,11 @@
 # @beachside/cli
 
+## 0.28.1
+
+### Patch Changes
+
+- [#365](https://github.com/beachside-compute/beachside/pull/365) [`14bee5f`](https://github.com/beachside-compute/beachside/commit/14bee5f4c06d87f7de1e0964ebad27eabfaf032c) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Record `beachside init` smoke-test sandboxes through the active state store (including Beachside Cloud Fleet when signed in) and clearly show the verified key, test command (`echo "hello from Beachside"`), command output, deletion confirmation, and Fleet reporting status.
+
 ## 0.28.0
 
 ### Minor Changes
