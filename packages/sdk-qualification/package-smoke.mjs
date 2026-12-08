@@ -1216,7 +1216,7 @@ import { boatAdapter } from "@beachside/boat";
 if (boatAdapter.name !== "boat") throw Error("External adapter identity mismatch");
 if (boatAdapter.config.parse({}).networkPolicy !== "internet") throw Error("Egress must default to internet");
 try {
-  await Beachside.connect({ adapter: boatAdapter, config: { network: "blocked" }, credentials: { apiKey: "fixture" } });
+  await Beachside.connect({ adapter: boatAdapter, config: { network: "bogus" }, credentials: { apiKey: "fixture" } });
   throw Error("Invalid configuration accepted");
 } catch (error) { if (error.code !== "INVALID_ARGUMENT") throw error; }
 console.log("Packed Boat imports and local validation passed without provider IO");
