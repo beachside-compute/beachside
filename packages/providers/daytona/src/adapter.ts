@@ -352,6 +352,7 @@ const MARKER_LABELS = new Set([
   "beachside.submission",
   "beachside.operation",
   "beachside.imageSnapshot",
+  "beachside.secrets",
 ]);
 
 // Retained labels are summaries; mountDurability preserves the full scoped native identity.
@@ -1186,6 +1187,14 @@ export function createDaytonaAdapter(
           exec: { commands: ["argv", "shell"], maxOutputBytes: caps.maxOutputBytes },
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
+          // The sandbox holds a dtn_secret_ placeholder that Daytona's proxy swaps for the value in
+          // HTTPS headers to the secret's hosts, decoding Basic auth to do it.
+          secrets: {
+            delivery: "placeholder",
+            basicAuth: true,
+            wildcardHosts: true,
+            maxSecrets: 32,
+          },
           // Rounded up to whole minutes; inspect reports the native expiry.
           lifetime: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER },
         },
@@ -1310,6 +1319,7 @@ export function createDaytonaAdapter(
               labels: input.labels,
               mounts: input.mounts,
               env: input.env,
+              secrets: input.secrets,
               ttlMinutes:
                 input.lifetimeSeconds === undefined
                   ? undefined
@@ -1326,6 +1336,7 @@ export function createDaytonaAdapter(
               labels: input.labels,
               mounts: input.mounts,
               env: input.env,
+              secrets: input.secrets,
               ttlMinutes: input.ttlMinutes,
               signal: ctx.signal,
             });

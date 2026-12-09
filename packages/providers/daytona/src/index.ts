@@ -19,6 +19,9 @@ import {
   parseEgressAllowlist,
   type FileTransferContext,
   type ImageBuildValue,
+  secretHosts,
+  secretValues,
+  type SecretBinding,
 } from "@beachside/adapter";
 import {
   filesystemCommand,
@@ -76,6 +79,24 @@ const Snapshot = z.object({
   regionIds: z.array(z.string()).optional(),
   sandboxClass: z.string().optional(),
 });
+
+const SecretPage = z.object({
+  items: z.array(
+    z.looseObject({
+      id: z.string().min(1),
+      name: z.string(),
+      description: z.string().nullish(),
+      createdAt: z.string().nullish(),
+    }),
+  ),
+  nextCursor: z.string().nullish(),
+});
+
+/** Marks the Daytona secrets Beachside creates, so only those are ever swept. */
+const SECRET_DESCRIPTION = "Beachside brokered secret; deleted with its sandbox";
+
+/** A secret older than this whose sandbox is gone is an orphan of an interrupted create. */
+const ORPHAN_SECRET_MS = 60 * 60 * 1000;
 
 const NativeSandbox = z.object({
   id: z.string().min(1),
@@ -1056,6 +1077,8 @@ export class DaytonaDriver implements ProviderDriver {
     mounts?: import("@beachside/adapter").MountSpec[];
     /** Native sandbox-wide environment; never copied into results or messages. */
     env?: Record<string, string>;
+    /** One Daytona secret each, named after the sandbox and deleted with it. */
+    secrets?: readonly SecretBinding[];
     /** This sandbox's lifetime in minutes; omitted uses the configured one. */
     ttlMinutes?: number;
     signal?: AbortSignal;
@@ -1134,7 +1157,13 @@ export class DaytonaDriver implements ProviderDriver {
         );
 
         if (!built.ok)
-          return await this.createRejection(built, "image build", uncertain, false, input.env);
+          return await this.createRejection(
+            built,
+            "image build",
+            uncertain,
+            false,
+            Object.values(input.env ?? {}),
+          );
         const snapshot = await boundedJson(built, Snapshot);
 
         if (
@@ -1207,7 +1236,37 @@ export class DaytonaDriver implements ProviderDriver {
 
     if (input.imageKind === "oci") Object.assign(labels, { "beachside.imageSnapshot": snapshotId });
 
+    if (input.secrets?.length) Object.assign(labels, { "beachside.secrets": "1" });
+
     if (input.signal?.aborted) return uncertain("Daytona creation wait was aborted");
+
+    // Native messages never echo environment or secret values.
+    const hidden = [...Object.values(input.env ?? {}), ...secretValues(input.secrets)];
+    let mounted: Record<string, string>[] | undefined;
+
+    if (input.secrets?.length) {
+      await this.sweepOrphanSecrets();
+      const created = await this.createSecrets(name, input.secrets, hidden);
+
+      if (created.status === "unknown") return uncertain(created.reason);
+
+      // A built OCI snapshot is already an effect, so only a prepared image is rejected cleanly.
+      if (created.status === "rejected")
+        return retainedSnapshotId === undefined
+          ? created.result
+          : uncertain("Daytona rejected secret creation after the image build");
+      mounted = created.mounts;
+    }
+
+    // A sandbox request refused before any effect leaves no secret behind.
+    const refused = async (result: DaytonaCreateResult): Promise<DaytonaCreateResult> => {
+      if (result.status !== "rejected" || !mounted) return result;
+      const leftover = await this.deleteSandboxSecrets(name);
+
+      return leftover.length
+        ? uncertain(`${result.error.message}; Daytona secrets ${leftover.join(", ")} may remain`)
+        : result;
+    };
 
     try {
       const body = {
@@ -1218,6 +1277,7 @@ export class DaytonaDriver implements ProviderDriver {
         public: false,
         labels,
         env: input.env && Object.keys(input.env).length ? input.env : undefined,
+        secrets: mounted,
         volumes: input.mounts?.map((mount) => ({
           volumeId: mount.volume.nativeId,
           mountPath: mount.path,
@@ -1240,12 +1300,14 @@ export class DaytonaDriver implements ProviderDriver {
 
       // A built OCI snapshot is already an effect, so only a prepared image is rejected cleanly.
       if (!response.ok)
-        return await this.createRejection(
-          response,
-          "sandbox creation",
-          uncertain,
-          retainedSnapshotId !== undefined,
-          input.env,
+        return await refused(
+          await this.createRejection(
+            response,
+            "sandbox creation",
+            uncertain,
+            retainedSnapshotId !== undefined,
+            hidden,
+          ),
         );
       const raw = await boundedJson(response, z.unknown());
 
@@ -1345,18 +1407,159 @@ export class DaytonaDriver implements ProviderDriver {
       return uncertain("Daytona create response unavailable; observe without replay");
     }
   }
+  /** One Daytona secret per binding, named `<sandbox>-<ENV>` so destroy can find them. */
+  private async createSecrets(
+    sandboxName: string,
+    secrets: readonly SecretBinding[],
+    hidden: readonly string[],
+  ): Promise<
+    | { status: "created"; mounts: Record<string, string>[] }
+    | { status: "rejected"; result: DaytonaCreateResult }
+    | { status: "unknown"; reason: string }
+  > {
+    const mounts: Record<string, string>[] = [];
+
+    for (const binding of secrets) {
+      const secretName = `${sandboxName}-${binding.env}`;
+      let response: Response;
+
+      try {
+        response = await this.request(
+          "POST",
+          "/secret",
+          JSON.stringify({
+            name: secretName,
+            value: binding.value,
+            hosts: secretHosts(binding),
+            description: SECRET_DESCRIPTION,
+          }),
+          "application/json",
+        );
+      } catch {
+        const leftover = await this.deleteSandboxSecrets(sandboxName);
+
+        return {
+          status: "unknown",
+          reason: `Daytona secret ${secretName} creation outcome unknown${leftover.length ? `; ${leftover.join(", ")} may remain` : ""}`,
+        };
+      }
+
+      if (!response.ok) {
+        const result = await this.createRejection(
+          response,
+          "secret creation",
+          (reason) => unknown("", reason),
+          false,
+          hidden,
+        );
+
+        const leftover = await this.deleteSandboxSecrets(sandboxName);
+
+        if (leftover.length || result.status !== "rejected")
+          return {
+            status: "unknown",
+            reason: `Daytona rejected secret creation; ${leftover.join(", ") || "secrets for this sandbox"} may remain`,
+          };
+
+        return { status: "rejected", result };
+      }
+
+      mounts.push({ [binding.env]: secretName });
+    }
+
+    return { status: "created", mounts };
+  }
+
+  /** Every Beachside secret whose name starts with `prefix`, across all pages. */
+  private async beachsideSecrets(prefix: string) {
+    const found: z.infer<typeof SecretPage>["items"] = [];
+    let cursor: string | null | undefined;
+
+    do {
+      const query = new URLSearchParams({ name: prefix, limit: "200" });
+
+      if (cursor) query.set("cursor", cursor);
+      const response = await this.request("GET", `/secret/paginated?${query}`);
+
+      if (!response.ok) throw new Error(`Daytona HTTP ${response.status}`);
+      const page = await boundedJson(response, SecretPage);
+
+      found.push(
+        ...page.items.filter(
+          (item) => item.name.startsWith(prefix) && item.description === SECRET_DESCRIPTION,
+        ),
+      );
+      cursor = page.nextCursor;
+    } while (cursor);
+
+    return found;
+  }
+
+  /** Delete every secret created for this sandbox; returns those that may remain. */
+  async deleteSandboxSecrets(sandboxName: string): Promise<string[]> {
+    const prefix = `${sandboxName}-`;
+    let items: Awaited<ReturnType<DaytonaDriver["beachsideSecrets"]>>;
+
+    try {
+      items = await this.beachsideSecrets(prefix);
+    } catch {
+      return [`daytona:secret:${prefix}*`];
+    }
+
+    const failed: string[] = [];
+
+    for (const item of items)
+      try {
+        const deleted = await this.request("DELETE", `/secret/${encodeURIComponent(item.id)}`);
+
+        if (!deleted.ok && deleted.status !== 404) failed.push(`daytona:secret:${item.id}`);
+      } catch {
+        failed.push(`daytona:secret:${item.id}`);
+      }
+
+    return failed;
+  }
+
+  /**
+   * Best effort: delete Beachside secrets over an hour old whose sandbox no longer exists, left
+   * by a create that was interrupted between storing the secrets and creating the sandbox.
+   */
+  private async sweepOrphanSecrets(): Promise<void> {
+    try {
+      const cutoff = Date.now() - ORPHAN_SECRET_MS;
+
+      const stale = (await this.beachsideSecrets("beachside-")).filter(
+        (item) => item.createdAt && Date.parse(item.createdAt) < cutoff,
+      );
+
+      const sandboxes = new Map<string, boolean>();
+
+      for (const item of stale) {
+        const owner = /^(beachside-[A-Za-z0-9_-]+?)-[A-Za-z_][A-Za-z0-9_]*$/.exec(item.name)?.[1];
+
+        if (!owner) continue;
+
+        if (!sandboxes.has(owner)) {
+          const response = await this.request("GET", `/sandbox/${encodeURIComponent(owner)}`);
+          sandboxes.set(owner, response.status !== 404);
+        }
+
+        if (!sandboxes.get(owner))
+          await this.request("DELETE", `/secret/${encodeURIComponent(item.id)}`);
+      }
+    } catch {
+      /* A sweep is housekeeping; the create goes on. */
+    }
+  }
+
   private async createRejection(
     response: Response,
     step: string,
     uncertain: (reason: string) => DaytonaCreateResult,
     effectful = false,
-    env?: Record<string, string>,
+    hidden: readonly string[] = [],
   ): Promise<DaytonaCreateResult> {
-    const detail = await nativeMessage(
-      response,
-      this.config.credentials.apiKey,
-      Object.values(env ?? {}),
-    );
+    const detail = await nativeMessage(response, this.config.credentials.apiKey, hidden);
 
     const message = `Daytona rejected ${step} (HTTP ${response.status})${detail ? `: ${detail}` : ""}`;
     const code = createRejections.get(response.status);
@@ -2686,6 +2889,12 @@ export class DaytonaDriver implements ProviderDriver {
       )
         return unknown(input.identity.submissionId, "Daytona deletion identity mismatched");
 
+      // Brokered secrets belong to the sandbox; anything left is reported, never hidden.
+      const leftoverSecrets =
+        value.labels?.["beachside.secrets"] === "1" && value.name.startsWith("beachside-")
+          ? await this.deleteSandboxSecrets(value.name)
+          : [];
+
       if (value.state !== "destroyed") return pending();
 
       if (retainedResources === undefined && value.labels) {
@@ -2699,6 +2908,7 @@ export class DaytonaDriver implements ProviderDriver {
           input.identity.submissionId,
           "Daytona compute is stopped but retained resource evidence is unavailable",
         );
+      retainedResources = [...retainedResources, ...leftoverSecrets];
 
       return {
         status: "completed",
@@ -2758,6 +2968,13 @@ export class DaytonaDriver implements ProviderDriver {
         "Daytona compute is stopped but retained resource evidence is unavailable",
       );
 
+    // Destroy deleted the secrets when it dispatched; a later create sweeps any left once the
+    // sandbox is gone. Here the sandbox still names them, so delete any left now.
+    const leftoverSecrets =
+      value.labels?.["beachside.secrets"] === "1" && value.name.startsWith("beachside-")
+        ? await this.deleteSandboxSecrets(value.name)
+        : [];
+
     return {
       status: "completed",
       effect: "applied",
@@ -2767,11 +2984,13 @@ export class DaytonaDriver implements ProviderDriver {
         observation: {
           sandbox,
           computeStopped: true,
-          retainedResources:
-            retainedResources ??
-            (value.labels?.["beachside.imageSnapshot"]
-              ? [`daytona:snapshot:${value.labels["beachside.imageSnapshot"]}`]
-              : []),
+          retainedResources: [
+            ...(retainedResources ??
+              (value.labels?.["beachside.imageSnapshot"]
+                ? [`daytona:snapshot:${value.labels["beachside.imageSnapshot"]}`]
+                : [])),
+            ...leftoverSecrets,
+          ],
         },
       },
     };
