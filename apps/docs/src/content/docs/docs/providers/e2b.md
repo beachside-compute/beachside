@@ -48,6 +48,8 @@ The package also exports `e2b()`, which takes credentials and config in one obje
 
 `create({ env })` sets E2B's sandbox environment, which applies to every command and process, including after reopening; per-call `env` overrides a name. Values are not saved in recovery references and are redacted from E2B error text. `labels` are stored as E2B metadata; Beachside's reserved keys reject `INVALID_ARGUMENT`. A per-call `environment` (image) overrides `templateId` for that call, and an invalid or unavailable override never falls back to `base`. `region` and mounts reject `UNSUPPORTED`.
 
+[Brokered secrets](/docs/guides/secrets/) (`secret(value, { hosts })`) become write-only E2B secrets, and the sandbox's network rules reference them by name, so E2B's egress proxy sets the header for each host. The value never sits in the sandbox or its rules; the sandbox's variable holds `beachside:<NAME>`. A Basic header (git over HTTPS) is stored as its encoded credential. A rule sets headers but opens nothing, so each secret's hosts must be reachable: use `network: "internet"` or an allowlist that includes them; `create()` refuses brokered secrets on a blocked sandbox. Destroy deletes the sandbox's secrets and reports any it could not delete. A sandbox that expires is killed without a destroy, so each create that stores secrets also deletes Beachside secrets over an hour old whose sandbox is gone.
+
 ## What works
 
 | Feature                      | Support                                                                                         | Live tested |
