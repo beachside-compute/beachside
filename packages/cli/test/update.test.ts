@@ -199,6 +199,21 @@ test("__update-check refreshes the cache silently and never fails on registry er
 
   expect(offline.code).toBe(0);
   expect(offline.stderr).toBe("");
+
+  // A failed background check still records `checkedAt` so offline runs back off for 6 hours.
+  const freshDir = await mkdtemp(join(root, "offline-"));
+  const offlineEnv = env({ HOME: freshDir, XDG_CONFIG_HOME: freshDir });
+
+  const failedFirst = await runCli(["__update-check"], {
+    HOME: freshDir,
+    XDG_CONFIG_HOME: freshDir,
+  });
+
+  expect(failedFirst.code).toBe(0);
+  const afterFailure = await readCachedUpdate(offlineEnv, manifest.version);
+
+  expect(afterFailure.stale).toBe(false);
+  expect(afterFailure.notice).toBeNull();
 });
 
 test("classifyInstallPath detects bun, pnpm, yarn, homebrew, npm, project, and local installs", () => {
@@ -342,6 +357,43 @@ test("beachside upgrade executes the detected package manager and updates the ca
     command: "bun add -g @beachside/cli@9.9.9",
   });
   expect((await readFile(logFile, "utf8")).trim()).toBe("add -g @beachside/cli@9.9.9");
+
+  const cached = JSON.parse(await readFile(updateCachePath(env()), "utf8"));
+
+  expect(cached.latest).toBe("9.9.9");
+});
+
+test("beachside upgrade surfaces missing installer binary clearly", async () => {
+  const emptyBin = join(dir, "empty-bin");
+
+  const bunScript = join(
+    dir,
+    ".bun",
+    "install",
+    "global",
+    "node_modules",
+    "@beachside",
+    "cli",
+    "dist",
+    "main.js",
+  );
+
+  await mkdir(emptyBin, { recursive: true });
+  await mkdir(join(dir, ".bun", "install", "global", "node_modules", "@beachside", "cli", "dist"), {
+    recursive: true,
+  });
+  await writeFile(bunScript, "// fake bun global cli\n");
+
+  const missing = await runCli(["upgrade", "--json"], {
+    PATH: emptyBin,
+    BEACHSIDE_UPDATE_SCRIPT: bunScript,
+  });
+
+  expect(missing.code).toBe(4);
+  expect(JSON.parse(missing.stdout).error).toMatchObject({
+    code: "ADAPTER_INSTALLER_MISSING",
+    message: "bun is not on PATH",
+  });
 });
 
 test("beachside upgrade refuses local source checkouts cleanly and reports up-to-date installs", async () => {

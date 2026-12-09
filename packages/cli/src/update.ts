@@ -23,7 +23,7 @@ const INTERACTIVE_FETCH_TIMEOUT_MS = 10_000;
 
 const UpdateCache = z.object({
   checkedAt: z.number().finite().nonnegative(),
-  latest: z.string().min(1),
+  latest: z.string().min(1).nullable(),
 });
 
 const RegistryVersion = z.object({
@@ -39,9 +39,8 @@ export type InstallKind = "bun" | "pnpm" | "yarn" | "homebrew" | "npm" | "local"
 export type Installation = {
   kind: InstallKind;
   binary: string;
-  /** Installer argv prefix before the target package spec (absent for local/project/homebrew). */
+  /** Installer argv prefix before the target package spec (absent for local/project). */
   argv: string[] | null;
-  commandDisplay: string | null;
 };
 
 export type PathInstallation = {
@@ -131,8 +130,11 @@ export function updateCachePath(env: Env): string {
 
 function registryBase(env: Env): string {
   const custom = env.BEACHSIDE_UPDATE_REGISTRY_URL?.trim();
+  let url = custom || DEFAULT_REGISTRY_URL;
 
-  return (custom || DEFAULT_REGISTRY_URL).replace(/\/+$/, "");
+  while (url.endsWith("/")) url = url.slice(0, -1);
+
+  return url;
 }
 
 export type CachedUpdateState = {
@@ -177,15 +179,20 @@ export async function readCachedUpdate(
   const { checkedAt, latest } = parsed.data;
   const stale = now - checkedAt >= UPDATE_CHECK_INTERVAL_MS || checkedAt > now;
 
-  const notice: UpdateNotice | null = isNewerVersion(currentVersion, latest)
-    ? { current: currentVersion, latest, command: "beachside upgrade" }
-    : null;
+  const notice: UpdateNotice | null =
+    latest !== null && isNewerVersion(currentVersion, latest)
+      ? { current: currentVersion, latest, command: "beachside upgrade" }
+      : null;
 
   return { notice, stale, checkedAt, latest };
 }
 
 /** Persist the latest version check atomically under the CLI config directory. */
-export async function writeUpdateCache(env: Env, latest: string, now = Date.now()): Promise<void> {
+export async function writeUpdateCache(
+  env: Env,
+  latest: string | null,
+  now = Date.now(),
+): Promise<void> {
   const dir = configHome(env);
   const target = updateCachePath(env);
   const tmp = `${target}.${process.pid}.tmp`;
@@ -268,7 +275,10 @@ export async function runBackgroundUpdateCheck(env: Env): Promise<number> {
 
     await writeUpdateCache(env, latest);
   } catch {
-    // Background checks never surface errors to the user.
+    // Record the attempt timestamp (keeping any previous `latest`) so offline runs back off for 6h.
+    const previous = await readCachedUpdate(env).catch(() => null);
+
+    await writeUpdateCache(env, previous?.latest ?? null).catch(() => undefined);
   }
 
   return 0;
@@ -316,7 +326,7 @@ export function classifyInstallPath(
     !posix.includes("/node_modules/@beachside/cli/") &&
     (posix.endsWith("/packages/cli/src/main.ts") || posix.endsWith("/packages/cli/dist/main.js"))
   )
-    return { kind: "local", binary: resolvedPath, argv: null, commandDisplay: null };
+    return { kind: "local", binary: resolvedPath, argv: null };
 
   // Homebrew formula install.
   if (
@@ -328,7 +338,6 @@ export function classifyInstallPath(
       kind: "homebrew",
       binary: resolvedPath,
       argv: ["brew", "upgrade", "beachside"],
-      commandDisplay: "brew upgrade beachside",
     };
 
   // Bun global install (~/.bun/install/global or $BUN_INSTALL).
@@ -342,7 +351,6 @@ export function classifyInstallPath(
       kind: "bun",
       binary: resolvedPath,
       argv: ["bun", "add", "-g"],
-      commandDisplay: `bun add -g ${PACKAGE_NAME}@latest`,
     };
 
   // pnpm global install.
@@ -355,7 +363,6 @@ export function classifyInstallPath(
       kind: "pnpm",
       binary: resolvedPath,
       argv: ["pnpm", "add", "-g"],
-      commandDisplay: `pnpm add -g ${PACKAGE_NAME}@latest`,
     };
 
   // yarn global install.
@@ -364,14 +371,13 @@ export function classifyInstallPath(
       kind: "yarn",
       binary: resolvedPath,
       argv: ["yarn", "global", "add"],
-      commandDisplay: `yarn global add ${PACKAGE_NAME}@latest`,
     };
 
   // Project-local node_modules inside the working directory.
   const projectModules = resolve(cwd, "node_modules");
 
   if (isUnder(resolvedPath, projectModules))
-    return { kind: "project", binary: resolvedPath, argv: null, commandDisplay: null };
+    return { kind: "project", binary: resolvedPath, argv: null };
 
   // Standard global npm install (including nvm, fnm, mise, volta, ~/.local, /usr/local).
   const npmBin = npmBesideExec(execPath);
@@ -380,7 +386,6 @@ export function classifyInstallPath(
     kind: "npm",
     binary: resolvedPath,
     argv: [npmBin, "install", "-g"],
-    commandDisplay: `npm install -g ${PACKAGE_NAME}@latest`,
   };
 }
 
@@ -531,6 +536,7 @@ function runCommand(
   argv: string[],
   env: Env,
   signal: AbortSignal,
+  onOutput?: (chunk: Uint8Array) => void,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolvePromise, reject) => {
     const [bin, ...args] = argv;
@@ -544,8 +550,14 @@ function runCommand(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
-    child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdoutChunks.push(chunk);
+      onOutput?.(chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrChunks.push(chunk);
+      onOutput?.(chunk);
+    });
 
     child.on("error", (error) => {
       if (signal.aborted) {
@@ -565,6 +577,20 @@ function runCommand(
       });
     });
   });
+}
+
+async function readInstalledVersion(env: Env, signal: AbortSignal): Promise<string | null> {
+  try {
+    const result = await runCommand(["beachside", "--version"], env, signal);
+
+    if (result.code !== 0) return null;
+
+    const line = result.stdout.trim().split("\n").pop()?.trim() ?? "";
+
+    return Semver.test(line) ? line.replace(/^v/, "") : null;
+  } catch {
+    return null;
+  }
 }
 
 /** `beachside upgrade [version] [--check] [--json]`: check for or install a newer CLI release. */
@@ -672,9 +698,23 @@ export async function upgradeCommand(session: Session, flags: Flags): Promise<nu
   let result: { code: number; stdout: string; stderr: string };
 
   try {
-    result = await runCommand(installer.argv, env, signal);
+    result = await runCommand(
+      installer.argv,
+      env,
+      signal,
+      out.json ? undefined : (chunk) => out.streams.stderr(chunk),
+    );
   } catch (cause) {
     if (cause instanceof CliError) throw cause;
+
+    const missing = cause instanceof Error && "code" in cause && cause.code === "ENOENT";
+
+    if (missing)
+      throw new CliError(
+        "ADAPTER_INSTALLER_MISSING",
+        `${installer.argv[0]} is not on PATH`,
+        `install ${installer.argv[0]} or upgrade ${PACKAGE_NAME} with your package manager`,
+      );
 
     throw new CliError(
       "UPGRADE_FAILED",
@@ -693,10 +733,43 @@ export async function upgradeCommand(session: Session, flags: Flags): Promise<nu
     );
   }
 
-  await writeUpdateCache(env, targetVersion).catch(() => undefined);
-
+  // Re-resolve the entrypoint after install so versioned paths (brew Cellar, pnpm global) point to the new copy.
+  const afterInstall = detectInstallation(env, cwd);
   const afterInstallations = findPathInstallations(env, cwd);
-  const afterWarnings = duplicateWarnings(afterInstallations, install.binary);
+  const afterWarnings = duplicateWarnings(afterInstallations, afterInstall.binary);
+
+  if (install.kind === "homebrew") {
+    const installed = await readInstalledVersion(env, signal);
+    const upgraded = installed === null || installed !== current;
+
+    const lines = [
+      installed === current
+        ? `Homebrew formula is still on ${current} (npm latest is ${targetVersion})`
+        : installed
+          ? `upgraded ${PACKAGE_NAME}: ${current} -> ${installed} (via homebrew)`
+          : "ran `brew upgrade beachside`; run `beachside --version` to verify the installed version",
+      ...afterWarnings.map((warning) => `warning: ${warning}`),
+    ];
+
+    out.success(
+      {
+        current,
+        target: installed,
+        latest: targetVersion,
+        upgraded,
+        manager: install.kind,
+        binary: afterInstall.binary,
+        command: installer.display,
+        installations: afterInstallations,
+        warnings: afterWarnings,
+      },
+      lines.join("\n"),
+    );
+
+    return 0;
+  }
+
+  await writeUpdateCache(env, targetVersion).catch(() => undefined);
 
   const lines = [
     `upgraded ${PACKAGE_NAME}: ${current} -> ${targetVersion} (via ${install.kind})`,
@@ -709,7 +782,7 @@ export async function upgradeCommand(session: Session, flags: Flags): Promise<nu
       target: targetVersion,
       upgraded: true,
       manager: install.kind,
-      binary: install.binary,
+      binary: afterInstall.binary,
       command: installer.display,
       installations: afterInstallations,
       warnings: afterWarnings,

@@ -1281,6 +1281,7 @@ const statusCommands = new Set([
   "run",
   "cp",
   "push",
+  "upgrade",
 ]);
 
 const statusSubcommands = new Set(["image build", "image rm", "snapshot create", "snapshot rm"]);
