@@ -9,6 +9,7 @@ import {
   NoExitCodeError,
   OutcomeUnknownError,
   NonzeroExitError,
+  secret,
   type BeachsideClient,
 } from "beachside";
 import { createUpstashBoxAdapter, defineUpstashBoxAdapter } from "./adapter";
@@ -19,6 +20,7 @@ const RequestBody = z.object({
   ephemeral: z.literal(true).optional(),
   runtime: z.string(),
   env_vars: z.record(z.string(), z.string()).optional(),
+  attach_headers: z.record(z.string(), z.record(z.string(), z.string())).optional(),
   keep_alive: z.literal(true).optional(),
   size: z.string(),
   labels: z.array(z.string()),
@@ -615,6 +617,42 @@ test("reopen requires evidence of an ephemeral Box when detail omits its class",
 
   fixture.reportDetailClass(true);
   await box.destroy();
+});
+
+test("brokered secrets become attach headers; the box holds a placeholder", async () => {
+  const fixture = apiFixture();
+  const KEY = "CANARY-upstash-model-key";
+
+  const client = tracked(
+    await Beachside.connect({
+      adapter: defineUpstashBoxAdapter("http://127.0.0.1:1", { fetch: fixture.fetch }),
+      config: { boxKind: "regular", image: "python-alpine" },
+      credentials: { apiKey: "fixture" },
+    }),
+  );
+
+  const box = await client.sandboxes.create({
+    env: {
+      MODE: "x",
+      ANTHROPIC_API_KEY: secret(KEY, { for: "anthropic" }),
+      GH_TOKEN: secret(KEY, { for: "github" }),
+      EXAMPLE_KEY: secret(KEY, { hosts: ["*.example.com"] }),
+    },
+  });
+
+  const native = fixture.boxes.get(box.id);
+  expect(native?.env_vars).toEqual({
+    MODE: "x",
+    ANTHROPIC_API_KEY: "beachside:ANTHROPIC_API_KEY",
+    GH_TOKEN: "beachside:GH_TOKEN",
+    EXAMPLE_KEY: "beachside:EXAMPLE_KEY",
+  });
+  expect(native?.attach_headers).toEqual({
+    "api.anthropic.com": { "x-api-key": KEY },
+    "api.github.com": { authorization: `Bearer ${KEY}` },
+    "github.com": { authorization: `Basic ${btoa(`x-access-token:${KEY}`)}` },
+    "*.example.com": { authorization: `Bearer ${KEY}` },
+  });
 });
 
 test("blocked egress is rejected before allocation", async () => {
