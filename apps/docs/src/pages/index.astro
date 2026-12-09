@@ -505,25 +505,27 @@ const year = new Date().getFullYear();
     </main>
 
     <dialog class="waitlist" aria-labelledby="waitlist-heading" data-endpoint={signupEndpoint}>
-      <button class="waitlist-close" type="button" aria-label="Close" data-waitlist-close>
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-          <path d="M6 6l12 12M18 6 6 18" />
-        </svg>
-      </button>
-      <span class="lead-chip">Beachside Cloud · beta</span>
-      <h2 id="waitlist-heading">Join the waitlist</h2>
-      <p class="waitlist-lede">
-        We'll let you know when the beta is available, and about open source releases along the way.
-      </p>
-      <form class="waitlist-form" novalidate>
-        <input class="waitlist-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
-        <label class="waitlist-label" for="waitlist-email">Email</label>
-        <div class="waitlist-fields">
-          <input id="waitlist-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" />
-          <button class="btn btn-primary" type="submit">Join waitlist</button>
-        </div>
-      </form>
-      <p class="waitlist-status" role="status" aria-live="polite" hidden></p>
+      <div class="waitlist-body">
+        <button class="waitlist-close" type="button" aria-label="Close" data-waitlist-close>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18" />
+          </svg>
+        </button>
+        <span class="lead-chip">Beachside Cloud · beta</span>
+        <h2 id="waitlist-heading">Join the waitlist</h2>
+        <p class="waitlist-lede">
+          We'll let you know when the beta is available, and about open source releases along the way.
+        </p>
+        <form class="waitlist-form" novalidate>
+          <input class="waitlist-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+          <label class="waitlist-label" for="waitlist-email">Email</label>
+          <div class="waitlist-fields">
+            <input id="waitlist-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" />
+            <button class="btn btn-primary" type="submit">Join waitlist</button>
+          </div>
+        </form>
+        <p class="waitlist-status" role="status" aria-live="polite"></p>
+      </div>
     </dialog>
 
     <footer class="wrap footer">
@@ -1804,14 +1806,16 @@ const year = new Date().getFullYear();
       /* Waitlist dialog */
       .waitlist {
         width: min(460px, calc(100vw - 32px));
-        padding: 28px;
+        padding: 0;
         border: 1px solid var(--sb-line);
         border-radius: 22px;
         background: var(--sb-surface);
         color: var(--sb-ink);
         box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
       }
-      .waitlist[open] {
+      .waitlist-body {
+        position: relative;
+        padding: 28px;
         display: flex;
         flex-direction: column;
         align-items: flex-start;
@@ -1899,6 +1903,9 @@ const year = new Date().getFullYear();
       .waitlist-fields .btn:disabled {
         opacity: 0.6;
         cursor: progress;
+      }
+      .waitlist-status:empty {
+        display: none;
       }
       .waitlist-status {
         width: 100%;
@@ -2192,11 +2199,15 @@ const year = new Date().getFullYear();
       const status = dialog?.querySelector<HTMLElement>(".waitlist-status");
       let spot = "lead";
 
-      function show(message: string, state: "done" | "error") {
+      // Ad tags on the incoming URL travel with the signup, as on /beta/.
+      const query = new URLSearchParams(location.search);
+      const tags = [query.get("utm_source"), query.get("utm_campaign")].filter(Boolean).join(" ");
+
+      // The status stays in the accessibility tree (empty when idle) so live-region updates are announced.
+      function show(message: string, state?: "done" | "error") {
         if (!status) return;
+        status.dataset.state = state ?? "";
         status.textContent = message;
-        status.dataset.state = state;
-        status.hidden = false;
       }
 
       if (dialog?.showModal && form && email && submit && status) {
@@ -2206,7 +2217,7 @@ const year = new Date().getFullYear();
             event.preventDefault();
             spot = link.dataset.waitlist ?? "lead";
 
-            if (!form.hidden) status.hidden = true;
+            if (!form.hidden) show("");
             dialog.showModal();
             (form.hidden ? dialog.querySelector<HTMLElement>("[data-waitlist-close]") : email)?.focus();
           });
@@ -2214,7 +2225,7 @@ const year = new Date().getFullYear();
 
         dialog.querySelector("[data-waitlist-close]")?.addEventListener("click", () => dialog.close());
 
-        // A click on the backdrop lands on the dialog element itself.
+        // Content sits in .waitlist-body, so only a backdrop click targets the dialog itself.
         dialog.addEventListener("click", (event) => {
           if (event.target === dialog) dialog.close();
         });
@@ -2232,7 +2243,7 @@ const year = new Date().getFullYear();
           }
 
           submit.disabled = true;
-          status.hidden = true;
+          show("");
 
           try {
             const response = await fetch(dialog.dataset.endpoint ?? "", {
@@ -2240,7 +2251,7 @@ const year = new Date().getFullYear();
               headers: { "content-type": "application/json" },
               body: JSON.stringify({
                 email: address,
-                source: `beachside.run home ${spot}`,
+                source: `beachside.run home ${spot} ${tags}`.trim(),
                 website: form.querySelector<HTMLInputElement>("input[name=website]")?.value ?? "",
               }),
             });
