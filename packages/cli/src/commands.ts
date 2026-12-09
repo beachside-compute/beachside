@@ -19,6 +19,7 @@ import {
   type ProcessHandle,
   type BeachsideClient,
   type SandboxHandle,
+  type Secret,
   type SandboxList,
   type SandboxListEntry,
   type SetupStep,
@@ -182,6 +183,8 @@ type CreateRequest = {
   labels: Record<string, string>;
   /** Sandbox-wide environment; values never reach the store, output or messages. */
   env: Record<string, string>;
+  /** Env-set values the provider brokers: the sandbox gets a placeholder, never the value. */
+  brokered?: Record<string, Secret>;
   /** Build --image now when the provider needs a build and none is recorded. */
   build: boolean;
   /** `--ttl`: this sandbox's lifetime in seconds, replacing the profile's. */
@@ -354,6 +357,11 @@ async function prepareSetup(
   request.grant = resolvedEnvSets.grant;
   request.envSetPins = resolvedEnvSets.pins;
 
+  // An --env value of the same name replaces a brokered one, as it does any env-set value.
+  const brokered = Object.entries(resolvedEnvSets.brokered).filter(([key]) => !(key in cliEnv));
+
+  if (brokered.length) request.brokered = Object.fromEntries(brokered);
+
   const secretKeys = new Set<string>();
 
   for (const key of Object.keys(resolvedEnvSets.secretEnv))
@@ -451,7 +459,10 @@ function createInput(request: CreateRequest): CreateInput {
     environment: request.prepared ? Image.prepared(request.prepared) : undefined,
     network: request.network,
     labels: Object.keys(request.labels).length ? request.labels : undefined,
-    env: Object.keys(request.env).length ? request.env : undefined,
+    env:
+      Object.keys(request.env).length || request.brokered
+        ? { ...request.env, ...request.brokered }
+        : undefined,
     lifecycle:
       request.lifetimeSeconds === undefined
         ? undefined
@@ -677,6 +688,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       image: source ? `snapshot:${source.name}` : (image ?? request.prepared),
       reference: null,
       ...(configPin && { config: configPin }),
+      ...(secretRecords(request).length && { secrets: secretRecords(request) }),
     },
     request.name,
     request.ifNotExists,
@@ -1180,6 +1192,13 @@ function useLookup(session: Session, request: CreateRequest, caching: Caching): 
 
     return;
   }
+
+  // A cached sandbox is a restore, and a restore cannot apply brokered secrets.
+  if (request.brokered)
+    throw usage(
+      `setup ${plan.setup} builds a cache, which cannot carry brokered secrets (${Object.keys(request.brokered).join(", ")})`,
+      "pass --no-cache, or make those env-set values plain refs without hosts",
+    );
 
   const hasSecretsOrGrants = Boolean(
     request.grant || (request.secretEnvKeys && request.secretEnvKeys.size > 0),
@@ -2390,6 +2409,7 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
     `observed  ${info.observedAt}`,
     ...setupLines(record.setup),
     ...addonLines(record.addons ?? []),
+    ...secretLines(record),
     ...grantLines(record),
     ...boardLines(record),
   ];
@@ -2490,6 +2510,30 @@ export function lifecycleCommand(action: "suspend" | "resume") {
   };
 }
 
+/** Env-set secrets for the record: names and how each is delivered, never values. */
+function secretRecords(request: CreateRequest): NonNullable<SandboxRecord["secrets"]> {
+  return [
+    ...[...(request.secretEnvKeys ?? [])].map((env) => ({ env, delivery: "plain" as const })),
+    ...Object.entries(request.brokered ?? {}).map(([env, value]) => ({
+      env,
+      delivery: "provider" as const,
+      hosts: [...new Set(value.rules.map((rule) => rule.host))],
+    })),
+  ];
+}
+
+/** How each env-set secret reaches the sandbox: plain in env, or brokered by the provider. */
+function secretLines(record: SandboxRecord): string[] {
+  return (record.secrets ?? []).map(
+    (item, index) =>
+      `${index ? "          " : "secrets   "}${item.env} ${
+        item.delivery === "provider"
+          ? `brokered by ${record.provider} for ${item.hosts?.join(", ")}`
+          : "plain (value in the sandbox env)"
+      }`,
+  );
+}
+
 /** The recorded grant: what it reaches, its variables and when it lapses. Never the token. */
 function grantLines(record: SandboxRecord): string[] {
   const grant = record.grant;
@@ -2498,7 +2542,7 @@ function grantLines(record: SandboxRecord): string[] {
   const expired = Date.parse(grant.expiresAt) <= Date.now();
 
   return [
-    `grant     ${grant.integrations.join(", ")} via ${grant.broker ?? grant.url}, ${expired ? "expired" : "expires"} ${grant.expiresAt}`,
+    `grant     ${grant.integrations.join(", ")} brokered by Beachside via ${grant.broker ?? grant.url}, ${expired ? "expired" : "expires"} ${grant.expiresAt}`,
     `          env ${grant.env.join(" ")}`,
     expired
       ? "          an expired grant cannot be renewed; recreate the sandbox for a new one"

@@ -355,7 +355,7 @@ test("create --grant puts the grant in the sandbox env, records it, renews it by
   expect(JSON.stringify(record)).not.toContain(grantToken);
 
   const inspected = await cli(["inspect", "agent"], env);
-  expect(inspected.stdout).toContain("grant     claude, api via work");
+  expect(inspected.stdout).toContain("grant     claude, api brokered by Beachside via work");
 
   const renewed = await cli(["broker", "grant", "renew", "agent", "--ttl", "7d"], env);
   expect(renewed.code, renewed.stderr).toBe(0);

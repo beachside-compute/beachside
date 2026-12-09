@@ -290,6 +290,41 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
     ]);
   });
 
+  test("env-set refs with hosts are brokered by the provider: placeholder in the sandbox, delivery in the record", async () => {
+    await writeConfig({
+      env: {
+        keys: {
+          values: {
+            OPENAI_API_KEY: { kind: "ref", ref: "env:MY_KEY", for: "openai" },
+            DB_URL: { kind: "ref", ref: "env:MY_DB" },
+          },
+        },
+      },
+    });
+
+    const created = await cli(
+      ["create", "--name", "brk", "--prepared", "fake-starter", "--env-set", "keys", "--json"],
+      { MY_KEY: "sk-brokered-123", MY_DB: "postgres://plain" },
+    );
+
+    expect(created.code, created.stderr).toBe(0);
+    expect(created.stdout).not.toContain("sk-brokered-123");
+
+    const ran = await cli(["exec", "brk", "--", "sh", "-c", 'echo "$OPENAI_API_KEY|$DB_URL"']);
+    expect(ran.stdout.trim()).toBe("beachside:OPENAI_API_KEY|postgres://plain");
+
+    const raw = await readFile(join(stateDir, "sandboxes", "brk.json"), "utf8");
+    expect(raw).not.toContain("sk-brokered-123");
+    expect(JSON.parse(raw).secrets).toEqual([
+      { env: "DB_URL", delivery: "plain" },
+      { env: "OPENAI_API_KEY", delivery: "provider", hosts: ["api.openai.com"] },
+    ]);
+
+    const inspected = await cli(["inspect", "brk"]);
+    expect(inspected.stdout).toContain("OPENAI_API_KEY brokered by dev for api.openai.com");
+    expect(inspected.stdout).toContain("DB_URL plain");
+  });
+
   test("merges grants from profile envSets, --env-set, and --grant into ONE acquireGrant call and rejects conflicts", async () => {
     await writeConfig({
       profiles: {

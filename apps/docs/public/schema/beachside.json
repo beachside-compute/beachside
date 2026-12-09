@@ -648,6 +648,26 @@
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 512
+                    },
+                    "for": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic",
+                        "openai",
+                        "github",
+                        "github-api",
+                        "npm"
+                      ]
+                    },
+                    "hosts": {
+                      "minItems": 1,
+                      "maxItems": 32,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 253
+                      }
                     }
                   },
                   "required": [

@@ -256,6 +256,12 @@ export const OrgEnvValueSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("ref"),
     ref: OrgSecretRef,
+    /**
+     * Provider-brokered: the sandbox gets a placeholder and the provider adds the value to HTTPS
+     * requests for these hosts (a service preset in `for`, or `hosts`). Absent: a plain secret.
+     */
+    for: z.enum(["anthropic", "openai", "github", "github-api", "npm"]).optional(),
+    hosts: z.array(z.string().min(1).max(253)).min(1).max(32).optional(),
   }),
 ]);
 
