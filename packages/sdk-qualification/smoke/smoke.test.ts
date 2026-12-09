@@ -489,6 +489,7 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
         const echoed = text(run).trim();
 
         if (echoed === sha256("")) throw new Error("the echo returned no bearer token");
+
         if (echoed !== sha256(values.brokered))
           throw new Error("the echo returned a bearer token that is not the brokered value");
       } finally {
