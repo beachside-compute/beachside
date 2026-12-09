@@ -27,6 +27,11 @@ import {
   type AdapterSession,
   type AttemptContext,
   type CreateInput,
+  type SecretBinding,
+  type SecretSupport,
+  envWithSecretPlaceholders,
+  redactSecrets,
+  secretHeadersByHost,
   type DestroyInput,
   type ExecInput,
   type ExecValue,
@@ -283,9 +288,40 @@ type CreateBody = {
   base_image?: string;
   labels?: Record<string, string>;
   env?: Record<string, string>;
-  network?: { egress: { default: "deny"; allow?: string[] } };
+  network?: {
+    egress:
+      | { default: "deny"; allow?: string[] }
+      | {
+          default: "allow";
+          allow: { target: string; transform: { headers: Record<string, string> } }[];
+        };
+  };
   mounts?: NativeMount[];
 };
+
+/**
+ * Archil's egress proxy sets the header for each bound host (paid plans); the sandbox holds a
+ * Beachside placeholder and Archil installs its egress CA and points the usual CA variables at it.
+ */
+const SECRET_SUPPORT: SecretSupport = {
+  delivery: "header",
+  basicAuth: true,
+  wildcardHosts: true,
+  maxSecrets: 32,
+};
+
+/** One allow rule per brokered host, carrying the headers Archil sets. */
+const secretRules = (bindings: readonly SecretBinding[] | undefined) =>
+  [...secretHeadersByHost(bindings)].map(([target, headers]) => ({
+    target,
+    transform: { headers },
+  }));
+
+/** A transform-only allow rule this adapter sends for a brokered secret. */
+const SecretRuleWire = z.looseObject({
+  target: z.string().max(256),
+  transform: z.looseObject({ headers: z.record(z.string(), z.string()) }),
+});
 
 type ForkBody = { name: string; checkpoint: string; labels?: Record<string, string> };
 
@@ -768,7 +804,16 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
       /** The portable name of a sandbox's egress policy, or null for any other policy. */
       const policyOf = (value: z.infer<typeof Network>) => {
         if (value.managed) return "archil-managed";
-        // Deny rules or brokered hosts (object entries) are policies this adapter never sends.
+
+        // Open egress with only brokered-secret rules is still internet: the rules open nothing.
+        if (
+          value.egress?.default !== "deny" &&
+          !value.egress?.deny?.length &&
+          z.array(SecretRuleWire).min(1).safeParse(value.egress?.allow).success
+        )
+          return "internet";
+
+        // Deny rules or forwarded hosts (other object entries) are policies this adapter never sends.
         const plain = z.array(z.string()).safeParse(value.egress?.allow ?? []);
 
         if (value.egress?.deny?.length || !plain.success) return null;
@@ -872,12 +917,17 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           return done(wire) ? { wire } : undefined;
         });
 
-      // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Native throws are normalized at this boundary.
-      const rejection = (ctx: AttemptContext, error: unknown, reason: string) => {
+      const rejection = (
+        ctx: AttemptContext,
+        // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Native throws are normalized at this boundary.
+        error: unknown,
+        reason: string,
+        secrets?: readonly SecretBinding[],
+      ) => {
         const native = failure(error);
 
         return refusedBeforeEffect(native)
-          ? ctx.reject(native.error.code, native.error.message)
+          ? ctx.reject(native.error.code, redactSecrets(native.error.message, secrets))
           : ctx.unknown(`${reason}; do not replay`);
       };
 
@@ -1199,6 +1249,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
         token: CreateToken,
         ctx: AttemptContext<CreateToken>,
         partial: Partial,
+        secrets?: readonly SecretBinding[],
       ) => {
         await ctx.checkpoint(token);
         let created: Wire;
@@ -1225,6 +1276,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
             ctx,
             error,
             "Archil create response was not confirmed; observe finds the sandbox by its name",
+            secrets,
           );
         }
 
@@ -1794,7 +1846,9 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
         if (input.image.kind === "prepared") body.image_id = input.image.value;
         else body.base_image = input.image.value;
 
-        if (input.env && Object.keys(input.env).length) body.env = input.env;
+        const env = envWithSecretPlaceholders(input.env, input.secrets);
+
+        if (env && Object.keys(env).length) body.env = env;
 
         if (input.labels && Object.keys(input.labels).length) body.labels = input.labels;
 
@@ -1805,6 +1859,10 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           const list = allowlistFromCanonical(config.allowlist);
           body.network = { egress: { default: "deny", allow: [...list.hosts, ...list.cidrs] } };
         }
+
+        // prepare allows brokered secrets only with open egress, where their rules open nothing.
+        if (input.secrets?.length)
+          body.network = { egress: { default: "allow", allow: secretRules(input.secrets) } };
 
         if (input.mounts?.length) body.mounts = nativeMounts(input.mounts);
 
@@ -1859,6 +1917,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
           lifetime: { minSeconds: 60, maxSeconds: MAX_SESSION_SECONDS },
+          secrets: SECRET_SUPPORT,
         },
         create: {
           recovery: { version: 1, token: CreateToken },
@@ -1889,6 +1948,12 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
               );
 
             checkEnv(input.env);
+
+            if (input.secrets?.length && input.networkPolicy !== "internet")
+              throw new AdapterError(
+                "UNSUPPORTED",
+                'Archil brokers secrets only with network "internet": its header rules also open the host',
+              );
             await mountCheck(input.mounts, ctx);
 
             return input;
@@ -1908,6 +1973,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
               token,
               ctx,
               partialCreate,
+              input.secrets,
             );
           },
           async observe(attempt, ctx) {

@@ -97,11 +97,13 @@ In an env set (in `beachside.json` under `env`, or on your org's Config page), a
 
 ## Provider support
 
+This follows each provider's documentation; brokered secrets are not yet checked against the live services.
+
 | Provider    | Brokered secrets                                                                                                                                                                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | boxd        | Yes, with the default image. A host-bound boxd secret: the machine holds a `bxds_` placeholder and your program sends the header itself. Names are shared across your sandboxes. No Basic auth.                                                      |
 | Freestyle   | Yes, with `network: "internet"`. Egress TLS rules set the header per host; the VM holds `beachside:<NAME>`. Beachside points `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` at the system CA bundle, which trusts Freestyle's edge. |
-| Archil      | Not yet                                                                                                                                                                                                                                              |
+| Archil      | Yes, on paid plans with `network: "internet"`. Egress rules set the header per host; the sandbox holds `beachside:<NAME>` and trusts Archil's egress CA.                                                                                             |
 | Daytona     | Not yet                                                                                                                                                                                                                                              |
 | E2B         | Not yet                                                                                                                                                                                                                                              |
 | Upstash Box | Not yet                                                                                                                                                                                                                                              |
