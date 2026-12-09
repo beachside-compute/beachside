@@ -21,7 +21,8 @@
       "create": ["--prepared", "daytona-small"],
       "labels": true,
       "exceptions": {
-        "network": "Daytona tier 1 and 2 orgs have restricted egress that a sandbox cannot override; only essential services such as package registries and git hosts are reachable (https://www.daytona.io/docs/en/network-limits/)"
+        "network": "Daytona tier 1 and 2 orgs have restricted egress that a sandbox cannot override; only essential services such as package registries and git hosts are reachable (https://www.daytona.io/docs/en/network-limits/)",
+        "secret-brokered": "Daytona tier 1 and 2 orgs cannot reach postman-echo.com, the echo host this check uses (https://www.daytona.io/docs/en/network-limits/)"
       }
     },
     "e2b": {

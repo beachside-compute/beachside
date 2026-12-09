@@ -46,7 +46,13 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
   const values = {
     create: randomValue("create"),
     call: randomValue("call"),
+    // Env-set refs read these from the CLI's environment: random, never a real secret.
+    plain: randomValue("plain"),
+    brokered: randomValue("brokered"),
   };
+
+  // Brokered secrets need their own sandbox: a provider that can't broker refuses the create.
+  const secretName = `${name}-sec`;
 
   const startedAt = new Date().toISOString();
   const checks = new Map<CheckName, { status: CheckStatus; detail: string }>();
@@ -84,7 +90,9 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
 
         try {
           await body();
-          record(check, "pass");
+
+          // A check that recorded its own status (unsupported) keeps it.
+          if (!checks.has(check)) record(check, "pass");
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           const excuse = entry?.exceptions[check];
@@ -136,6 +144,8 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
         : [["BEACHSIDE_STATE_DIR", join(work, "state")] as const]),
       ["BEACHSIDE_PROFILE", provider],
       ["BEACHSIDE_TELEMETRY", "0"],
+      ["SMOKE_PLAIN_VALUE", values.plain],
+      ["SMOKE_BROKERED_VALUE", values.brokered],
       ...entry.env.flatMap((variable) => {
         const value = process.env[variable];
 
@@ -174,6 +184,8 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
             `SMOKE_ODD=${oddValue}`,
             "--env",
             "SMOKE_BOTH=create",
+            "--env-set",
+            "smoke-plain",
           ]
         : []),
       // Our own CLI from npm, installed by a setup step and used by a later command.
@@ -219,6 +231,7 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
         "env-login",
         "env-odd-value",
         "env-override",
+        "secret-plain",
       ] as const)
         record(check, "unsupported", "the adapter refuses create-time env");
 
@@ -263,6 +276,7 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
     try {
       // A create whose outcome is unknown may still have made a sandbox, so always try rm.
       if (!removed) await cli.run(["rm", name, "--force", "--json"]);
+      await cli.run(["rm", secretName, "--force", "--json"]);
 
       // A delete a provider has not confirmed yet is retried rather than left as an orphan.
       for (let attempt = 0; entry.labels && attempt < 4; attempt += 1) {
@@ -405,6 +419,69 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
   check("env-override", async () => {
     expect(probe.get("env_both")).toBe("call");
   });
+
+  check("secret-plain", async () => {
+    // secret(value) without hosts: the real value in the sandbox, labelled plain, never recorded.
+    const run = await cli.run(["sh", name, 'printf %s "${SMOKE_PLAIN:-}"']);
+    ok(run, "sh");
+    expect(text(run)).toBe(values.plain);
+
+    const inspected = await cli.run(["inspect", name]);
+    ok(inspected, "inspect");
+    expect(text(inspected)).toContain("SMOKE_PLAIN plain");
+    expect(text(inspected)).not.toContain(values.plain);
+  });
+
+  check(
+    "secret-brokered",
+    async () => {
+      // The provider adds the value to HTTPS requests for the env set's host; the sandbox only
+      // holds a placeholder. The request sends the placeholder as a bearer token, which a
+      // placeholder provider swaps and a header provider replaces.
+      const { envelope } = await cli.json([
+        "create",
+        "--name",
+        secretName,
+        ...labels(),
+        "--ttl",
+        "15m",
+        ...(entry?.create ?? []),
+        "--env-set",
+        "smoke-brokered",
+      ]);
+
+      if (!envelope.ok) {
+        if (envelope.error.code === "UNSUPPORTED") {
+          record("secret-brokered", "unsupported", envelope.error.message);
+
+          return;
+        }
+
+        throw new Error(`${envelope.error.code}: ${envelope.error.message}`);
+      }
+
+      try {
+        const held = await cli.run(["sh", secretName, 'printf %s "${SMOKE_BROKERED:-}"']);
+        ok(held, "sh");
+        expect(text(held)).not.toBe("");
+        expect(text(held)).not.toContain(values.brokered);
+
+        const run = await cli.run([
+          "sh",
+          secretName,
+          // The header name stays out of the logged command, and only the token after Bearer is
+          // printed, so the scrubber never sees an auth header.
+          'url=https://postman-echo.com/headers; h=authorization; if command -v curl >/dev/null; then curl -sS --max-time 30 -H "$h: Bearer $SMOKE_BROKERED" "$url"; else wget -qO- -T 30 --header="$h: Bearer $SMOKE_BROKERED" "$url"; fi | tr "," "\\n" | grep -i "\\"$h\\"" | sed "s/.*Bearer //; s/\\".*//"',
+        ]);
+
+        ok(run, "echo request");
+        expect(text(run).trim()).toBe(values.brokered);
+      } finally {
+        await cli.run(["rm", secretName, "--force", "--json"]);
+      }
+    },
+    600_000,
+  );
 
   check("file-roundtrip", async () => {
     const local = join(work, "marker.out");

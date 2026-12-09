@@ -1,6 +1,20 @@
 {
   "$schema": "https://beachside.run/schema/beachside.json",
   "adapters": { "searchProject": true },
+  "env": {
+    "smoke-plain": {
+      "values": { "SMOKE_PLAIN": { "kind": "ref", "ref": "env:SMOKE_PLAIN_VALUE" } }
+    },
+    "smoke-brokered": {
+      "values": {
+        "SMOKE_BROKERED": {
+          "kind": "ref",
+          "ref": "env:SMOKE_BROKERED_VALUE",
+          "hosts": ["postman-echo.com"]
+        }
+      }
+    }
+  },
   "profiles": {
     "boxd": {
       "provider": "boxd",
