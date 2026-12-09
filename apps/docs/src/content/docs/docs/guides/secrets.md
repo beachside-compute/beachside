@@ -73,19 +73,19 @@ Use the credential broker for model providers and GitHub when you want central r
 
 ## Provider support
 
-| Provider    | Brokered secrets |
-| ----------- | ---------------- |
-| boxd        | Not yet          |
-| Freestyle   | Not yet          |
-| Archil      | Not yet          |
-| Daytona     | Not yet          |
-| E2B         | Not yet          |
-| Upstash Box | Not yet          |
-| Vercel      | Not yet          |
-| Modal       | Not yet          |
-| exe.dev     | No               |
-| Boat        | No               |
-| Render      | No               |
+| Provider    | Brokered secrets                                                                                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| boxd        | Not yet                                                                                                                                                                                                                                              |
+| Freestyle   | Yes, with `network: "internet"`. Egress TLS rules set the header per host; the VM holds `beachside:<NAME>`. Beachside points `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` at the system CA bundle, which trusts Freestyle's edge. |
+| Archil      | Not yet                                                                                                                                                                                                                                              |
+| Daytona     | Not yet                                                                                                                                                                                                                                              |
+| E2B         | Not yet                                                                                                                                                                                                                                              |
+| Upstash Box | Not yet                                                                                                                                                                                                                                              |
+| Vercel      | Not yet                                                                                                                                                                                                                                              |
+| Modal       | Not yet                                                                                                                                                                                                                                              |
+| exe.dev     | No                                                                                                                                                                                                                                                   |
+| Boat        | No                                                                                                                                                                                                                                                   |
+| Render      | No                                                                                                                                                                                                                                                   |
 
 ## What Beachside records
 
