@@ -276,7 +276,7 @@ test("official setups list where to get each required value", async () => {
   const needs = missingSettings(await setupOf("boxd"), { HOME: home });
 
   expect(needs.map((need) => need.env)).toEqual(["BOXD_API_KEY", "BOXD_ORG"]);
-  expect(needs[0]!.url).toBe("https://docs.boxd.sh/cli/authentication");
+  expect(needs[0]!.url).toBe("https://app.boxd.sh/keys");
 });
 
 test("an adapter that is not installed has no setup yet", async () => {

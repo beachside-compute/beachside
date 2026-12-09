@@ -486,7 +486,7 @@ export function createBoxdAdapter(
         apiKey: {
           env: "BOXD_API_KEY",
           description: "A boxd API key; create one with `boxd auth keys create beachside`.",
-          url: "https://docs.boxd.sh/cli/authentication",
+          url: "https://app.boxd.sh/keys",
         },
       },
       config: {
