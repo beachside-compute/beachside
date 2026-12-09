@@ -9,7 +9,7 @@ import {
   type Json,
 } from "@beachside/adapter";
 import { adapterSuite, snapshotSuite } from "@beachside/adapter/testing";
-import { Image, Preserve, Beachside, type ExecInput } from "beachside";
+import { Image, Preserve, Beachside, secret, type ExecInput } from "beachside";
 import { createVercelAdapter } from "./adapter";
 import type { VercelTransport } from "./transport";
 
@@ -23,16 +23,15 @@ type NativePolicy = {
 /** Vercel answers an allowlist request with a `custom` policy listing what it enforces. */
 function reported(request: {
   mode?: string;
-  allow?: string[];
+  allow?: string[] | Record<string, unknown[]>;
   subnets?: { allow?: string[] };
 }): NativePolicy {
-  return request.mode
-    ? { mode: request.mode }
-    : {
-        mode: "custom",
-        allowedDomains: request.allow ?? [],
-        allowedCIDRs: request.subnets?.allow ?? [],
-      };
+  if (request.mode) return { mode: request.mode };
+
+  // Rules come back as their domains only; transform values are never read back.
+  const allow = Array.isArray(request.allow) ? request.allow : Object.keys(request.allow ?? {});
+
+  return { mode: "custom", allowedDomains: allow, allowedCIDRs: request.subnets?.allow ?? [] };
 }
 
 export function fixture() {
@@ -1985,4 +1984,46 @@ test("invalid allowlists fail at connect with their reason", async () => {
     code: "INVALID_ARGUMENT",
     message: expect.stringContaining("schemes"),
   });
+});
+
+test("brokered secrets become header transforms on an open custom policy", async () => {
+  const KEY = "CANARY-vercel-model-key";
+  const native = fixture();
+  const client = await Beachside.connect({ adapter: native.adapter, config, credentials });
+
+  try {
+    expect((await client.capabilities()).secrets?.brokered).toMatchObject({ delivery: "header" });
+
+    const box = await client.sandboxes.create({
+      env: { MODE: "x", ANTHROPIC_API_KEY: secret(KEY, { for: "anthropic" }) },
+    });
+
+    const body = JSON.parse(
+      String(native.requests.find((r) => r.url.pathname === "/api/v3/sandboxes")?.init.body),
+    );
+
+    expect(body.env).toEqual({ MODE: "x", ANTHROPIC_API_KEY: "beachside:ANTHROPIC_API_KEY" });
+    expect(body.networkPolicy).toEqual({
+      allow: {
+        "*": [],
+        "api.anthropic.com": [{ transform: [{ headers: { "x-api-key": KEY } }] }],
+      },
+    });
+    expect((await box.inspect()).state).toBe("running");
+    expect(JSON.stringify(box.reference)).not.toContain(KEY);
+  } finally {
+    await client.close();
+  }
+
+  const refusing = await Beachside.connect({
+    adapter: fixture().adapter,
+    config: { ...config, network: "blocked" },
+    credentials,
+  });
+
+  try {
+    expect((await refusing.capabilities()).secrets?.brokered).toBeNull();
+  } finally {
+    await refusing.close();
+  }
 });

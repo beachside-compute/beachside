@@ -35,6 +35,11 @@ import {
   PreserveSchema,
   listedLabels,
   listedTime,
+  envWithSecretPlaceholders,
+  secretHeadersByHost,
+  secretValues,
+  type SecretBinding,
+  type SecretSupport,
   ALLOW_NETWORK_POLICY,
   AllowNetworkSetting,
   allowlistConfig,
@@ -73,7 +78,31 @@ type NativeNetworkPolicy = z.infer<typeof nativeNetworkPolicy>;
 /** Vercel's create-time network policy: a mode, or an allowlist of domains and subnets. */
 type NativePolicyRequest =
   | { mode: "deny-all" | "allow-all" }
-  | { allow: string[]; subnets?: { allow: string[] } };
+  | { allow: string[]; subnets?: { allow: string[] } }
+  | { allow: Record<string, { transform: { headers: Record<string, string> }[] }[]> };
+
+/** Vercel's firewall sets each header on HTTPS requests to its host; the sandbox holds a placeholder. */
+const SECRET_SUPPORT: SecretSupport = {
+  delivery: "header",
+  basicAuth: true,
+  wildcardHosts: true,
+  maxSecrets: 32,
+};
+
+/** Open egress with a header transform per brokered host: `*` keeps every other host reachable. */
+function secretPolicyRequest(bindings: readonly SecretBinding[]): NativePolicyRequest {
+  return {
+    allow: {
+      "*": [],
+      ...Object.fromEntries(
+        [...secretHeadersByHost(bindings)].map(([host, headers]) => [
+          host,
+          [{ transform: [{ headers }] }],
+        ]),
+      ),
+    },
+  };
+}
 
 /** Native request body for a policy: a mode, or an allowlist of domains and subnets. */
 function nativePolicyRequest(
@@ -97,6 +126,16 @@ function nativePolicyMatches(
   allowlist: string | undefined,
 ): boolean {
   if (!observed) return false;
+
+  // Brokered secrets make an internet policy custom: every host, with header transforms.
+  if (
+    networkPolicy === "internet" &&
+    observed.mode === "custom" &&
+    observed.allowedDomains?.includes("*") &&
+    !observed.allowedCIDRs?.length &&
+    !observed.deniedCIDRs?.length
+  )
+    return true;
 
   if (networkPolicy !== ALLOW_NETWORK_POLICY || !allowlist)
     return observed.mode === (networkPolicy === "blocked" ? "deny-all" : "allow-all");
@@ -1031,6 +1070,13 @@ export function createVercelAdapter(
             )
               throw new AdapterError("UNSUPPORTED", "Unsupported Vercel creation option");
 
+            // A header rule also allows its host, so brokering would widen a narrower policy.
+            if (input.secrets?.length && networkPolicy !== "internet")
+              throw new AdapterError(
+                "UNSUPPORTED",
+                'Vercel brokers secrets only with network "internet": its header rules also allow the host',
+              );
+
             if (input.requirements?.snapshot) {
               if (config.persistent)
                 throw new AdapterError("UNSUPPORTED", "Reusable capture requires disposable mode");
@@ -1071,6 +1117,7 @@ export function createVercelAdapter(
               : `beachside-${crypto.randomUUID()}`;
 
             const retention: NativeRetention = {};
+            const env = envWithSecretPlaceholders(input.env, input.secrets);
 
             if (config.persistent) retention.keepLastSnapshots = { count: 1, deleteEvicted: true };
 
@@ -1089,10 +1136,12 @@ export function createVercelAdapter(
               resources: { vcpus },
               ports: config.ports,
               failoverRegions: [],
-              networkPolicy: policyRequest,
+              networkPolicy: input.secrets?.length
+                ? secretPolicyRequest(input.secrets)
+                : policyRequest,
               tags: { ...input.labels, beachsideSubmission: ctx.submissionId },
               // Native session defaults; every command inherits them unless its own env overrides.
-              env: input.env && Object.keys(input.env).length ? input.env : undefined,
+              env: env && Object.keys(env).length ? env : undefined,
             };
 
             let acknowledgement;
@@ -1105,7 +1154,7 @@ export function createVercelAdapter(
                 requestBody,
                 undefined,
                 // Create-time environment values may be secrets; a native echo never reaches a message.
-                Object.values(input.env ?? {}),
+                [...Object.values(input.env ?? {}), ...secretValues(input.secrets)],
               );
             } catch (error) {
               if (!(error instanceof VercelRequestRejected)) throw error;
@@ -1492,6 +1541,7 @@ export function createVercelAdapter(
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
           lifetime: createLifetime,
+          secrets: networkPolicy === "internet" ? SECRET_SUPPORT : undefined,
         },
         suspensionCapabilities: async () =>
           config.persistent
