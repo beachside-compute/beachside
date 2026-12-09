@@ -6,6 +6,9 @@ import {
   InvalidArgumentError,
   RateLimitError,
   ALL_TRAFFIC,
+  Secret,
+  SecretError,
+  ServiceBusyError,
   Template,
   TemplateError,
   Volume,
@@ -120,6 +123,48 @@ export function createRejection(
     .slice(0, 300);
 
   return new E2BCreateRejected(code, `E2B rejected sandbox creation${detail ? `: ${detail}` : ""}`);
+}
+
+/**
+ * Classify a Secret.create failure. The pinned SDK raises AuthenticationError (401) and
+ * RateLimitError (429), ServiceBusyError (503, nothing changed) and SecretError with the HTTP
+ * status at the start of its message for other refusals. Anything else is uncertain.
+ */
+export function secretRejection(
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- thrown native values are classified here.
+  error: unknown,
+  apiKey: string,
+  value: string,
+): E2BCreateRejected | undefined {
+  if (!(error instanceof Error)) return undefined;
+
+  const status = error instanceof SecretError ? Number(/^(\d{3}):/.exec(error.message)?.[1]) : NaN;
+
+  const code =
+    error instanceof AuthenticationError
+      ? "UNAUTHENTICATED"
+      : error instanceof RateLimitError
+        ? "RATE_LIMIT"
+        : error instanceof ServiceBusyError
+          ? "UNAVAILABLE"
+          : status === 409
+            ? "CONFLICT"
+            : createRejections.get(status);
+
+  if (!code) return undefined;
+
+  const detail = [apiKey, value]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .reduce((message, secret) => message.replaceAll(secret, "[redacted]"), error.message)
+    .replace(/[\p{Cc}\s]+/gu, " ")
+    .trim()
+    .slice(0, 300);
+
+  return new E2BCreateRejected(
+    code,
+    `E2B rejected a brokered secret${detail ? `: ${detail}` : ""}`,
+  );
 }
 
 export class E2BLifecycleRejected extends AdapterError {
@@ -302,8 +347,19 @@ export type E2BTransport = {
     volumeMounts?: Record<string, string>;
     /** Native sandbox-wide `envs`; values may be secrets and never enter messages. */
     env?: Record<string, string>;
+    /** Headers the egress proxy sets per host, holding E2B secret references, never values. */
+    headerRules?: Map<string, Record<string, string>>;
     signal?: AbortSignal;
   }): Promise<string>;
+  /** E2B's project secrets: write-only values, referenced from network rules by name. */
+  secrets?: {
+    create(name: string, value: string, metadata: Record<string, string>): Promise<void>;
+    list(): Promise<{ name: string; metadata: Record<string, string>; createdAt: Date }[]>;
+    /** False when the secret was already gone. */
+    destroy(name: string): Promise<boolean>;
+    /** The reference a header value uses for the named secret. */
+    fill(name: string): string;
+  };
   get(id: string): Promise<E2BRecord | null>;
   list(
     metadata: Record<string, string>,
@@ -1055,13 +1111,19 @@ export function createSdkTransport(apiKey: string, fetcher: typeof fetch = fetch
           timeoutMs: input.timeoutMs,
           lifecycle: { onTimeout: "kill", autoResume: false },
           allowInternetAccess: input.allowOut ? false : input.allowInternetAccess,
-          network: input.allowOut
-            ? {
-                allowPublicTraffic: input.allowPublicTraffic ?? false,
-                allowOut: [...input.allowOut],
-                denyOut: [ALL_TRAFFIC],
-              }
-            : { allowPublicTraffic: input.allowPublicTraffic ?? false },
+          network: {
+            allowPublicTraffic: input.allowPublicTraffic ?? false,
+            ...(input.allowOut && { allowOut: [...input.allowOut], denyOut: [ALL_TRAFFIC] }),
+            // Rules carry secret references; they open nothing, egress stays as set above.
+            ...(input.headerRules?.size && {
+              rules: Object.fromEntries(
+                [...input.headerRules].map(([host, headers]) => [
+                  host,
+                  [{ transform: { headers } }],
+                ]),
+              ),
+            }),
+          },
           volumeMounts: input.volumeMounts,
           envs: input.env,
           signal: input.signal,
@@ -1169,6 +1231,27 @@ export function createSdkTransport(apiKey: string, fetcher: typeof fetch = fetch
     },
     async kill(id, signal) {
       return Sandbox.kill(id, { ...opts, signal });
+    },
+    secrets: {
+      async create(name, value, metadata) {
+        try {
+          await Secret.create(name, value, { ...opts, metadata });
+        } catch (error) {
+          throw secretRejection(error, apiKey, value) ?? error;
+        }
+      },
+      async list() {
+        const paginator = Secret.list({ ...opts, limit: 100 });
+        const items: { name: string; metadata: Record<string, string>; createdAt: Date }[] = [];
+
+        while (paginator.hasNext)
+          for (const item of await paginator.nextItems())
+            items.push({ name: item.name, metadata: item.metadata, createdAt: item.createdAt });
+
+        return items;
+      },
+      destroy: (name) => Secret.destroy(name, opts),
+      fill: (name) => Secret.fill(name),
     },
     async startText(id, script, options, ctx) {
       const sandbox = await attach(id, undefined, ctx.signal);

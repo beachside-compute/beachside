@@ -43,6 +43,9 @@ import {
   type RecoveryAttempt,
   type ResourceReference,
   type Sandbox,
+  secretHosts,
+  type SecretBinding,
+  type SecretSupport,
   type SandboxInfo,
   type SandboxResources,
   type SandboxState,
@@ -305,10 +308,39 @@ function checkLabels(
   return labels;
 }
 
+/** boxd exports each secret under its own name, so names are environment variable names. */
+const SecretName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
+
 const DestroyToken = z.strictObject({
   id: Id,
   mounts: z.array(z.strictObject({ id: Id, path: z.string().max(4096) })).max(128),
+  /** Unattached secrets the machine's spec named; removed once no machine lists them. */
+  secrets: z.array(SecretName).max(64).optional(),
 });
+
+/**
+ * boxd keeps a host-bound secret out of the machine: the machine holds a `bxds_` placeholder and
+ * boxd swaps the value into HTTPS requests to its hosts. The program sends the header itself.
+ */
+const SECRET_SUPPORT: SecretSupport = {
+  delivery: "placeholder",
+  // A Basic header carries the placeholder base64-encoded, which boxd does not swap.
+  basicAuth: false,
+  wildcardHosts: true,
+  maxSecrets: 64,
+  // Secrets are named by their variable, so two sandboxes using one name share its value.
+  shared: true,
+};
+
+/** One private unattached secret per binding, bound to the binding's hosts. */
+const secretPuts = (bindings: readonly SecretBinding[] | undefined) =>
+  (bindings ?? []).map((binding) => ({
+    name: binding.env,
+    value: binding.value,
+    domains: secretHosts(binding),
+  }));
+
+type SecretPut = ReturnType<typeof secretPuts>[number];
 
 const DiskToken = z.strictObject({ id: Id });
 
@@ -332,7 +364,10 @@ const SnapshotDeleteToken = z.strictObject({ id: SnapshotId });
 
 type Created = z.infer<typeof CreateToken>;
 
-type DestroyPrepared = DestroyInput & { mounts: { id: string; path: string }[] };
+type DestroyPrepared = DestroyInput & {
+  mounts: { id: string; path: string }[];
+  secrets: string[];
+};
 
 function state(native: Machine["status"]): SandboxState {
   switch (native) {
@@ -891,6 +926,43 @@ export function createBoxdAdapter(
               },
             };
 
+      /**
+       * Delete the named private unattached secrets that no machine's spec lists any more; returns
+       * those that may remain. A secret another sandbox still lists is kept for it.
+       */
+      const releaseSecrets = async (names: readonly string[], signal: AbortSignal) => {
+        if (!names.length) return [];
+        let listed: { name: string; scope: string; boundMachines: number }[];
+
+        try {
+          listed = await native.run(readContext(signal), () =>
+            native.secrets.list({ org: org.slug }),
+          );
+        } catch {
+          return names.map((name) => `boxd:secret:${name}`);
+        }
+
+        const left: string[] = [];
+
+        for (const name of names) {
+          const secret = listed.find(
+            (item) => item.name === name && item.scope === "private-unattached",
+          );
+
+          if (!secret || secret.boundMachines > 0) continue;
+
+          try {
+            await native.run(readContext(signal), () =>
+              native.secrets.delete(name, { scope: "private-unattached", org: org.slug }),
+            );
+          } catch (error) {
+            if (nativeError(error).code !== "NOT_FOUND") left.push(`boxd:secret:${name}`);
+          }
+        }
+
+        return left;
+      };
+
       /** Create from an image, or restore an exact snapshot generation; then expiry and readiness. */
       const launch = async (
         source:
@@ -901,6 +973,7 @@ export function createBoxdAdapter(
               labels?: Record<string, string>;
               /** Sandbox-wide env, written to the env file before the machine is handed out. */
               env?: Record<string, string>;
+              secrets?: SecretPut[];
             }
           | {
               snapshot: { id: string; version: number };
@@ -922,6 +995,35 @@ export function createBoxdAdapter(
             : config.lifetimeSeconds;
 
         const mounts = "image" in source ? source.mounts : [];
+
+        const secrets = ("image" in source && source.secrets) || [];
+
+        // Values never reach messages: native errors are redacted with them.
+        const hidden = [credentials.apiKey, ...secrets.map((put) => put.value)];
+
+        for (const [index, put] of secrets.entries())
+          try {
+            await native.run(readContext(ctx.signal), () =>
+              native.secrets.set(put.name, put.value, {
+                scope: "private-unattached",
+                org: org.slug,
+                domains: put.domains,
+              }),
+            );
+          } catch (error) {
+            const left = await releaseSecrets(
+              secrets.slice(0, index + 1).map((done) => done.name),
+              ctx.signal,
+            );
+
+            const rejected = createRejection(error, hidden);
+
+            return rejected && !left.length
+              ? ctx.reject(rejected.code, `boxd refused secret ${put.name}`)
+              : ctx.unknown(
+                  `boxd secret ${put.name} was not confirmed; ${left.join(", ") || "it"} may remain; do not replay`,
+                );
+          }
 
         const env =
           "image" in source && source.env && Object.keys(source.env).length
@@ -987,15 +1089,25 @@ export function createBoxdAdapter(
                 : native.machines.create(
                     "image" in source
                       ? {
-                          image: source.image,
+                          // A spec attaches the secrets and starts from the default image, which
+                          // prepare requires; it carries the size, labels and isolation instead.
+                          ...(secrets.length
+                            ? {
+                                spec: {
+                                  version: MACHINE_SPEC_VERSION,
+                                  isolated: true,
+                                  labels: source.labels ?? {},
+                                  secrets: secrets.map((put) => put.name),
+                                  size: vcpu ? `${vcpu}x${vcpu * 4}` : undefined,
+                                },
+                              }
+                            : { image: source.image, isolated: true, labels: source.labels }),
                           name: nativeName(ctx.submissionId),
                           org: org.slug,
                           // boxd writes the timer together with the machine.
                           deleteAfter: lifetimeSeconds,
-                          isolated: true,
-                          labels: source.labels,
                           config: {
-                            vcpu,
+                            vcpu: secrets.length ? undefined : vcpu,
                             proxies,
                             autoSuspendTimeout: 0,
                             volumes: source.mounts.map((mount) => ({
@@ -1046,11 +1158,19 @@ export function createBoxdAdapter(
               partial(acknowledged, ctx),
             );
           } else {
-            const rejected = createRejection(error, [credentials.apiKey]);
+            const rejected = createRejection(error, hidden);
 
-            return rejected
-              ? ctx.reject(rejected.code, rejected.message)
-              : ctx.unknown("boxd create response was not confirmed; do not replay");
+            if (!rejected)
+              return ctx.unknown("boxd create response was not confirmed; do not replay");
+
+            const left = await releaseSecrets(
+              secrets.map((put) => put.name),
+              ctx.signal,
+            );
+
+            return left.length
+              ? ctx.unknown(`${rejected.message}; ${left.join(", ")} may remain`)
+              : ctx.reject(rejected.code, rejected.message);
           }
         }
 
@@ -1449,6 +1569,7 @@ export function createBoxdAdapter(
           fileWrite: { overwrite: true, noClobber: true },
           lifetime: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER },
           createEnv: true,
+          secrets: SECRET_SUPPORT,
         },
         create: {
           recovery: { version: 1, token: CreateToken },
@@ -1467,6 +1588,19 @@ export function createBoxdAdapter(
               );
             checkLabels(input.labels);
             checkEnv(input.env);
+
+            if (input.secrets?.length && input.image.value !== cluster.defaultImage)
+              throw new AdapterError(
+                "UNSUPPORTED",
+                `boxd attaches brokered secrets through a machine spec, which starts from boxd's default image (${cluster.defaultImage}); this create uses ${input.image.value}`,
+              );
+
+            // Destroy carries the names in its 4096-byte recovery token.
+            if (Buffer.byteLength(JSON.stringify(input.secrets?.map((s) => s.env) ?? [])) > 2048)
+              throw new AdapterError(
+                "INVALID_ARGUMENT",
+                "boxd brokered secret names are too long together; use shorter or fewer names",
+              );
             await mountCheck(input, ctx);
 
             return input;
@@ -1479,6 +1613,7 @@ export function createBoxdAdapter(
                 lifetimeSeconds: input.lifetimeSeconds,
                 labels: checkLabels(input.labels),
                 env: input.env,
+                secrets: secretPuts(input.secrets),
               },
               requirePolicy(input.networkPolicy),
               ctx,
@@ -1535,7 +1670,11 @@ export function createBoxdAdapter(
         destroy: {
           recovery: { version: 1, token: DestroyToken },
           async prepare(input, ctx) {
-            await requireMachine(input, ctx);
+            const machine = await requireMachine(input, ctx);
+
+            const secrets = (machine.spec?.secrets ?? []).filter(
+              (name) => SecretName.safeParse(name).success,
+            );
 
             const attached = (await disks(ctx)).filter((disk) =>
               disk.attachments.some((attachment) => attachment.machineId === input.id),
@@ -1559,10 +1698,21 @@ export function createBoxdAdapter(
                 "boxd retained mount identity exceeds recovery bound",
               );
 
-            return { ...input, mounts };
+            // Keep the secret names that fit the recovery bound; mounts come first.
+            const kept: string[] = [];
+
+            for (const name of secrets.slice(0, 64)) {
+              const token = { id: input.id, mounts, secrets: [...kept, name] };
+
+              if (Buffer.byteLength(JSON.stringify(token)) > 4096) break;
+
+              kept.push(name);
+            }
+
+            return { ...input, mounts, secrets: kept };
           },
           async submit(input, ctx) {
-            const token = { id: input.id, mounts: input.mounts };
+            const token = { id: input.id, mounts: input.mounts, secrets: input.secrets };
             await ctx.checkpoint(token);
 
             // Deleting a machine does not unmount its disks; freeze them so the journal is clean.
@@ -1592,7 +1742,10 @@ export function createBoxdAdapter(
               if (!(await find(input.id, readContext(ctx.signal))))
                 return {
                   computeStopped: true,
-                  retainedResources: token.mounts.map((mount) => mount.id),
+                  retainedResources: [
+                    ...token.mounts.map((mount) => mount.id),
+                    ...(await releaseSecrets(token.secrets, ctx.signal)),
+                  ],
                   mountDurability: token.mounts.map((mount) => ({
                     volume: reference("volume", mount.id),
                     path: mount.path,
@@ -1615,7 +1768,10 @@ export function createBoxdAdapter(
               ? ctx.pending(token.data, { pollAfterMs: 500 })
               : {
                   computeStopped: true,
-                  retainedResources: token.data.mounts.map((mount) => mount.id),
+                  retainedResources: [
+                    ...token.data.mounts.map((mount) => mount.id),
+                    ...(await releaseSecrets(token.data.secrets ?? [], ctx.signal)),
+                  ],
                   mountDurability: token.data.mounts.map((mount) => ({
                     volume: reference("volume", mount.id),
                     path: mount.path,

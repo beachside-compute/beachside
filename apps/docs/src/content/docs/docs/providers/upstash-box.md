@@ -40,6 +40,8 @@ Select a prepared `image` from `node`, `python`, `golang`, `ruby`, `rust` and th
 
 Both kinds accept create-time env. Upstash reserves system variables such as `PATH`, `HOME` and `NODE_OPTIONS`. The adapter rejects those names. Network defaults to `"internet"`. Configure an allowlist with `network: { allow: ["api.example.com"] }`. Custom policy can still resolve unlisted names over DNS. Upstash blocks private ranges. Under native `deny-all`, the TCP probes connected and the separate HTTPS probe to `beachside.run` stopped at TLS without receiving an HTTP response. Beachside rejects `network: "blocked"` pending verification of broader outbound isolation. See the [native matching rules](https://upstash.com/docs/box/overall/network-policy#matching-rules).
 
+[Brokered secrets](/docs/guides/secrets/) (`secret(value, { hosts })`) become per-box attach headers: Upstash's proxy sets the header on HTTPS requests to each host (port 443 only), stores the value encrypted and never returns it, and the box's variable holds `beachside:<NAME>`. Attach headers are fixed when the box is created and do not open any host, so with an allowlist, list each secret's hosts in it too. Headers you set globally in the Upstash console still apply; a per-box host pattern wins over a less specific one.
+
 ## Commands, files and previews
 
 - Finite exec accepts argv or shell commands and per-command env. It captures up to 1 MiB of combined output and accepts up to 1 MiB of binary stdin. Live processes also support incremental stdin, separate output, signals and PTYs. Upstash ends the native session when its socket closes.

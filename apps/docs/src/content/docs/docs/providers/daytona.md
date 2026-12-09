@@ -56,6 +56,8 @@ The package also exports `daytona()`, which takes credentials and config in one 
 
 Create-time `env` is sent as native sandbox environment variables, so it applies to every command, including after reopening; per-call `env` overrides a name. Values are not stored in references and are redacted from Daytona error text. Create-time `labels` are supported. An invalid image override never falls back to the default or starts an unrequested build.
 
+[Brokered secrets](/docs/guides/secrets/) (`secret(value, { hosts })`) become one Daytona secret each, restricted to those hosts and named after the sandbox. The sandbox's variable holds a `dtn_secret_` placeholder, and Daytona's proxy swaps the real value into HTTPS request headers to the hosts, decoding Basic auth to do it, so git over HTTPS works. Your program sends the header itself (for example `Authorization: Bearer $OPENAI_API_KEY`); bodies, query strings and plain HTTP are never substituted. Destroy deletes the sandbox's secrets, and a create that stores secrets also deletes Beachside secrets over an hour old whose sandbox no longer exists.
+
 ## What works
 
 | Feature                      | Support                                                                                                                                      | Live tested |

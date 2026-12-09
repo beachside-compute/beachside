@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { status } from "@grpc/grpc-js";
 import { AdapterError } from "@beachside/adapter";
 import { adapterSuite, snapshotSuite } from "@beachside/adapter/testing";
-import { Beachside, OutcomeUnknownError, Preserve } from "beachside";
+import { Beachside, OutcomeUnknownError, Preserve, secret } from "beachside";
 import { createBoxdAdapter } from "./adapter";
 import { expectRejection } from "./expect-rejection.test-support";
 import { boxdFixture, userCommand } from "./fixture.test-support";
@@ -82,6 +82,50 @@ test("boxd setup offers blocked and internet egress and takes the network once, 
         }),
       )
     ).toMatchObject({ code: "INVALID_ARGUMENT" });
+});
+
+test("boxd brokered secrets are private unattached secrets the machine spec lists, removed on destroy", async () => {
+  const { fixture, connect } = await setup();
+  const client = await connect();
+  const KEY = "CANARY-boxd-model-key";
+
+  try {
+    expect((await client.capabilities()).secrets?.brokered).toMatchObject({
+      delivery: "placeholder",
+      basicAuth: false,
+    });
+
+    const box = await client.sandboxes.create({
+      env: { MODE: "x", OPENAI_API_KEY: secret(KEY, { for: "openai" }) },
+      labels: { team: "a" },
+    });
+
+    expect([...fixture.vars.values()]).toEqual([
+      {
+        name: "OPENAI_API_KEY",
+        scope: "private-unattached",
+        value: KEY,
+        domains: ["api.openai.com"],
+      },
+    ]);
+
+    const created = fixture.calls.find((call) => call.method === "CreateVm");
+    expect(created?.request).toMatchObject({
+      imageRef: "",
+      spec: { isolated: true, secrets: ["OPENAI_API_KEY"], labels: { team: "a" } },
+    });
+    expect(JSON.stringify(created?.request)).not.toContain(KEY);
+
+    // Basic auth carries the placeholder encoded, so the github preset is refused up front.
+    await expect(
+      client.sandboxes.create({ env: { GH_TOKEN: secret(KEY, { for: "github" }) } }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+
+    await box.destroy();
+    expect(fixture.vars.size).toBe(0);
+  } finally {
+    await client.close();
+  }
 });
 
 test("a key fenced to a non-default team org creates and reopens machines in that org", async () => {

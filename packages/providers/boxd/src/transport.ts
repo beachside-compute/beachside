@@ -8,6 +8,7 @@ import {
   Machines,
   Orgs,
   Regions,
+  Secrets,
   Snapshots,
 } from "@boxd-sh/sdk";
 import { AdapterError, type ReadContext } from "@beachside/adapter";
@@ -574,6 +575,7 @@ export function createNativeClient(
     snapshots: new Snapshots(transport),
     account: new AccountNamespace(transport),
     orgs: new Orgs(transport),
+    secrets: new Secrets(transport),
     regions: new Regions(transport),
     /** Send machine, disk and snapshot calls to this region's API endpoint from now on. */
     useRegion(endpoint: string) {
