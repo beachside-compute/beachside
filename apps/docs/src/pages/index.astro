@@ -1821,6 +1821,9 @@ const year = new Date().getFullYear();
         align-items: flex-start;
         gap: 12px;
       }
+      .waitlist:not([open]) {
+        display: none;
+      }
       .waitlist::backdrop {
         background: rgba(15, 21, 40, 0.55);
         backdrop-filter: blur(2px);
@@ -2213,7 +2216,7 @@ const year = new Date().getFullYear();
       if (dialog?.showModal && form && email && submit && status) {
         document.querySelectorAll<HTMLAnchorElement>("a[data-waitlist]").forEach((link) => {
           link.addEventListener("click", (event) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
             event.preventDefault();
             spot = link.dataset.waitlist ?? "lead";
 
