@@ -702,8 +702,10 @@ test("brokered secrets become inline egress TLS rules and the VM holds only a pl
     expect(env).toBe("beachside:OPENAI_API_KEY");
     const file = new TextDecoder().decode(fixture.vms.get(box.id)?.files.get("/etc/beachside.env"));
     expect(file).toContain("OPENAI_API_KEY='beachside:OPENAI_API_KEY'");
+
     for (const name of ["NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"])
       expect(file).toContain(`${name}=`);
+
     expect(file).not.toContain(KEY);
     expect(JSON.stringify(box.reference)).not.toContain(KEY);
   } finally {
