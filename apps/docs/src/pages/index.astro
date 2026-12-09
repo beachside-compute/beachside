@@ -18,8 +18,11 @@ const fonts =
 const github = "https://github.com/beachside-compute/beachside";
 
 // The Beachside Cloud waitlist lives on beachsidecompute.com; each link says where on this page it was.
+// With JavaScript the links open the signup dialog instead, which posts to the same endpoint.
 const waitlist = (spot: string) =>
   `https://beachsidecompute.com/beta/?utm_source=beachside.run&utm_medium=referral&utm_campaign=oss_home&utm_content=${spot}#join`;
+
+const signupEndpoint = "https://beachsidecompute.com/api/beta-signup";
 
 const providers = ["boxd", "daytona", "e2b", "vercel"];
 
@@ -196,7 +199,7 @@ const year = new Date().getFullYear();
           <a class="nav-link wide-only" href="/docs/cli/">CLI</a>
           <a class="nav-link wide-only" href="/docs/recipes/">Recipes</a>
           <a class="nav-link wide-only" href={github}>GitHub</a>
-          <a class="nav-beta" href={waitlist("nav")}>Cloud beta</a>
+          <a class="nav-beta" href={waitlist("nav")} data-waitlist="nav">Cloud beta</a>
           <ThemeToggle />
         </nav>
       </div>
@@ -344,7 +347,7 @@ const year = new Date().getFullYear();
             </p>
           </div>
           <div class="lead-action">
-            <a class="btn btn-primary" href={waitlist("lead")}>Join waitlist →</a>
+            <a class="btn btn-primary" href={waitlist("lead")} data-waitlist="lead">Join waitlist →</a>
             <p>We'll let you know when the beta is available, and about open source releases along the way.</p>
           </div>
         </div>
@@ -494,12 +497,34 @@ const year = new Date().getFullYear();
             <p>Open source, Apache-2.0. The CLI, the SDK and every adapter are on GitHub.</p>
             <div class="ctas">
               <a class="btn btn-primary" href={github}>Star on GitHub</a>
-              <a class="btn btn-band" href={waitlist("band")}>Join the Cloud waitlist</a>
+              <a class="btn btn-band" href={waitlist("band")} data-waitlist="band">Join the Cloud waitlist</a>
             </div>
           </div>
         </div>
       </section>
     </main>
+
+    <dialog class="waitlist" aria-labelledby="waitlist-heading" data-endpoint={signupEndpoint}>
+      <button class="waitlist-close" type="button" aria-label="Close" data-waitlist-close>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6 6 18" />
+        </svg>
+      </button>
+      <span class="lead-chip">Beachside Cloud · beta</span>
+      <h2 id="waitlist-heading">Join the waitlist</h2>
+      <p class="waitlist-lede">
+        We'll let you know when the beta is available, and about open source releases along the way.
+      </p>
+      <form class="waitlist-form" novalidate>
+        <input class="waitlist-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+        <label class="waitlist-label" for="waitlist-email">Email</label>
+        <div class="waitlist-fields">
+          <input id="waitlist-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" />
+          <button class="btn btn-primary" type="submit">Join waitlist</button>
+        </div>
+      </form>
+      <p class="waitlist-status" role="status" aria-live="polite" hidden></p>
+    </dialog>
 
     <footer class="wrap footer">
       <span>© {year} Beachside Compute · Apache-2.0 · <a href={github}>GitHub</a> · <a href="https://x.com/pandemicsyn">X</a></span>
@@ -1776,6 +1801,122 @@ const year = new Date().getFullYear();
         font-size: 13px;
       }
 
+      /* Waitlist dialog */
+      .waitlist {
+        width: min(460px, calc(100vw - 32px));
+        padding: 28px;
+        border: 1px solid var(--sb-line);
+        border-radius: 22px;
+        background: var(--sb-surface);
+        color: var(--sb-ink);
+        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
+      }
+      .waitlist[open] {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      .waitlist::backdrop {
+        background: rgba(15, 21, 40, 0.55);
+        backdrop-filter: blur(2px);
+      }
+      .waitlist h2 {
+        margin: 0;
+        font-size: 1.5rem;
+      }
+      .waitlist-lede {
+        margin: 0;
+        color: var(--sb-muted);
+        font-size: 15px;
+        text-wrap: pretty;
+      }
+      .waitlist-close {
+        position: absolute;
+        top: 14px;
+        right: 14px;
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--sb-muted);
+        cursor: pointer;
+      }
+      .waitlist-close:hover {
+        background: var(--sb-sunk);
+        color: var(--sb-ink);
+      }
+      .waitlist-form {
+        width: 100%;
+        margin-top: 8px;
+      }
+      .waitlist-form[hidden] {
+        display: none;
+      }
+      .waitlist-hp {
+        position: absolute;
+        left: -10000px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+      }
+      .waitlist-label {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .waitlist-fields {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .waitlist-fields input {
+        flex: 1 1 200px;
+        min-width: 0;
+        height: 48px;
+        padding: 0 18px;
+        border: 1.5px solid var(--sb-line);
+        border-radius: 999px;
+        background: var(--sb-bg);
+        color: var(--sb-ink);
+        font: inherit;
+        font-size: 16px;
+      }
+      .waitlist-fields input:focus-visible {
+        outline: 2px solid var(--sb-pink);
+        outline-offset: 2px;
+      }
+      .waitlist-fields .btn {
+        border: 0;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .waitlist-fields .btn:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      .waitlist-status {
+        width: 100%;
+        margin: 0;
+        padding: 12px 16px;
+        border-radius: 14px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .waitlist-status[data-state="done"] {
+        background: var(--sb-aqua-wash);
+        color: var(--sb-aqua-ink);
+      }
+      .waitlist-status[data-state="error"] {
+        background: var(--sb-pink-wash);
+        color: var(--sb-pink-ink);
+      }
+
       /* Agent chat */
       .chat {
         box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
@@ -2042,5 +2183,82 @@ const year = new Date().getFullYear();
         color: var(--sb-muted);
       }
     </style>
+    <script>
+      // Waitlist links open a signup dialog; without JavaScript they go to beachsidecompute.com/beta/.
+      const dialog = document.querySelector<HTMLDialogElement>("dialog.waitlist");
+      const form = dialog?.querySelector<HTMLFormElement>("form");
+      const email = form?.querySelector<HTMLInputElement>("input[name=email]");
+      const submit = form?.querySelector<HTMLButtonElement>("button[type=submit]");
+      const status = dialog?.querySelector<HTMLElement>(".waitlist-status");
+      let spot = "lead";
+
+      function show(message: string, state: "done" | "error") {
+        if (!status) return;
+        status.textContent = message;
+        status.dataset.state = state;
+        status.hidden = false;
+      }
+
+      if (dialog?.showModal && form && email && submit && status) {
+        document.querySelectorAll<HTMLAnchorElement>("a[data-waitlist]").forEach((link) => {
+          link.addEventListener("click", (event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+            event.preventDefault();
+            spot = link.dataset.waitlist ?? "lead";
+            if (!form.hidden) status.hidden = true;
+            dialog.showModal();
+            (form.hidden ? dialog.querySelector<HTMLElement>("[data-waitlist-close]") : email)?.focus();
+          });
+        });
+
+        dialog.querySelector("[data-waitlist-close]")?.addEventListener("click", () => dialog.close());
+
+        // A click on the backdrop lands on the dialog element itself.
+        dialog.addEventListener("click", (event) => {
+          if (event.target === dialog) dialog.close();
+        });
+
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+
+          const address = email.value.trim();
+          if (!email.checkValidity() || !address) {
+            show("Please enter a valid email address.", "error");
+            email.focus();
+            return;
+          }
+
+          submit.disabled = true;
+          status.hidden = true;
+
+          try {
+            const response = await fetch(dialog.dataset.endpoint ?? "", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                email: address,
+                source: `beachside.run home ${spot}`,
+                website: form.querySelector<HTMLInputElement>("input[name=website]")?.value ?? "",
+              }),
+            });
+            const body: { ok?: boolean; message?: string } = await response.json().catch(() => ({}));
+
+            if (response.ok && body.ok === true) {
+              form.hidden = true;
+              show(`You're on the list. We'll email ${address} when the beta opens.`, "done");
+              dialog.querySelector<HTMLElement>("[data-waitlist-close]")?.focus();
+            } else if (response.status === 429) {
+              show("Too many signups from your network just now. Try again in a minute.", "error");
+            } else {
+              show(body.message || "Something went wrong. Please try again.", "error");
+            }
+          } catch {
+            show("Something went wrong. Please try again.", "error");
+          }
+
+          submit.disabled = false;
+        });
+      }
+    </script>
   </body>
 </html>
