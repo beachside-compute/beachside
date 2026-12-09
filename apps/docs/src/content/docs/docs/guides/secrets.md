@@ -73,6 +73,8 @@ Use the credential broker for model providers and GitHub when you want central r
 
 ## Provider support
 
+This follows each provider's documentation; brokered secrets are not yet checked against the live services.
+
 | Provider    | Brokered secrets                                                                                                                                                                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | boxd        | Yes, with the default image. A host-bound boxd secret: the machine holds a `bxds_` placeholder and your program sends the header itself. Names are shared across your sandboxes. No Basic auth.                                                      |

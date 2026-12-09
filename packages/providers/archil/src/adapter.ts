@@ -318,9 +318,9 @@ const secretRules = (bindings: readonly SecretBinding[] | undefined) =>
   }));
 
 /** A transform-only allow rule this adapter sends for a brokered secret. */
-const SecretRuleWire = z.strictObject({
+const SecretRuleWire = z.looseObject({
   target: z.string().max(256),
-  transform: z.strictObject({ headers: z.record(z.string(), z.string()) }),
+  transform: z.looseObject({ headers: z.record(z.string(), z.string()) }),
 });
 
 type ForkBody = { name: string; checkpoint: string; labels?: Record<string, string> };
@@ -807,9 +807,9 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
 
         // Open egress with only brokered-secret rules is still internet: the rules open nothing.
         if (
-          value.egress?.default === "allow" &&
-          !value.egress.deny?.length &&
-          z.array(SecretRuleWire).min(1).safeParse(value.egress.allow).success
+          value.egress?.default !== "deny" &&
+          !value.egress?.deny?.length &&
+          z.array(SecretRuleWire).min(1).safeParse(value.egress?.allow).success
         )
           return "internet";
 
