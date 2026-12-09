@@ -523,8 +523,9 @@ export function validateCreate(
   defaultNetworkPolicy = "internet",
   networkPolicyAliases?: Readonly<Record<string, string>>,
 ): ValidatedCreate {
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JavaScript callers can pass any create input.
-  const raw = typeof input === "object" && input !== null ? input : undefined;
+  const raw =
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JavaScript callers can pass any create input.
+    typeof input === "object" && input !== null && !Array.isArray(input) ? input : undefined;
 
   if (input !== undefined && !raw)
     throw new BeachsideError("INVALID_ARGUMENT", "Invalid create request");

@@ -89,4 +89,4 @@ Use the credential broker for model providers and GitHub when you want central r
 
 ## What Beachside records
 
-Recovery references and error messages never contain secret values. `String(secret)`, `JSON.stringify` and `console.log` show `[secret]`.
+Recovery references and error messages never contain secret values. `String(secret)` and `JSON.stringify` show `[secret]`, and `console.log` shows `Secret(plain)` or `Secret(brokered)`.

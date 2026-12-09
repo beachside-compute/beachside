@@ -60,15 +60,19 @@ export class Secret {
   }
 }
 
-function checkedValue(value: string): string {
+function checkedValue(value: string, brokered: boolean): string {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JavaScript callers can pass anything, and a missing env var is the common mistake.
   if (typeof value !== "string" || !value.length)
     throw new BeachsideError("INVALID_ARGUMENT", "A secret needs a non-empty string value");
 
-  if (/[\r\n\0]/.test(value) || value.length > 8192)
+  if (value.includes("\0"))
+    throw new BeachsideError("INVALID_ARGUMENT", "A secret value cannot contain NUL");
+
+  // A brokered value goes into an HTTP header, so it is one bounded line.
+  if (brokered && (/[\r\n]/.test(value) || value.length > 8192))
     throw new BeachsideError(
       "INVALID_ARGUMENT",
-      "A secret value must be at most 8192 characters without newlines or NUL",
+      "A brokered secret value must be at most 8192 characters without newlines",
     );
 
   return value;
@@ -90,7 +94,7 @@ function checkedValue(value: string): string {
  * ```
  */
 export function secret(value: string, target?: SecretTarget): Secret {
-  if (target === undefined) return new Secret(checkedValue(value), "plain", []);
+  if (target === undefined) return new Secret(checkedValue(value, false), "plain", []);
   let rules: SecretRule[];
 
   try {
@@ -100,7 +104,7 @@ export function secret(value: string, target?: SecretTarget): Secret {
     throw new BeachsideError("INVALID_ARGUMENT", (error as Error).message);
   }
 
-  return new Secret(checkedValue(value), "brokered", rules);
+  return new Secret(checkedValue(value, true), "brokered", rules);
 }
 
 export type EnvValue = string | Secret;

@@ -108,9 +108,17 @@ function base64(text: string): string {
 export function secretValues(bindings: readonly SecretBinding[] | undefined): string[] {
   return (bindings ?? []).flatMap((binding) => [
     binding.value,
-    ...binding.rules.flatMap((rule) =>
-      rule.header.format === "raw" ? [] : [secretHeaderValue(binding.value, rule.header)],
-    ),
+    ...binding.rules.flatMap((rule) => {
+      if (rule.header.format === "raw") return [];
+
+      // A Basic credential can be echoed without its scheme, so its encoding is hidden too.
+      return rule.header.format === "basic"
+        ? [
+            secretHeaderValue(binding.value, rule.header),
+            base64(`${rule.header.username ?? ""}:${binding.value}`),
+          ]
+        : [secretHeaderValue(binding.value, rule.header)];
+    }),
   ]);
 }
 
@@ -132,15 +140,19 @@ export function secretsProblem(
   if (bindings.length > support.maxSecrets)
     return `This adapter brokers at most ${support.maxSecrets} secrets per sandbox`;
 
-  const headers = new Set<string>();
+  const headers = new Map<string, string>();
 
   for (const binding of bindings)
     for (const rule of binding.rules) {
       const key = `${rule.host} ${rule.header.name.toLowerCase()}`;
+      const owner = headers.get(key);
 
-      if (support.delivery === "header" && headers.has(key))
+      if (owner === binding.env)
+        return `Secret ${binding.env} sets the ${rule.header.name.toLowerCase()} header for ${rule.host} twice`;
+
+      if (support.delivery === "header" && owner !== undefined)
         return `Two secrets set the ${rule.header.name.toLowerCase()} header for ${rule.host}`;
-      headers.add(key);
+      headers.set(key, binding.env);
 
       if (rule.header.format === "basic" && !support.basicAuth)
         return `Secret ${binding.env}: ${rule.host} needs Basic auth, which this adapter cannot broker. Use a plain secret(value), or a preset without that host (github-api instead of github)`;
@@ -213,8 +225,19 @@ export function secretRules(options: SecretRuleOptions): SecretRule[] {
   }
 
   if (!rules.length) throw new Error("A brokered secret needs `for` (a service preset) or `hosts`");
+  const unique = new Map<string, SecretRule>();
 
-  return rules;
+  // A host named by both the preset and `hosts` with the same header counts once.
+  for (const rule of rules) {
+    const key = `${rule.host} ${rule.header.name.toLowerCase()}`;
+    const seen = unique.get(key);
+
+    if (seen && JSON.stringify(seen.header) !== JSON.stringify(rule.header))
+      throw new Error(`The secret sets the ${rule.header.name} header for ${rule.host} two ways`);
+    unique.set(key, seen ?? rule);
+  }
+
+  return [...unique.values()];
 }
 
 /**

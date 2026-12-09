@@ -101,6 +101,8 @@ test("secret() without a target is a plain secret", () => {
   expect(plain.rules).toEqual([]);
   expect(String(plain)).toBe("[secret]");
   expect(plain.reveal()).toBe(PAT);
+  // A plain secret is env, so a multi-line key (PEM) is fine; a brokered one is a header.
+  expect(secret("-----BEGIN KEY-----\nabc\n-----END KEY-----").mode).toBe("plain");
 });
 
 test("secret() values never print, serialize or reach recovery references", async () => {
@@ -216,6 +218,11 @@ test("adapters without brokering refuse before any effect, never falling back to
     await client.sandboxes.create({ env: { GH_TOKEN: secret(PAT) } });
     expect(f.creates[0]?.env).toEqual({ GH_TOKEN: PAT });
     expect(f.creates[0]?.secrets).toBeUndefined();
+
+    // An array is not a create request; it never becomes a default create.
+    // @ts-expect-error JavaScript callers can pass anything.
+    await expect(client.sandboxes.create([])).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+    expect(f.creates).toHaveLength(1);
   } finally {
     await client.close();
   }
