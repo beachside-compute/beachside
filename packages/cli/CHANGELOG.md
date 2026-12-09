@@ -1,5 +1,11 @@
 # @beachside/cli
 
+## 0.29.0
+
+### Minor Changes
+
+- [#372](https://github.com/beachside-compute/beachside/pull/372) [`f64cf6c`](https://github.com/beachside-compute/beachside/commit/f64cf6ccbd7cbbee428a03f8783dc66c3bff9ac1) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Add background CLI update checks (6-hour cache) with terminal stderr notices and an optional `update` field in `--json` success envelopes, plus `beachside upgrade [version] [--check]` with package-manager detection and duplicate-PATH shadowing warnings.
+
 ## 0.28.1
 
 ### Patch Changes
