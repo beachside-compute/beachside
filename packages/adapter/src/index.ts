@@ -73,6 +73,8 @@ export * from "./preview";
 
 export * from "./ssh";
 
+export * from "./secrets";
+
 export type CreateInput = {
   image: Image;
   networkPolicy: string;
@@ -86,6 +88,13 @@ export type CreateInput = {
    * tokens or include them in messages. Requires `supports.createEnv`.
    */
   env?: Record<string, string>;
+  /**
+   * Brokered secrets: each binding's environment variable gets a placeholder and the
+   * provider adds the real value to HTTPS requests for its hosts. Values never enter the
+   * sandbox, recovery tokens or messages. Requires `supports.secrets`; the runtime rejects
+   * anything the adapter cannot broker before `prepare`.
+   */
+  secrets?: import("./secrets").SecretBinding[];
   /**
    * Wall-clock lifetime for this sandbox, replacing the setup `lifecycle.lifetimeSeconds`.
    * The runtime checks it against `supports.lifetime` before `prepare`.
@@ -347,6 +356,11 @@ export type Guarantees<C extends Command["kind"] = Command["kind"]> = {
    * and terminal, including after reopen in another process. Absent rejects create `env`.
    */
   createEnv?: boolean;
+  /**
+   * Brokered secrets: how this connection keeps create-time secrets out of the sandbox.
+   * Absent rejects any create `secrets`; Beachside never falls back to plain env.
+   */
+  secrets?: import("./secrets").SecretSupport;
   /**
    * Per-create `lifetimeSeconds` this connection applies natively, in whole seconds. Absent
    * rejects a per-create lifetime; the setup lifetime still applies.
