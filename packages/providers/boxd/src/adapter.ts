@@ -43,6 +43,7 @@ import {
   type RecoveryAttempt,
   type ResourceReference,
   type Sandbox,
+  secretHosts,
   type SecretBinding,
   type SecretSupport,
   type SandboxInfo,
@@ -336,7 +337,7 @@ const secretPuts = (bindings: readonly SecretBinding[] | undefined) =>
   (bindings ?? []).map((binding) => ({
     name: binding.env,
     value: binding.value,
-    domains: [...new Set(binding.rules.map((rule) => rule.host))],
+    domains: secretHosts(binding),
   }));
 
 type SecretPut = ReturnType<typeof secretPuts>[number];
@@ -1591,7 +1592,14 @@ export function createBoxdAdapter(
             if (input.secrets?.length && input.image.value !== cluster.defaultImage)
               throw new AdapterError(
                 "UNSUPPORTED",
-                "boxd attaches brokered secrets through a machine spec, which starts from the default image; use the default image",
+                `boxd attaches brokered secrets through a machine spec, which starts from boxd's default image (${cluster.defaultImage}); this create uses ${input.image.value}`,
+              );
+
+            // Destroy carries the names in its 4096-byte recovery token.
+            if (Buffer.byteLength(JSON.stringify(input.secrets?.map((s) => s.env) ?? [])) > 2048)
+              throw new AdapterError(
+                "INVALID_ARGUMENT",
+                "boxd brokered secret names are too long together; use shorter or fewer names",
               );
             await mountCheck(input, ctx);
 
@@ -1690,7 +1698,18 @@ export function createBoxdAdapter(
                 "boxd retained mount identity exceeds recovery bound",
               );
 
-            return { ...input, mounts, secrets };
+            // Keep the secret names that fit the recovery bound; mounts come first.
+            const kept: string[] = [];
+
+            for (const name of secrets.slice(0, 64)) {
+              const token = { id: input.id, mounts, secrets: [...kept, name] };
+
+              if (Buffer.byteLength(JSON.stringify(token)) > 4096) break;
+
+              kept.push(name);
+            }
+
+            return { ...input, mounts, secrets: kept };
           },
           async submit(input, ctx) {
             const token = { id: input.id, mounts: input.mounts, secrets: input.secrets };
