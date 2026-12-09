@@ -31,6 +31,8 @@ export const checkNames = [
   "env-odd-value",
   "env-per-command",
   "env-override",
+  "secret-plain",
+  "secret-brokered",
   "file-roundtrip",
   "clock",
   "network",

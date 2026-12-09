@@ -1,36 +1,84 @@
 {
   "$schema": "https://beachside.run/schema/beachside.json",
-  "adapters": { "searchProject": true },
+  "adapters": {
+    "searchProject": true
+  },
   "profiles": {
     "boxd": {
       "provider": "boxd",
-      "credentials": { "apiKey": "env:BOXD_API_KEY" },
-      "config": { "org": "env:BOXD_ORG", "network": "internet" }
+      "credentials": {
+        "apiKey": "env:BOXD_API_KEY"
+      },
+      "config": {
+        "org": "env:BOXD_ORG",
+        "network": "internet"
+      }
     },
     "freestyle": {
       "provider": "freestyle",
-      "credentials": { "apiKey": "env:FREESTYLE_API_KEY" },
-      "config": { "network": "internet" }
+      "credentials": {
+        "apiKey": "env:FREESTYLE_API_KEY"
+      },
+      "config": {
+        "network": "internet"
+      }
     },
     "daytona": {
       "provider": "daytona",
-      "credentials": { "apiKey": "env:DAYTONA_API_KEY" },
-      "config": { "target": "us", "network": "daytona-default" }
+      "credentials": {
+        "apiKey": "env:DAYTONA_API_KEY"
+      },
+      "config": {
+        "target": "us",
+        "network": "daytona-default"
+      }
     },
     "e2b": {
       "provider": "e2b",
-      "credentials": { "apiKey": "env:E2B_API_KEY" },
-      "config": { "network": "internet" }
+      "credentials": {
+        "apiKey": "env:E2B_API_KEY"
+      },
+      "config": {
+        "network": "internet"
+      }
     },
     "archil": {
       "provider": "archil",
-      "credentials": { "apiKey": "env:ARCHIL_API_KEY" },
-      "config": { "network": "internet" }
+      "credentials": {
+        "apiKey": "env:ARCHIL_API_KEY"
+      },
+      "config": {
+        "network": "internet"
+      }
     },
     "upstash-box": {
       "provider": "upstash-box",
-      "credentials": { "apiKey": "env:UPSTASH_BOX_API_KEY" },
-      "config": { "image": "node", "network": "internet" }
+      "credentials": {
+        "apiKey": "env:UPSTASH_BOX_API_KEY"
+      },
+      "config": {
+        "image": "node",
+        "network": "internet"
+      }
+    }
+  },
+  "env": {
+    "smoke-plain": {
+      "values": {
+        "SMOKE_PLAIN": {
+          "kind": "ref",
+          "ref": "env:SMOKE_PLAIN_VALUE"
+        }
+      }
+    },
+    "smoke-brokered": {
+      "values": {
+        "SMOKE_BROKERED": {
+          "kind": "ref",
+          "ref": "env:SMOKE_BROKERED_VALUE",
+          "hosts": ["postman-echo.com"]
+        }
+      }
     }
   }
 }
