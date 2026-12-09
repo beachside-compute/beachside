@@ -71,6 +71,30 @@ Beachside has two ways to keep a key out of a sandbox. The call you write decide
 
 Use the credential broker for model providers and GitHub when you want central revocation and limits. Use provider-brokered secrets for any other HTTPS API, for tools that can't change their base URL, or when you don't run a broker.
 
+## From the CLI: env sets
+
+In an env set (in `beachside.json` under `env`, or on your org's Config page), a `ref` value is a plain secret: the CLI resolves the reference and puts the value in the sandbox environment. Add `for` (a preset) or `hosts` to have the provider broker it instead:
+
+```json
+{
+  "env": {
+    "agent-keys": {
+      "values": {
+        "OPENAI_API_KEY": { "kind": "ref", "ref": "op://Dev/openai/key", "for": "openai" },
+        "INTERNAL_TOKEN": {
+          "kind": "ref",
+          "ref": "env:INTERNAL_TOKEN",
+          "hosts": ["api.internal.example.com"]
+        },
+        "DATABASE_URL": { "kind": "ref", "ref": "op://Dev/db/url" }
+      }
+    }
+  }
+}
+```
+
+`beachside create --env-set agent-keys` then fails before anything is created if the provider cannot broker, and `beachside inspect` shows how each variable arrives: `plain`, `brokered by <provider>`, or for a `--grant`, `brokered by Beachside`. A setup that builds a cache cannot carry brokered secrets, because the cached sandbox is a restore; pass `--no-cache` for those creates. Beachside Cloud stores only the reference and the hosts, never the value.
+
 ## Provider support
 
 | Provider    | Brokered secrets                                                                                                                                                                                                                                     |

@@ -138,6 +138,18 @@ export const SandboxRecord = z.strictObject({
     .optional(),
   /** The credential-broker grant `create --grant` put in the sandbox env; never the token. */
   grant: SandboxGrantRecord.optional(),
+  /** Env-set secrets and how each reaches the sandbox; names only, never values. */
+  secrets: z
+    .array(
+      z.strictObject({
+        env: z.string().min(1).max(256),
+        /** `plain`: the value is in the sandbox env; `provider`: the provider brokers it. */
+        delivery: z.enum(["plain", "provider"]),
+        hosts: z.array(z.string().min(1)).max(64).optional(),
+      }),
+    )
+    .max(256)
+    .optional(),
   /** The beachbar token `create --board` put in the sandbox env; never the token itself. */
   board: SandboxBoardRecord.optional(),
   /** Size and region, for Beachside Cloud's cost estimates; absent when neither is known. */
