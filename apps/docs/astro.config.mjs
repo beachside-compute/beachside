@@ -177,6 +177,7 @@ export default defineConfig({
             { slug: "docs/reference/generated-typescript" },
           ],
         },
+        { label: "Changelog", link: "/changelog/" },
         { slug: "docs/privacy", label: "Privacy" },
       ],
     }),

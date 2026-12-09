@@ -19,6 +19,7 @@
     "analytics:test": "playwright test"
   },
   "dependencies": {
+    "@astrojs/rss": "4.0.19",
     "@astrojs/starlight": "0.42.4",
     "astro": "7.4.14",
     "posthog-js": "^1.448.0"

@@ -1,0 +1,78 @@
+# Drafts one weekly changelog pull request. It never pushes to main, never merges, and never posts the draft.
+#
+# Friday 06:00 America/Chicago.
+# CST (early November through early March): 12:00 UTC, cron `0 12 * * 5`.
+# CDT (early March through early November): 11:00 UTC, cron `0 11 * * 5`.
+# Both are scheduled. The guard continues only when America/Chicago local time is Friday 06:00,
+# so the off-season run exits before it collects anything or opens a pull request.
+# A delayed runner that starts after 07:00 Chicago also skips; run the workflow by hand to draft that week.
+# workflow_dispatch skips the clock check.
+name: Weekly changelog
+on:
+  schedule:
+    - cron: "0 11 * * 5"
+    - cron: "0 12 * * 5"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+  # The credential broker accepts this job's OIDC token. Same trust model as PR review.
+  id-token: write
+concurrency:
+  group: weekly-changelog
+  cancel-in-progress: false
+jobs:
+  draft:
+    # Reuses the review bot's broker. An empty URL means the Pi setup is not configured, so skip
+    # instead of failing every Friday. The broker policy still has to name this workflow.
+    if: vars.BEACHSIDE_BROKER_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: bun install --frozen-lockfile
+      - run: bun run build:packages
+      - id: guard
+        run: bun .github/changelog/draft.mjs guard
+      - name: Collect merged pull requests and changesets
+        if: steps.guard.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/changelog/draft.mjs collect --out ${{ runner.temp }}/changelog-input.json
+      - name: Restore the review image
+        if: steps.guard.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .pr-review/image-id
+          key: pr-review-image-${{ github.run_id }}
+          restore-keys: pr-review-image-
+      - name: Draft the entry with Pi
+        if: steps.guard.outputs.run == 'true'
+        env:
+          CHANGELOG_INPUT: ${{ runner.temp }}/changelog-input.json
+          CHANGELOG_DECISION: ${{ runner.temp }}/changelog-decision.json
+          CHANGELOG_ENTRY: ${{ runner.temp }}/changelog-entry.md
+          CHANGELOG_PROMPT: .github/changelog/PROMPT.md
+          REVIEW_IMAGE_FILE: .pr-review/image-id
+          REVIEW_GATEWAY: ${{ vars.PR_REVIEW_GATEWAY }}
+          REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
+          REVIEW_GATEWAY_INTEGRATION: ${{ vars.PR_REVIEW_GATEWAY_INTEGRATION }}
+          PR_REVIEW_DEBUG: ${{ vars.PR_REVIEW_DEBUG }}
+          BEACHSIDE_BROKER_URL: ${{ vars.BEACHSIDE_BROKER_URL }}
+          BEACHSIDE_BROKER_AUDIENCE: ${{ vars.BEACHSIDE_BROKER_AUDIENCE }}
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
+        run: bun examples/changelog/run.ts
+      - name: Open or update the pull request
+        if: steps.guard.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/changelog/draft.mjs publish --input ${{ runner.temp }}/changelog-input.json --decision ${{ runner.temp }}/changelog-decision.json --entry ${{ runner.temp }}/changelog-entry.md

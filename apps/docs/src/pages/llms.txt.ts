@@ -17,6 +17,10 @@ export async function GET(): Promise<Response> {
 
 Each page below is the Markdown source of a page on https://beachside.run. The same page is at its address with \`.md\` in place of the trailing slash, for example https://beachside.run/docs/guides/recovery.md.
 
+## Changelog
+
+- [Changelog](https://beachside.run/changelog/): User-visible changes, newest first. Feed: https://beachside.run/changelog/rss.xml
+
 ## Agent setup
 
 - [Set up Beachside](https://beachside.run/setup.md): Step-by-step setup runbook for coding agents installing the CLI, local provider adapters, and skills.
