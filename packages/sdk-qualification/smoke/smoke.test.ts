@@ -445,7 +445,7 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
         ...labels(),
         "--ttl",
         "15m",
-        ...(entry?.create ?? []),
+        ...(entry?.secretCreate ?? entry?.create ?? []),
         "--env-set",
         "smoke-brokered",
       ]);

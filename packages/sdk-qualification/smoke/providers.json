@@ -1,10 +1,11 @@
 {
-  "$comment": "What each supported provider runs in the smoke matrix. `env` names the variables its profile reads and `secrets` the ones that are keys (scrubbed from every log); `create` adds create and run flags; `labels: false` marks providers whose sandboxes carry no labels (gc cannot see them); `exceptions` maps a check to the written reason it may fail, reported as restricted instead of fail.",
+  "$comment": "What each supported provider runs in the smoke matrix. `env` names the variables its profile reads and `secrets` the ones that are keys (scrubbed from every log); `create` adds create and run flags; `secretCreate` replaces them for the brokered-secret sandbox; `labels: false` marks providers whose sandboxes carry no labels (gc cannot see them); `exceptions` maps a check to the written reason it may fail, reported as restricted instead of fail.",
   "providers": {
     "boxd": {
       "env": ["BOXD_API_KEY", "BOXD_ORG"],
       "secrets": ["BOXD_API_KEY"],
       "create": ["--image", "node:22-bookworm"],
+      "secretCreate": [],
       "labels": true,
       "exceptions": {}
     },
