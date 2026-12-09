@@ -485,7 +485,7 @@ export function createBoxdAdapter(
       credentials: {
         apiKey: {
           env: "BOXD_API_KEY",
-          description: "A boxd API key; create one with `boxd auth keys create beachside`.",
+          description: "A boxd API key; create one on the boxd keys page.",
           url: "https://app.boxd.sh/keys",
         },
       },
@@ -494,8 +494,8 @@ export function createBoxdAdapter(
           env: "BOXD_ORG",
           required: true,
           description:
-            "The id (org-...) of the boxd org the key belongs to; `boxd auth --json` lists your orgs with their ids.",
-          url: "https://docs.boxd.sh/cli/authentication",
+            "The id (org-...) of the boxd org the key belongs to; the boxd org page shows it.",
+          url: "https://app.boxd.sh/org",
         },
         network: {
           env: "BOXD_NETWORK",
