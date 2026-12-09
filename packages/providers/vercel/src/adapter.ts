@@ -355,7 +355,7 @@ export function createVercelAdapter(
         token: {
           env: "VERCEL_TOKEN",
           description: "A Vercel access token with access to the team.",
-          url: "https://vercel.com/docs/rest-api#creating-an-access-token",
+          url: "https://vercel.com/account/settings/tokens",
         },
       },
       config: {
