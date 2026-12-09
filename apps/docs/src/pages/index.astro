@@ -2205,6 +2205,7 @@ const year = new Date().getFullYear();
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
             event.preventDefault();
             spot = link.dataset.waitlist ?? "lead";
+
             if (!form.hidden) status.hidden = true;
             dialog.showModal();
             (form.hidden ? dialog.querySelector<HTMLElement>("[data-waitlist-close]") : email)?.focus();
@@ -2222,9 +2223,11 @@ const year = new Date().getFullYear();
           event.preventDefault();
 
           const address = email.value.trim();
+
           if (!email.checkValidity() || !address) {
             show("Please enter a valid email address.", "error");
             email.focus();
+
             return;
           }
 
@@ -2241,6 +2244,7 @@ const year = new Date().getFullYear();
                 website: form.querySelector<HTMLInputElement>("input[name=website]")?.value ?? "",
               }),
             });
+
             const body: { ok?: boolean; message?: string } = await response.json().catch(() => ({}));
 
             if (response.ok && body.ok === true) {
