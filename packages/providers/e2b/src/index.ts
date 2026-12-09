@@ -260,6 +260,8 @@ const DestroyToken = z.strictObject({
   retainedTemplateId: z.string().max(128).optional(),
   retainedVolumeNames: z.array(z.string().min(1).max(128)).max(32).optional(),
   mountDurability: z.array(importMountDurability).max(32).optional(),
+  /** The `beachside_secrets` metadata key of the sandbox's brokered secrets. */
+  secretsKey: z.string().min(1).max(128).optional(),
 });
 
 function destroyToken(record: E2BRecord, sandboxId: string): z.infer<typeof DestroyToken> {
@@ -274,6 +276,8 @@ function destroyToken(record: E2BRecord, sandboxId: string): z.infer<typeof Dest
   }
 
   if (record.metadata.beachside_build) token.retainedTemplateId = record.templateId;
+
+  if (record.metadata.beachside_secrets) token.secretsKey = record.metadata.beachside_secrets;
 
   const rejected: z.infer<typeof DestroyToken> = {
     ...token,
@@ -293,10 +297,12 @@ function destroyToken(record: E2BRecord, sandboxId: string): z.infer<typeof Dest
 
 function destroyValue(
   token: z.infer<typeof DestroyToken>,
+  leftoverSecrets: readonly string[] = [],
 ): import("@beachside/adapter").DestroyValue {
   const value: import("@beachside/adapter").DestroyValue = {
     computeStopped: true,
     retainedResources: [
+      ...leftoverSecrets,
       ...(token.retainedTemplateId ? [`e2b-template:${token.retainedTemplateId}`] : []),
       ...(token.mountDurability?.map((mount) => `e2b-volume:${mount.volume.nativeId}`) ?? []),
       ...(token.retainedVolumeNames?.map((name) => `e2b-volume-name:${name}`) ?? []),
@@ -1136,6 +1142,13 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
                   : "E2B network policy is unsupported",
               );
 
+            // A rule sets headers but opens nothing, so a blocked sandbox never sends them.
+            if (input.secrets?.length && input.networkPolicy === "blocked")
+              throw new AdapterError(
+                "UNSUPPORTED",
+                'E2B brokers secrets only for hosts the sandbox can reach; use network "internet" or an allowlist with those hosts',
+              );
+
             if (input.labels && Object.keys(input.labels).some((key) => ownerKeys.includes(key)))
               throw new AdapterError("INVALID_ARGUMENT", "Reserved E2B metadata key");
             await verifyAuthority();
@@ -1483,20 +1496,15 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
 
             if (box.reference) await find(box.id, box.reference);
 
-            const secretsKey = await transport
-              .get(box.id)
-              .then((record) => record?.metadata.beachside_secrets)
-              .catch(() => undefined);
-
             try {
               await transport.kill(box.id, ctx.signal);
               token.stage = "accepted";
               await ctx.checkpoint(token);
 
-              // The sandbox is going, so its secrets go too; any left are swept later.
-              if (secretsKey) await releaseSecrets(secretsKey);
+              // The sandbox is going, so its secrets go too; any left are reported.
+              const left = token.secretsKey ? await releaseSecrets(token.secretsKey) : [];
 
-              if ((await transport.get(box.id)) === null) return destroyValue(token);
+              if ((await transport.get(box.id)) === null) return destroyValue(token, left);
             } catch (error) {
               if (error instanceof AdapterCheckpointError) {
                 error.outcome = destroyOutcome(token);
@@ -1545,7 +1553,10 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
               return ctx.pending(token.data, { pollAfterMs: 1000 });
             }
 
-            return destroyValue(token.data);
+            return destroyValue(
+              token.data,
+              token.data.secretsKey ? await releaseSecrets(token.data.secretsKey) : [],
+            );
           },
           async continue(attempt, ctx) {
             const token = DestroyToken.safeParse(attempt.token);

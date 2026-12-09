@@ -664,6 +664,7 @@ export async function boxdFixture() {
               break;
             }
 
+            // Decoding fills in proto defaults for secrets and size, which a restore never sends.
             if (req.spec) {
               const { secrets: _secrets, size: _size, ...restoreSpec } = req.spec;
               restoreSpecs.push(restoreSpec);
