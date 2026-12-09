@@ -1,5 +1,5 @@
 /**
- * Weekly changelog draft: collect public pull requests and changesets, swap the README marker,
+ * Weekly changelog draft: collect released package notes, swap the README marker,
  * and open or update one `changelog/YYYY-MM-DD` pull request.
  *
  *   bun .github/changelog/draft.mjs dry-run
@@ -110,13 +110,9 @@ export function latestEntryDate(names) {
   return latest;
 }
 
-/** The day after the newest entry, or one week before this run when the page is still empty. */
-export function sinceDate(latest, weekOf) {
-  const week = assertIsoDate(weekOf);
-
-  if (latest === null) return addDays(week, -7);
-
-  return addDays(assertIsoDate(latest), 1);
+/** When the docs changelog is empty, package notes start this many days before the run. */
+export function sinceDate(weekOf) {
+  return addDays(assertIsoDate(weekOf), -7);
 }
 
 export function renderLatestLine(entry) {
@@ -342,105 +338,79 @@ export function publishPlan(existing, decision, weekOf, hasEntries) {
   };
 }
 
-function clip(text, max) {
-  if (text.length <= max) return text;
+const PACKAGE_CHANGELOG = /^packages\/.+\/CHANGELOG\.md$/;
 
-  return `${text.slice(0, max)}\n\n[truncated]`;
+export function packageName(markdown, path) {
+  const match = /^# (.+)$/m.exec(markdown);
+
+  if (match && match[1].trim()) return match[1].trim();
+
+  return path;
 }
 
-export function parseMergedPullRequests(payload, since) {
-  const start = assertIsoDate(since);
+/** `## x.y.z` sections, in file order. Changesets writes the newest version first. */
+export function versionSections(markdown) {
+  const sections = [];
+  let version = null;
+  let lines = [];
 
-  if (!Array.isArray(payload)) throw new Error("Pull request list was not an array.");
+  for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    const heading = /^## (\d+\.\d+\.\d+)\s*$/.exec(line);
 
-  const pulls = [];
+    if (heading) {
+      if (version !== null) sections.push({ version, text: lines.join("\n").trim() });
 
-  for (const item of payload) {
-    if (!isPlain(item)) throw new Error("Pull request entry was not an object.");
-
-    const mergedAt = requiredString(item, "mergedAt");
-
-    if (mergedAt.slice(0, 10) < start) continue;
-
-    const author = isPlain(item.author) && isString(item.author.login) ? item.author.login : "";
-    const body = isString(item.body) ? item.body : "";
-
-    pulls.push({
-      number: isNumber(item.number) && item.number > 0 ? item.number : 0,
-      title: isString(item.title) && item.title.trim() ? item.title.trim() : "(untitled)",
-      url: isString(item.url) ? item.url : "",
-      mergedAt,
-      author,
-      body: clip(body, 12_000),
-    });
-  }
-
-  pulls.sort((left, right) => {
-    if (left.mergedAt < right.mergedAt) return -1;
-
-    if (left.mergedAt > right.mergedAt) return 1;
-
-    return left.number - right.number;
-  });
-
-  return pulls;
-}
-
-export function parseAddedChangesetLog(log) {
-  const added = [];
-  let commit = null;
-  let addedAt = null;
-
-  for (const line of log.split("\n")) {
-    if (!line.trim()) continue;
-
-    const header = /^([0-9a-f]{7,40})\t(\S.*)$/.exec(line);
-
-    if (header) {
-      commit = header[1];
-      addedAt = header[2].trim();
+      version = heading[1];
+      lines = [line];
       continue;
     }
 
-    if (!commit || !addedAt) continue;
+    if (version !== null) lines.push(line);
+  }
 
-    const path = line.trim();
+  if (version !== null) sections.push({ version, text: lines.join("\n").trim() });
 
-    if (!/^\.changeset\/[A-Za-z0-9._-]+\.md$/.test(path) || path === ".changeset/README.md")
-      continue;
+  return sections;
+}
 
-    added.push({ commit, addedAt, path });
+/** Version headings present in `after` and absent from `before`. */
+export function addedVersions(before, after) {
+  const seen = new Set();
+
+  for (const section of versionSections(before)) seen.add(section.version);
+
+  const added = [];
+
+  for (const section of versionSections(after)) {
+    if (seen.has(section.version)) continue;
+
+    added.push(section);
   }
 
   return added;
 }
 
-export function buildInput(repository, weekOf, latest, mergedPayload, changesetLog, readChangeset) {
-  const week = assertIsoDate(weekOf);
-  const since = sinceDate(latest, week);
-  const added = parseAddedChangesetLog(changesetLog);
-  const changesets = [];
+export function buildInput(repository, weekOf, baseline) {
+  const packages = [];
 
-  for (const item of added) {
-    changesets.push({
-      path: item.path,
-      commit: item.commit,
-      addedAt: item.addedAt,
-      body: clip(readChangeset(item.commit, item.path), 12_000),
+  for (const file of baseline.files) {
+    const versions = addedVersions(file.before, file.after);
+
+    if (versions.length === 0) continue;
+
+    packages.push({
+      name: packageName(file.after || file.before, file.path),
+      path: file.path,
+      versions,
     });
   }
 
   return {
     repository: assertRepository(repository),
-    weekOf: week,
-    since,
-    sinceReason:
-      latest === null
-        ? "no changelog entry yet; looking back one week"
-        : `day after changelog entry ${latest}`,
-    mergedPullRequests: parseMergedPullRequests(mergedPayload, since),
-    changesets,
-    truncated: Array.isArray(mergedPayload) && mergedPayload.length >= 200,
+    weekOf: assertIsoDate(weekOf),
+    since: baseline.since,
+    sinceReason: baseline.reason,
+    packages,
   };
 }
 
@@ -649,45 +619,70 @@ function ghJson(args) {
   return JSON.parse(runGh(args));
 }
 
-function readChangeset(root, commit, path) {
-  if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Error(`Bad changeset commit ${commit}.`);
+function showFile(root, rev, path) {
+  if (!rev) return "";
 
-  return runGit(root, ["show", `${commit}:${path}`]);
+  const result = spawnSync("git", ["show", `${rev}:${path}`], { cwd: root, encoding: "utf8" });
+
+  if (result.status !== 0) return "";
+
+  return result.stdout;
 }
 
-function loadInput(root, weekOf) {
-  const names = entryNames(root);
-  const latest = latestEntryDate(names);
-  const since = sinceDate(latest, weekOf);
+function changelogPaths(root, commit) {
+  const output = commit
+    ? runGit(root, ["diff", "--name-only", commit, "HEAD", "--", "packages"])
+    : runGit(root, ["ls-files", "--", "packages"]);
 
-  const merged = ghJson([
-    "pr",
-    "list",
-    "--repo",
-    REPOSITORY,
-    "--state",
-    "merged",
-    "--limit",
-    "200",
-    "--json",
-    "number,title,body,mergedAt,url,author",
-    "--search",
-    `merged:>=${since}`,
-  ]);
+  const paths = [];
 
-  const log = runGit(root, [
-    "log",
-    `--since=${since}T00:00:00Z`,
-    "--diff-filter=A",
-    "--pretty=format:%H%x09%cI",
-    "--name-only",
-    "--",
-    ".changeset",
-  ]);
+  for (const line of output.split("\n")) {
+    const path = line.trim();
 
-  return buildInput(REPOSITORY, weekOf, latest, merged, log, (commit, path) =>
-    readChangeset(root, commit, path),
-  );
+    if (PACKAGE_CHANGELOG.test(path)) paths.push(path);
+  }
+
+  paths.sort();
+
+  return paths;
+}
+
+/**
+ * Released notes to draft from. An existing docs entry starts the diff at the commit that added
+ * it. With no entry, the diff starts at the last commit before the seven-day window.
+ */
+export function collectReleaseInput(root, weekOf) {
+  const latest = latestEntryDate(entryNames(root));
+  let commit = null;
+  let since = null;
+  let reason = "";
+
+  if (latest) {
+    const path = `${CHANGELOG_DIR}/${latest}.md`;
+
+    commit = runGit(root, ["log", "-1", "--diff-filter=A", "--format=%H", "--", path]);
+
+    if (!commit) throw new Error(`No commit adds ${path}.`);
+
+    since = latest;
+    reason = `package changelogs added after ${commit.slice(0, 12)}, which added ${path}`;
+  } else {
+    since = sinceDate(weekOf);
+    commit = runGit(root, ["rev-list", "-1", `--before=${since}T00:00:00Z`, "HEAD"]) || null;
+    reason = `no docs changelog entry yet; package changelogs committed since ${since}`;
+  }
+
+  const files = [];
+
+  for (const path of changelogPaths(root, commit)) {
+    files.push({
+      path,
+      before: showFile(root, commit, path),
+      after: showFile(root, "HEAD", path),
+    });
+  }
+
+  return buildInput(REPOSITORY, weekOf, { since, reason, files });
 }
 
 function loadOpen() {
@@ -709,7 +704,7 @@ function summarize(input, open) {
   const lines = [
     `Repository: ${input.repository}`,
     `Week of ${input.weekOf}. Since ${input.since} (${input.sinceReason}).`,
-    `${input.mergedPullRequests.length} merged pull requests, ${input.changesets.length} changesets.`,
+    `${input.packages.length} packages with new released notes.`,
   ];
 
   const chosen = chooseChangelogPullRequest(open);
@@ -720,12 +715,16 @@ function summarize(input, open) {
       : `No open changelog pull request. A run would open changelog/${input.weekOf}.`,
   );
 
-  const shown = input.mergedPullRequests.slice(0, 8);
+  const shown = input.packages.slice(0, 8);
 
-  for (const pull of shown) lines.push(`  #${pull.number} ${pull.title}`);
+  for (const item of shown) {
+    const versions = item.versions.map((section) => section.version).join(", ");
 
-  if (input.mergedPullRequests.length > shown.length) {
-    lines.push(`  … ${input.mergedPullRequests.length - shown.length} more`);
+    lines.push(`  ${item.name} ${versions}`);
+  }
+
+  if (input.packages.length > shown.length) {
+    lines.push(`  … ${input.packages.length - shown.length} more`);
   }
 
   return lines.join("\n");
@@ -733,7 +732,7 @@ function summarize(input, open) {
 
 function collect(dryRun) {
   const weekOf = option("--week") ?? utcDate(new Date());
-  const input = loadInput(ROOT, weekOf);
+  const input = collectReleaseInput(ROOT, weekOf);
   const open = loadOpen();
 
   console.error(summarize(input, open));

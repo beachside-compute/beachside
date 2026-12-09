@@ -53,7 +53,7 @@ const signal = new AbortController().signal;
 
 const prompt = "Draft the changelog from /tmp/changelog-input.json.";
 
-const input = '{"weekOf":"2026-01-09","mergedPullRequests":[]}';
+const input = '{"weekOf":"2026-01-09","packages":[]}';
 
 const decision = '{"userVisible":false}\n';
 

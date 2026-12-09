@@ -4,15 +4,15 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  addedVersions,
   assertChangelogBranch,
   buildInput,
   chooseChangelogPullRequest,
+  collectReleaseInput,
   EMPTY_LATEST,
   latestEntryDate,
-  parseAddedChangesetLog,
   parseDecision,
   parseEntry,
-  parseMergedPullRequests,
   publishChangelog,
   publishPlan,
   pullRequestText,
@@ -36,13 +36,12 @@ const decision = {
   tweet: "You can run a command in a sandbox. https://beachside.run/changelog/#2026-01-09",
 };
 
-test("the window starts the day after the newest entry, or one week back when there is none", () => {
+test("an empty docs changelog looks back seven days, and the fixture is not an entry", () => {
   expect(latestEntryDate(["README.md", "9999-12-31.md", "2026-01-02.md", "2026-01-09.md"])).toBe(
     "2026-01-09",
   );
   expect(latestEntryDate(["9999-12-31.md"])).toBeNull();
-  expect(sinceDate("2026-01-09", "2026-01-16")).toBe("2026-01-10");
-  expect(sinceDate(null, "2026-01-16")).toBe("2026-01-09");
+  expect(sinceDate("2026-01-16")).toBe("2026-01-09");
 });
 
 test("the README marker swap keeps the markers and rejects a missing pair", () => {
@@ -127,80 +126,79 @@ test("a quiet week keeps an existing entry's title and otherwise says nothing sh
   expect(publishPlan(existing, decision, "2026-01-16", true).mode).toBe("entry");
 });
 
-test("merged pull requests and added changesets become stable model input", () => {
-  const merged = parseMergedPullRequests(
-    [
-      {
-        number: 8,
-        title: "Later",
-        body: "b".repeat(12_050),
-        mergedAt: "2026-01-12T00:00:00Z",
-        url: "https://github.com/beachside-compute/beachside/pull/8",
-        author: { login: "ada" },
-      },
-      {
-        number: 4,
-        title: "Earlier",
-        body: "",
-        mergedAt: "2026-01-03T00:00:00Z",
-        url: "https://github.com/beachside-compute/beachside/pull/4",
-        author: { login: "ada" },
-      },
+const beforeNotes = `# beachside
+
+## 0.1.0
+
+### Patch Changes
+
+- [#1](https://github.com/beachside-compute/beachside/pull/1) Thanks [@ada](https://github.com/ada)! - First.
+`;
+
+const afterNotes = `# beachside
+
+## 0.2.0
+
+### Patch Changes
+
+- [#2](https://github.com/beachside-compute/beachside/pull/2) Thanks [@ada](https://github.com/ada)! - Write a whole file.
+- Updated dependencies []:
+  - @beachside/adapter@0.2.0
+
+## 0.1.0
+
+### Patch Changes
+
+- [#1](https://github.com/beachside-compute/beachside/pull/1) Thanks [@ada](https://github.com/ada)! - First.
+`;
+
+test("only version sections that were not already released are kept", () => {
+  const added = addedVersions(beforeNotes, afterNotes);
+
+  expect(added.map((section) => section.version)).toEqual(["0.2.0"]);
+  expect(added[0].text).toContain("Updated dependencies");
+  expect(added[0].text).toContain("[#2](https://github.com/beachside-compute/beachside/pull/2)");
+  expect(addedVersions(afterNotes, afterNotes)).toEqual([]);
+
+  const input = buildInput("beachside-compute/beachside", "2026-01-16", {
+    since: "2026-01-09",
+    reason: "no docs changelog entry yet; package changelogs committed since 2026-01-09",
+    files: [
+      { path: "packages/sdk/CHANGELOG.md", before: beforeNotes, after: afterNotes },
+      { path: "packages/cli/CHANGELOG.md", before: beforeNotes, after: beforeNotes },
     ],
-    "2026-01-10",
-  );
+  });
 
-  expect(merged.map((pull) => pull.number)).toEqual([8]);
-  expect(merged[0].body.endsWith("[truncated]")).toBe(true);
-
-  const added = parseAddedChangesetLog(
-    [
-      "abc1234\t2026-01-11T00:00:00Z",
-      ".changeset/README.md",
-      ".changeset/files.md",
-      "",
-      "def5678\t2026-01-12T00:00:00Z",
-      ".changeset/cli.md",
-    ].join("\n"),
-  );
-
-  expect(added.map((item) => item.path)).toEqual([".changeset/files.md", ".changeset/cli.md"]);
-
-  const input = buildInput(
-    "beachside-compute/beachside",
-    "2026-01-16",
-    null,
-    [
-      {
-        number: 8,
-        title: "Later",
-        body: "Shipped.",
-        mergedAt: "2026-01-12T00:00:00Z",
-        url: "https://github.com/beachside-compute/beachside/pull/8",
-        author: { login: "ada" },
-      },
-    ],
-    "abc1234\t2026-01-11T00:00:00Z\n.changeset/files.md\n",
-    () => "---\n'@beachside/sdk': patch\n---\n\nWrite a whole file.\n",
-  );
-
-  expect(input.sinceReason).toContain("looking back one week");
-  expect(input.mergedPullRequests[0].author).toBe("ada");
-  expect(input.changesets[0].body).toContain("Write a whole file.");
+  expect(input.packages).toHaveLength(1);
+  expect(input.packages[0].name).toBe("beachside");
+  expect(input.packages[0].path).toBe("packages/sdk/CHANGELOG.md");
+  expect(input.sinceReason).toContain("committed since 2026-01-09");
   expect(parseDecision('{"userVisible": false}')).toEqual({ userVisible: false });
 });
 
-test("the prompt keeps the empty-week rule, the draft post, and the style placeholder", async () => {
+test("the prompt keeps the release-note rules and the draft post", async () => {
   const prompt = await readFile(new URL("../.github/changelog/PROMPT.md", import.meta.url), "utf8");
 
   expect(prompt).toContain('{"userVisible": false}');
   expect(prompt).toContain("Do not push");
   expect(prompt).toContain("Do not post to X");
-  expect(prompt).toContain("TODO");
-  expect(prompt).toContain("Do not invent a sample");
+  expect(prompt).toContain("Updated dependencies");
+  expect(prompt).toContain("recipe");
   expect(prompt).toContain("competitor");
   expect(prompt).toContain("beachside-compute/beachside");
 });
+
+function gitAt(cwd, date, args) {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+  });
+
+  if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+
+  return result.stdout.trim();
+}
 
 function git(cwd, args) {
   const result = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -230,6 +228,56 @@ async function repo() {
 
   return { dir, origin, work };
 }
+
+test("released notes come from package changelogs, not from older versions", async () => {
+  const fixture = await repo();
+  const notes = join(fixture.work, "packages/sdk/CHANGELOG.md");
+  const entryPath = join(fixture.work, "apps/docs/src/content/changelog/2026-01-13.md");
+
+  try {
+    await mkdir(join(fixture.work, "packages/sdk"), { recursive: true });
+    await writeFile(notes, beforeNotes);
+    git(fixture.work, ["add", "packages/sdk/CHANGELOG.md"]);
+    gitAt(fixture.work, "2026-01-01T00:00:00Z", ["commit", "-m", "0.1.0"]);
+
+    expect(collectReleaseInput(fixture.work, "2026-01-16").packages).toEqual([]);
+
+    await writeFile(notes, afterNotes);
+    git(fixture.work, ["add", "packages/sdk/CHANGELOG.md"]);
+    gitAt(fixture.work, "2026-01-12T00:00:00Z", ["commit", "-m", "0.2.0"]);
+
+    const week = collectReleaseInput(fixture.work, "2026-01-16");
+
+    expect(week.packages.map((item) => item.versions.map((section) => section.version))).toEqual([
+      ["0.2.0"],
+    ]);
+    expect(week.sinceReason).toContain("committed since 2026-01-09");
+
+    await mkdir(join(fixture.work, "apps/docs/src/content/changelog"), { recursive: true });
+    await writeFile(
+      entryPath,
+      "---\ntitle: Earlier\ndate: 2026-01-13\ndescription: Earlier.\n---\n\nEarlier.\n",
+    );
+    git(fixture.work, ["add", "apps/docs/src/content/changelog/2026-01-13.md"]);
+    gitAt(fixture.work, "2026-01-13T00:00:00Z", ["commit", "-m", "docs entry"]);
+
+    const later = `${afterNotes.replace("## 0.2.0", "## 0.3.0\n\n### Patch Changes\n\n- [#3](https://github.com/beachside-compute/beachside/pull/3) Thanks [@ada](https://github.com/ada)! - Third.\n\n## 0.2.0")}`;
+
+    await writeFile(notes, later);
+    git(fixture.work, ["add", "packages/sdk/CHANGELOG.md"]);
+    gitAt(fixture.work, "2026-01-14T00:00:00Z", ["commit", "-m", "0.3.0"]);
+
+    const next = collectReleaseInput(fixture.work, "2026-01-16");
+
+    expect(next.since).toBe("2026-01-13");
+    expect(next.sinceReason).toContain("2026-01-13.md");
+    expect(next.packages.map((item) => item.versions.map((section) => section.version))).toEqual([
+      ["0.3.0"],
+    ]);
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true });
+  }
+});
 
 test("publish pushes a changelog branch and does not move main", async () => {
   const fixture = await repo();

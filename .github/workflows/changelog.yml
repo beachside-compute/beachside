@@ -32,7 +32,7 @@ jobs:
           node-version: 22
       - run: bun install --frozen-lockfile
       - run: bun run build:packages
-      - name: Collect merged pull requests and changesets
+      - name: Collect released package notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun .github/changelog/draft.mjs collect --out ${{ runner.temp }}/changelog-input.json
