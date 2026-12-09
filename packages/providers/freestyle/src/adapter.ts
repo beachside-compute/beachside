@@ -131,7 +131,6 @@ function checkSecrets(policy: string, secrets: readonly SecretBinding[] | undefi
       "UNSUPPORTED",
       'Freestyle brokers secrets only with network "internet": its TLS rules also open the host',
     );
-  secretHeadersByHost(secrets);
 }
 
 /** Freestyle's platform default base snapshot: Ubuntu 24.04 with 4 vCPU and 8 GiB. */

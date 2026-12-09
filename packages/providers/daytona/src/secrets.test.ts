@@ -81,6 +81,9 @@ function fixture(options: { rejectSandbox?: boolean } = {}) {
       if (url.pathname.startsWith("/api/sandbox/beachside-orphan") && method === "GET")
         return Response.json({ message: "not found" }, { status: 404 });
 
+      if (url.pathname === "/api/sandbox/beachside-alive" && method === "GET")
+        return Response.json({ id: "alive", name: "beachside-alive" });
+
       if (url.pathname === "/api/sandbox" && method === "POST") {
         const body = JSON.parse(String(init?.body));
         sandboxBodies.push(body);
@@ -115,12 +118,20 @@ function fixture(options: { rejectSandbox?: boolean } = {}) {
   return { connect, secrets, sandboxBodies, deleted };
 }
 
-test("brokered secrets become per-sandbox Daytona secrets mounted as placeholders; old orphans are swept", async () => {
+test("brokered secrets become per-sandbox Daytona secrets mounted as placeholders; only orphans are swept", async () => {
   const f = fixture();
 
   f.secrets.set("old", {
     id: "old",
     name: "beachside-orphan-OPENAI_API_KEY",
+    value: "x",
+    hosts: [],
+    description: DESCRIPTION,
+    createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+  });
+  f.secrets.set("live", {
+    id: "live",
+    name: "beachside-alive-OPENAI_API_KEY",
     value: "x",
     hosts: [],
     description: DESCRIPTION,
@@ -139,7 +150,7 @@ test("brokered secrets become per-sandbox Daytona secrets mounted as placeholder
     });
 
     expect(f.deleted).toEqual(["old"]);
-    const [stored] = [...f.secrets.values()];
+    const [, stored] = [...f.secrets.values()];
     const body = f.sandboxBodies[0]!;
     expect(stored).toMatchObject({
       value: KEY,
