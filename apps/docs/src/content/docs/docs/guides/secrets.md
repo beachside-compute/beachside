@@ -73,14 +73,16 @@ Use the credential broker for model providers and GitHub when you want central r
 
 ## Provider support
 
+This follows each provider's documentation; brokered secrets are not yet checked against the live services.
+
 | Provider    | Brokered secrets                                                                                                                                                                                                                                     |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | boxd        | Yes, with the default image. A host-bound boxd secret: the machine holds a `bxds_` placeholder and your program sends the header itself. Names are shared across your sandboxes. No Basic auth.                                                      |
 | Freestyle   | Yes, with `network: "internet"`. Egress TLS rules set the header per host; the VM holds `beachside:<NAME>`. Beachside points `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` at the system CA bundle, which trusts Freestyle's edge. |
 | Archil      | Yes, on paid plans with `network: "internet"`. Egress rules set the header per host; the sandbox holds `beachside:<NAME>` and trusts Archil's egress CA.                                                                                             |
 | Daytona     | Yes. One Daytona secret per variable: the sandbox holds a `dtn_secret_` placeholder and your program sends the header itself. Basic auth works.                                                                                                      |
-| E2B         | Yes. Write-only E2B secrets referenced from network rules; the sandbox holds `beachside:<NAME>`. Basic auth works.                                                                                                                                   |
-| Upstash Box | Yes. Per-box attach headers, fixed at create; the box holds `beachside:<NAME>`.                                                                                                                                                                      |
+| E2B         | Yes, when the sandbox can reach the hosts. Write-only E2B secrets referenced from network rules; the sandbox holds `beachside:<NAME>`. Basic auth works.                                                                                             |
+| Upstash Box | Yes, when the box can reach the hosts. Per-box attach headers, fixed at create; the box holds `beachside:<NAME>`.                                                                                                                                    |
 | Vercel      | Yes, with `network: "internet"`. Firewall credentials-brokering rules; the sandbox holds `beachside:<NAME>`.                                                                                                                                         |
 | Modal       | Not yet                                                                                                                                                                                                                                              |
 | exe.dev     | No                                                                                                                                                                                                                                                   |

@@ -2011,18 +2011,34 @@ test("brokered secrets become header transforms on an open custom policy", async
     });
     expect((await box.inspect()).state).toBe("running");
     expect(JSON.stringify(box.reference)).not.toContain(KEY);
+
+    native.setCreateStatus(400, { error: { message: `header ${KEY} is invalid` } });
+
+    const error = await client.sandboxes
+      .create({ env: { K: secret(KEY, { for: "anthropic" }) } })
+      .then(
+        () => undefined,
+        (cause: Error) => cause,
+      );
+
+    expect(String(error?.message)).toContain("header [redacted] is invalid");
+    expect(String(error?.message)).not.toContain(KEY);
   } finally {
     await client.close();
   }
 
+  const blocked = fixture();
   const refusing = await Beachside.connect({
-    adapter: fixture().adapter,
+    adapter: blocked.adapter,
     config: { ...config, network: "blocked" },
     credentials,
   });
 
   try {
-    expect((await refusing.capabilities()).secrets?.brokered).toBeNull();
+    await expect(
+      refusing.sandboxes.create({ env: { K: secret(KEY, { for: "anthropic" }) } }),
+    ).rejects.toMatchObject({ message: expect.stringContaining('network "internet"') });
+    expect(blocked.effects.create).toBe(0);
   } finally {
     await refusing.close();
   }

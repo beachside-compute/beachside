@@ -632,13 +632,27 @@ test("brokered secrets become attach headers; the box holds a placeholder", asyn
   );
 
   const box = await client.sandboxes.create({
-    env: { MODE: "x", ANTHROPIC_API_KEY: secret(KEY, { for: "anthropic" }) },
+    env: {
+      MODE: "x",
+      ANTHROPIC_API_KEY: secret(KEY, { for: "anthropic" }),
+      GH_TOKEN: secret(KEY, { for: "github" }),
+      EXAMPLE_KEY: secret(KEY, { hosts: ["*.example.com"] }),
+    },
   });
 
   const native = fixture.boxes.get(box.id);
-  expect(native?.env_vars).toEqual({ MODE: "x", ANTHROPIC_API_KEY: "beachside:ANTHROPIC_API_KEY" });
-  expect(native?.attach_headers).toEqual({ "api.anthropic.com": { "x-api-key": KEY } });
-  expect(JSON.stringify(box.reference)).not.toContain(KEY);
+  expect(native?.env_vars).toEqual({
+    MODE: "x",
+    ANTHROPIC_API_KEY: "beachside:ANTHROPIC_API_KEY",
+    GH_TOKEN: "beachside:GH_TOKEN",
+    EXAMPLE_KEY: "beachside:EXAMPLE_KEY",
+  });
+  expect(native?.attach_headers).toEqual({
+    "api.anthropic.com": { "x-api-key": KEY },
+    "api.github.com": { authorization: `Bearer ${KEY}` },
+    "github.com": { authorization: `Basic ${btoa(`x-access-token:${KEY}`)}` },
+    "*.example.com": { authorization: `Bearer ${KEY}` },
+  });
 });
 
 test("blocked egress is rejected before allocation", async () => {

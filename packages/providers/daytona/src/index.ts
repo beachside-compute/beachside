@@ -98,6 +98,8 @@ const SECRET_DESCRIPTION = "Beachside brokered secret; deleted with its sandbox"
 /** A secret older than this whose sandbox is gone is an orphan of an interrupted create. */
 const ORPHAN_SECRET_MS = 60 * 60 * 1000;
 
+const ORPHAN_SWEEP_OWNERS = 16;
+
 const NativeSandbox = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -1539,7 +1541,11 @@ export class DaytonaDriver implements ProviderDriver {
 
         if (!owner) continue;
 
+        // Bound the work one create pays for; later creates sweep the rest.
+        if (!sandboxes.has(owner) && sandboxes.size >= ORPHAN_SWEEP_OWNERS) break;
+
         if (!sandboxes.has(owner)) {
+          // GET /sandbox/{idOrName} resolves names; only its 404 counts as gone.
           const response = await this.request("GET", `/sandbox/${encodeURIComponent(owner)}`);
           sandboxes.set(owner, response.status !== 404);
         }
@@ -2895,7 +2901,14 @@ export class DaytonaDriver implements ProviderDriver {
           ? await this.deleteSandboxSecrets(value.name)
           : [];
 
-      if (value.state !== "destroyed") return pending();
+      // Once pending, completion may come from a read that no longer sees the sandbox or its name.
+      if (value.state !== "destroyed")
+        return leftoverSecrets.length
+          ? unknown(
+              input.identity.submissionId,
+              `Daytona is deleting the sandbox but these secrets may remain: ${leftoverSecrets.join(", ")}; destroy again to retry`,
+            )
+          : pending();
 
       if (retainedResources === undefined && value.labels) {
         const snapshotId = value.labels["beachside.imageSnapshot"];

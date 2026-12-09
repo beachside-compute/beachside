@@ -172,7 +172,7 @@ const Preparation = z.strictObject({
   ttl: z.number().int().min(LIFETIME.minSeconds).max(LIFETIME.maxSeconds).optional(),
   runtime: Runtime,
   env_vars: z.record(z.string(), z.string()).optional(),
-  /** Host pattern to headers; values are brokered secrets and never leave this process. */
+  /** Host pattern to headers; values are brokered secrets, sent to Upstash and never into the box. */
   attach_headers: z.record(z.string(), z.record(z.string(), z.string())).optional(),
   snapshot_id: Id.optional(),
   network_policy: Policy,

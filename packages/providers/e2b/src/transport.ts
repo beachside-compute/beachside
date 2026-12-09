@@ -7,6 +7,8 @@ import {
   RateLimitError,
   ALL_TRAFFIC,
   Secret,
+  SecretError,
+  ServiceBusyError,
   Template,
   TemplateError,
   Volume,
@@ -121,6 +123,48 @@ export function createRejection(
     .slice(0, 300);
 
   return new E2BCreateRejected(code, `E2B rejected sandbox creation${detail ? `: ${detail}` : ""}`);
+}
+
+/**
+ * Classify a Secret.create failure. The pinned SDK raises AuthenticationError (401) and
+ * RateLimitError (429), ServiceBusyError (503, nothing changed) and SecretError with the HTTP
+ * status at the start of its message for other refusals. Anything else is uncertain.
+ */
+export function secretRejection(
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- thrown native values are classified here.
+  error: unknown,
+  apiKey: string,
+  value: string,
+): E2BCreateRejected | undefined {
+  if (!(error instanceof Error)) return undefined;
+
+  const status = error instanceof SecretError ? Number(/^(\d{3}):/.exec(error.message)?.[1]) : NaN;
+
+  const code =
+    error instanceof AuthenticationError
+      ? "UNAUTHENTICATED"
+      : error instanceof RateLimitError
+        ? "RATE_LIMIT"
+        : error instanceof ServiceBusyError
+          ? "UNAVAILABLE"
+          : status === 409
+            ? "CONFLICT"
+            : createRejections.get(status);
+
+  if (!code) return undefined;
+
+  const detail = [apiKey, value]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .reduce((message, secret) => message.replaceAll(secret, "[redacted]"), error.message)
+    .replace(/[\p{Cc}\s]+/gu, " ")
+    .trim()
+    .slice(0, 300);
+
+  return new E2BCreateRejected(
+    code,
+    `E2B rejected a brokered secret${detail ? `: ${detail}` : ""}`,
+  );
 }
 
 export class E2BLifecycleRejected extends AdapterError {
@@ -1193,7 +1237,7 @@ export function createSdkTransport(apiKey: string, fetcher: typeof fetch = fetch
         try {
           await Secret.create(name, value, { ...opts, metadata });
         } catch (error) {
-          throw createRejection(error, apiKey, [value]) ?? error;
+          throw secretRejection(error, apiKey, value) ?? error;
         }
       },
       async list() {

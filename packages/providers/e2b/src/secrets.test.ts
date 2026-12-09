@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { Beachside, secret } from "beachside";
+import { SecretError } from "e2b";
 import { createE2BAdapter } from "./index";
+import { secretRejection } from "./transport";
 import type { E2BRecord, E2BTransport } from "./transport";
 
 const KEY = "CANARY-e2b-brokered-key";
@@ -10,6 +12,8 @@ const fill = (name: string) => `\${e2b.secrets.${name}}`;
 function fixture() {
   const creates: Parameters<E2BTransport["create"]>[0][] = [];
   const records = new Map<string, E2BRecord>();
+
+  const undeletable = new Set<string>();
 
   const stored = new Map<
     string,
@@ -71,13 +75,15 @@ function fixture() {
         return [...stored].map(([name, item]) => ({ name, ...item }));
       },
       async destroy(name) {
+        if (undeletable.has(name)) throw new Error("E2B unavailable");
+
         return stored.delete(name);
       },
       fill,
     },
   };
 
-  return { creates, stored, transport };
+  return { creates, stored, undeletable, transport };
 }
 
 test("brokered secrets are E2B secrets the rules reference; destroy and the sweep remove them", async () => {
@@ -121,6 +127,41 @@ test("brokered secrets are E2B secrets the rules reference; destroy and the swee
 
     await box.destroy();
     expect(f.stored.size).toBe(0);
+  } finally {
+    await client.close();
+  }
+});
+
+test("a secret E2B refuses is a rejection, never echoing the value", () => {
+  const rejection = secretRejection(
+    new SecretError(`409: secret exists ${KEY}`),
+    "private-key",
+    KEY,
+  );
+
+  expect(rejection?.code).toBe("CONFLICT");
+  expect(rejection?.message).not.toContain(KEY);
+  expect(secretRejection(new Error("socket hang up"), "private-key", KEY)).toBeUndefined();
+});
+
+test("destroy reports a secret it could not delete", async () => {
+  const f = fixture();
+
+  const client = await Beachside.connect({
+    adapter: createE2BAdapter(() => f.transport),
+    config: {},
+    credentials: { apiKey: "private-key" },
+  });
+
+  try {
+    const box = await client.sandboxes.create({
+      env: { K: secret(KEY, { hosts: ["api.example.com"] }) },
+    });
+
+    const [name] = f.stored.keys();
+    f.undeletable.add(name!);
+
+    expect((await box.destroy()).retainedResources).toContain(`e2b:secret:${name}`);
   } finally {
     await client.close();
   }

@@ -1541,7 +1541,7 @@ export function createVercelAdapter(
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
           lifetime: createLifetime,
-          secrets: networkPolicy === "internet" ? SECRET_SUPPORT : undefined,
+          secrets: SECRET_SUPPORT,
         },
         suspensionCapabilities: async () =>
           config.persistent
