@@ -296,6 +296,7 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
         keys: {
           values: {
             OPENAI_API_KEY: { kind: "ref", ref: "env:MY_KEY", for: "openai" },
+            STRIPE_KEY: { kind: "ref", ref: "env:MY_KEY", hosts: ["api.stripe.com"] },
             DB_URL: { kind: "ref", ref: "env:MY_DB" },
           },
         },
@@ -318,11 +319,28 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
     expect(JSON.parse(raw).secrets).toEqual([
       { env: "DB_URL", delivery: "plain" },
       { env: "OPENAI_API_KEY", delivery: "provider", hosts: ["api.openai.com"] },
+      { env: "STRIPE_KEY", delivery: "provider", hosts: ["api.stripe.com"] },
     ]);
 
     const inspected = await cli(["inspect", "brk"]);
     expect(inspected.stdout).toContain("OPENAI_API_KEY brokered by dev for api.openai.com");
     expect(inspected.stdout).toContain("DB_URL plain");
+  });
+
+  test("a snapshot restore refuses brokered env-set values before creating anything", async () => {
+    await writeConfig({
+      env: {
+        keys: { values: { OPENAI_API_KEY: { kind: "ref", ref: "env:MY_KEY", for: "openai" } } },
+      },
+    });
+
+    const restored = await cli(["create", "--snapshot", "snap", "--env-set", "keys"], {
+      MY_KEY: "sk-brokered-123",
+    });
+
+    expect(restored.code).not.toBe(0);
+    expect(restored.stderr).toContain("cannot carry brokered secrets (OPENAI_API_KEY)");
+    expect(restored.stderr).not.toContain("sk-brokered-123");
   });
 
   test("merges grants from profile envSets, --env-set, and --grant into ONE acquireGrant call and rejects conflicts", async () => {

@@ -362,6 +362,12 @@ async function prepareSetup(
 
   if (brokered.length) request.brokered = Object.fromEntries(brokered);
 
+  if (request.brokered && request.snapshot)
+    throw usage(
+      `a snapshot restore cannot carry brokered secrets (${Object.keys(request.brokered).join(", ")})`,
+      "create without --snapshot, or make those env-set values plain refs without hosts",
+    );
+
   const secretKeys = new Set<string>();
 
   for (const key of Object.keys(resolvedEnvSets.secretEnv))
@@ -1145,6 +1151,14 @@ async function prepareCaching(
 
   if (!plan) return null;
 
+  // A cached sandbox is a restore, and a restore cannot apply brokered secrets. Refuse before
+  // the lookup claims a cache build.
+  if (request.brokered)
+    throw usage(
+      `setup ${plan.setup} uses a cache, which cannot carry brokered secrets (${Object.keys(request.brokered).join(", ")})`,
+      "pass --no-cache, or make those env-set values plain refs without hosts",
+    );
+
   if (request.grant && !(await client.capabilities()).createEnv)
     throw new CliError(
       "UNSUPPORTED",
@@ -1192,13 +1206,6 @@ function useLookup(session: Session, request: CreateRequest, caching: Caching): 
 
     return;
   }
-
-  // A cached sandbox is a restore, and a restore cannot apply brokered secrets.
-  if (request.brokered)
-    throw usage(
-      `setup ${plan.setup} builds a cache, which cannot carry brokered secrets (${Object.keys(request.brokered).join(", ")})`,
-      "pass --no-cache, or make those env-set values plain refs without hosts",
-    );
 
   const hasSecretsOrGrants = Boolean(
     request.grant || (request.secretEnvKeys && request.secretEnvKeys.size > 0),
