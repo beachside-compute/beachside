@@ -16,6 +16,7 @@ import {
   type ProcessStartContext,
   type Scope,
   type ObserveContext,
+  envWithSecretPlaceholders,
 } from "@beachside/adapter";
 import type { DriverResult } from "@beachside-internal/provider-spi";
 import { fakeProvider } from "./client";
@@ -728,6 +729,7 @@ export function createFakeAdapter(options: {
           exec: { commands: ["argv", "shell"], maxOutputBytes: caps.maxOutputBytes },
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
+          secrets: { delivery: "header", basicAuth: true, wildcardHosts: true, maxSecrets: 64 },
           lifetime: { minSeconds: 1, maxSeconds: 86_400 },
         },
         create: {
@@ -747,7 +749,8 @@ export function createFakeAdapter(options: {
               image: result.effectiveImage,
               networkPolicy: input.networkPolicy,
               labels: input.labels,
-              env: input.env,
+              // The fake has no proxy: the sandbox sees the placeholder, never the value.
+              env: envWithSecretPlaceholders(input.env, input.secrets),
               lifetimeSeconds: input.lifetimeSeconds,
             };
           },

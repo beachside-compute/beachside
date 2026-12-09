@@ -125,6 +125,7 @@ export default defineConfig({
             { slug: "docs/guides/preview-access", label: "HTTP previews" },
             { slug: "docs/guides/ssh-access", label: "SSH access" },
             { slug: "docs/guides/images-and-networking" },
+            { slug: "docs/guides/secrets" },
             { slug: "docs/guides/recovery" },
             { slug: "docs/observability" },
             { slug: "docs/guides/troubleshooting" },

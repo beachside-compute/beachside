@@ -6,7 +6,7 @@ import { createFakeAdapter } from "@beachside-internal/provider-fake";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { defineAdapter } from "@beachside/adapter";
 import { z } from "zod";
-import { Image, Beachside, UnsupportedFeatureError } from "./index";
+import { Image, Beachside, UnsupportedFeatureError, secret as beachsideSecret } from "./index";
 
 test("fake snapshots capture sandbox files, restore them fresh and delete once", async () => {
   const directory = await mkdtemp(join(tmpdir(), "beachside-fake-snapshots-"));
@@ -139,6 +139,19 @@ test("restore applies env, labels and lifetime where the adapter declares them, 
       .catch((cause) => cause);
 
     expect(outside).toBeInstanceOf(UnsupportedFeatureError);
+
+    const plain = await snapshot.restore({ env: { TOKEN: beachsideSecret(secret) } });
+    expect((await state()).at(-1)).toMatchObject({ env: { TOKEN: secret } });
+    await plain.destroy();
+
+    const before = (await state()).length;
+
+    const brokered = await snapshot
+      .restore({ env: { TOKEN: beachsideSecret(secret, { hosts: ["api.example.com"] }) } })
+      .catch((cause) => cause);
+
+    expect(brokered).toBeInstanceOf(UnsupportedFeatureError);
+    expect((await state()).length).toBe(before);
 
     const invalid = await snapshot.restore({ env: { "1BAD": secret } }).catch((cause) => cause);
     expect(invalid).toMatchObject({ code: "INVALID_ARGUMENT" });

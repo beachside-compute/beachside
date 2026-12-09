@@ -1,6 +1,7 @@
 import { syncedCreate } from "./cloud-sync";
 import { freezeReference } from "./freeze-reference";
 import { instrument, internalMethod, waitFor } from "./observability";
+import { type EnvValue, splitEnv } from "./secrets";
 import { applySetup, prepareSetup } from "./setup-flow";
 import { hasSetupKeys, splitSetup, type SetupCreateOptions } from "./setup";
 import { CreateEnv } from "@beachside/adapter/portable";
@@ -79,8 +80,13 @@ async function resourceRead<T>(
 }
 
 /** SDK restore input; native RestoreRequest remains fully resolved. */
-export type RestoreInput = Omit<RestoreRequest, "networkPolicy" | "lifetimeSeconds"> &
+export type RestoreInput = Omit<RestoreRequest, "networkPolicy" | "lifetimeSeconds" | "env"> &
   SetupCreateOptions & {
+    /**
+     * Environment for the restored sandbox. `secret(value)` applies like on create; brokered
+     * `secret(value, { hosts })` values are not applied on restore and reject before any effect.
+     */
+    env?: Record<string, EnvValue>;
     /** Outbound network policy; omitted uses the adapter setup default. */
     network?: NetworkPolicy;
     /**
@@ -197,6 +203,16 @@ export class AdapterSnapshot {
 
     if (!selection.success) throw new BeachsideError("INVALID_ARGUMENT", "Invalid restore request");
     const { network, lifecycle, ...rest } = selection.data;
+    // SAFETY: splitEnv passes anything that is not a plain object through for validation below.
+    const split = splitEnv(rest.env as RestoreInput["env"]);
+
+    if (split.secrets)
+      throw new UnsupportedFeatureError("snapshot restore", [
+        "Brokered secrets are not applied on restore; create a new sandbox with them instead",
+      ]);
+
+    if (split.env) rest.env = split.env;
+    else delete rest.env;
 
     // Report only the bounds; environment keys and values never enter a message.
     if (rest.env !== undefined && !CreateEnv.safeParse(rest.env).success)

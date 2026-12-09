@@ -23,6 +23,7 @@ import {
 import { LifecycleInput, SuspendResult, ResumeResult, RenewInput, RenewResult } from "./lifecycle";
 import { z } from "zod";
 import { lifetimeProblem } from "./lifetime";
+import { SecretBindings, secretsProblem } from "./secrets";
 import { restoreOptionProblem } from "./state";
 import {
   CreateEnv,
@@ -189,6 +190,7 @@ const CreateInputSchema = z.strictObject({
   requirements: z.strictObject({ snapshot: SnapshotRequest }).optional(),
   mounts: z.array(MountSpec).max(32).optional(),
   env: CreateEnv.optional(),
+  secrets: SecretBindings.optional(),
   lifetimeSeconds: z.number().int().positive().safe().optional(),
 });
 
@@ -676,6 +678,14 @@ function checkCapability(
         "UNSUPPORTED",
         "Create-time environment variables are unsupported by this adapter",
       );
+
+    if (request.secrets && !request.secrets.length) delete request.secrets;
+    const secrets = secretsProblem(session.supports.secrets, request.secrets);
+
+    if (secrets) throw new AdapterError("UNSUPPORTED", secrets);
+
+    if (request.secrets?.some((binding) => request.env && Object.hasOwn(request.env, binding.env)))
+      throw new AdapterError("INVALID_ARGUMENT", "A secret and an env entry share a name");
     const lifetime = lifetimeProblem(session.supports.lifetime, request.lifetimeSeconds);
 
     if (lifetime) throw new AdapterError("UNSUPPORTED", lifetime);
