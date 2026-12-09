@@ -2028,6 +2028,7 @@ test("brokered secrets become header transforms on an open custom policy", async
   }
 
   const blocked = fixture();
+
   const refusing = await Beachside.connect({
     adapter: blocked.adapter,
     config: { ...config, network: "blocked" },
