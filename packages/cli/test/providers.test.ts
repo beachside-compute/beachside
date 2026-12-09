@@ -277,6 +277,7 @@ test("official setups list where to get each required value", async () => {
 
   expect(needs.map((need) => need.env)).toEqual(["BOXD_API_KEY", "BOXD_ORG"]);
   expect(needs[0]!.url).toBe("https://app.boxd.sh/keys");
+  expect(needs[1]!.url).toBe("https://app.boxd.sh/org");
 });
 
 test("an adapter that is not installed has no setup yet", async () => {

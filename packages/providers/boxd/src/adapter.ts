@@ -494,7 +494,7 @@ export function createBoxdAdapter(
           env: "BOXD_ORG",
           required: true,
           description:
-            "The id (org-...) of the boxd org the key belongs to; the boxd org page shows it.",
+            "The boxd org the key belongs to, by id (org-...) or slug; find it on the boxd org page.",
           url: "https://app.boxd.sh/org",
         },
         network: {
