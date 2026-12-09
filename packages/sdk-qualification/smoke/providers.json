@@ -7,7 +7,9 @@
       "create": ["--image", "node:22-bookworm"],
       "secretCreate": [],
       "labels": true,
-      "exceptions": {}
+      "exceptions": {
+        "secret-brokered": "boxd swaps a brokered value into requests and back out of responses, so the echo shows the placeholder and cannot confirm the swap (https://docs.boxd.sh/guides/env-secrets.md)"
+      }
     },
     "freestyle": {
       "env": ["FREESTYLE_API_KEY"],
