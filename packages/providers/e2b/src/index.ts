@@ -32,6 +32,10 @@ import {
   nativeDeadline,
   type SandboxInfo,
   type SandboxReference,
+  envWithSecretPlaceholders,
+  secretHeaderValue,
+  type SecretBinding,
+  type SecretSupport,
 } from "@beachside/adapter";
 import { createHash } from "node:crypto";
 import { ProcessReference } from "./process-native";
@@ -326,7 +330,56 @@ const ownerKeys = [
   "beachside_template",
   "beachside_build",
   "beachside_snapshot",
+  "beachside_secrets",
 ];
+
+/**
+ * E2B's egress proxy sets each header from E2B secrets the rules reference, so values are stored
+ * write-only and never sit in the sandbox or its rules. A Basic credential is stored encoded.
+ */
+const SECRET_SUPPORT: SecretSupport = {
+  delivery: "header",
+  basicAuth: true,
+  wildcardHosts: true,
+  maxSecrets: 32,
+};
+
+/** A Beachside E2B secret over an hour old whose sandbox is gone is an orphan, swept. */
+const ORPHAN_SECRET_MS = 60 * 60 * 1000;
+
+/** The E2B secrets one create stores: names keyed to the create, and the rules that use them. */
+function secretPlan(
+  submissionId: string,
+  bindings: readonly SecretBinding[],
+  fill: (name: string) => string,
+) {
+  const key = createHash("sha256").update(submissionId).digest("hex").slice(0, 24);
+  const stored: { name: string; value: string }[] = [];
+  const headers = new Map<string, Record<string, string>>();
+
+  for (const binding of bindings)
+    for (const rule of binding.rules) {
+      // Raw and bearer share the value; a Basic header gets its own encoded credential.
+      const value =
+        rule.header.format === "basic"
+          ? secretHeaderValue(binding.value, rule.header).slice("Basic ".length)
+          : binding.value;
+
+      let entry = stored.find((item) => item.value === value);
+
+      if (!entry) {
+        entry = { name: `beachside_${key}_${stored.length}`, value };
+        stored.push(entry);
+      }
+
+      const prefix = { raw: "", bearer: "Bearer ", basic: "Basic " }[rule.header.format];
+      const current = headers.get(rule.host) ?? {};
+      current[rule.header.name.toLowerCase()] = `${prefix}${fill(entry.name)}`;
+      headers.set(rule.host, current);
+    }
+
+  return { key, stored, headers };
+}
 
 function buildName(submissionId: string): string {
   return `beachside-${createHash("sha256").update(submissionId).digest("hex").slice(0, 40)}`;
@@ -376,6 +429,53 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
           "Configured suspension requires mapped E2B lifecycle transport",
         );
       host.onClose(() => transport.close());
+
+      /** Destroy this create's E2B secrets; returns the names that may remain. */
+      const releaseSecrets = async (key: string): Promise<string[]> => {
+        if (!transport.secrets) return [];
+        let names: string[];
+
+        try {
+          names = (await transport.secrets.list())
+            .filter((item) => item.metadata.beachside_secrets === key)
+            .map((item) => item.name);
+        } catch {
+          return [`e2b:secret:beachside_${key}_*`];
+        }
+
+        const left: string[] = [];
+
+        for (const name of names)
+          await transport.secrets.destroy(name).catch(() => left.push(`e2b:secret:${name}`));
+
+        return left;
+      };
+
+      /**
+       * Best effort: destroy Beachside secrets over an hour old whose sandbox is gone. A sandbox
+       * that expires is killed without a destroy, so its secrets are found here.
+       */
+      const sweepSecrets = async () => {
+        if (!transport.secrets) return;
+
+        try {
+          const cutoff = Date.now() - ORPHAN_SECRET_MS;
+          const live = new Map<string, boolean>();
+
+          for (const item of await transport.secrets.list()) {
+            const key = item.metadata.beachside_secrets;
+
+            if (!key || item.createdAt.getTime() > cutoff) continue;
+
+            if (!live.has(key))
+              live.set(key, (await transport.list({ beachside_secrets: key }, 1)).items.length > 0);
+
+            if (!live.get(key)) await transport.secrets.destroy(item.name);
+          }
+        } catch {
+          /* Housekeeping only; the caller's operation goes on. */
+        }
+      };
 
       const suspendPreserve =
         config.lifecycle?.suspension?.preserve ?? Preserve.FILESYSTEM_AND_MEMORY;
@@ -931,6 +1031,7 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
           exec: { commands: ["argv", "shell"], maxOutputBytes: MAX_BYTES },
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
+          secrets: transport.secrets ? SECRET_SUPPORT : undefined,
           // Under a minute rounds up to E2B's minimum, which inspect reports as the real expiry.
           lifetime: { minSeconds: 1, maxSeconds: MAX_LIFETIME_SECONDS },
         },
@@ -1133,6 +1234,11 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
 
               if (name) Object.assign(metadata, { beachside_build: name });
 
+              const plan =
+                input.secrets?.length && transport.secrets
+                  ? secretPlan(ctx.submissionId, input.secrets, transport.secrets.fill)
+                  : undefined;
+
               const request: Parameters<E2BTransport["create"]>[0] = {
                 templateId,
                 timeoutMs: nativeLifetime(input.lifetimeSeconds ?? config.lifetimeSeconds) * 1000,
@@ -1143,8 +1249,49 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
                 signal: ctx.signal,
               };
 
-              if (input.env) request.env = input.env;
-              const id = await transport.create(request);
+              const env = envWithSecretPlaceholders(input.env, input.secrets);
+
+              if (env) request.env = env;
+
+              if (plan && transport.secrets) {
+                await sweepSecrets();
+                Object.assign(metadata, { beachside_secrets: plan.key });
+                request.headerRules = plan.headers;
+
+                for (const item of plan.stored)
+                  try {
+                    await transport.secrets.create(item.name, item.value, {
+                      beachside_secrets: plan.key,
+                    });
+                  } catch (error) {
+                    const left = await releaseSecrets(plan.key);
+
+                    if (error instanceof E2BCreateRejected && !name && !left.length)
+                      return ctx.reject(error.code, error.message);
+
+                    return ctx.unknown(
+                      `E2B secret storage was not confirmed${left.length ? `; ${left.join(", ")} may remain` : ""}; do not replay`,
+                    );
+                  }
+              }
+
+              let id: string;
+
+              try {
+                id = await transport.create(request);
+              } catch (error) {
+                // A refused sandbox leaves no use for its secrets.
+                if (plan && error instanceof E2BCreateRejected) {
+                  const left = await releaseSecrets(plan.key);
+
+                  if (left.length)
+                    return ctx.unknown(
+                      `${error.message}; ${left.join(", ")} may remain; do not replay`,
+                    );
+                }
+
+                throw error;
+              }
 
               if (!nativeId.test(id)) return ctx.unknown("E2B create returned an invalid ID");
               token.sandboxId = id;
@@ -1336,10 +1483,18 @@ export function createE2BAdapter(transportFactory?: (options: { apiKey: string }
 
             if (box.reference) await find(box.id, box.reference);
 
+            const secretsKey = await transport
+              .get(box.id)
+              .then((record) => record?.metadata.beachside_secrets)
+              .catch(() => undefined);
+
             try {
               await transport.kill(box.id, ctx.signal);
               token.stage = "accepted";
               await ctx.checkpoint(token);
+
+              // The sandbox is going, so its secrets go too; any left are swept later.
+              if (secretsKey) await releaseSecrets(secretsKey);
 
               if ((await transport.get(box.id)) === null) return destroyValue(token);
             } catch (error) {

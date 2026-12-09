@@ -6,6 +6,7 @@ import {
   InvalidArgumentError,
   RateLimitError,
   ALL_TRAFFIC,
+  Secret,
   Template,
   TemplateError,
   Volume,
@@ -302,8 +303,19 @@ export type E2BTransport = {
     volumeMounts?: Record<string, string>;
     /** Native sandbox-wide `envs`; values may be secrets and never enter messages. */
     env?: Record<string, string>;
+    /** Headers the egress proxy sets per host, holding E2B secret references, never values. */
+    headerRules?: Map<string, Record<string, string>>;
     signal?: AbortSignal;
   }): Promise<string>;
+  /** E2B's project secrets: write-only values, referenced from network rules by name. */
+  secrets?: {
+    create(name: string, value: string, metadata: Record<string, string>): Promise<void>;
+    list(): Promise<{ name: string; metadata: Record<string, string>; createdAt: Date }[]>;
+    /** False when the secret was already gone. */
+    destroy(name: string): Promise<boolean>;
+    /** The reference a header value uses for the named secret. */
+    fill(name: string): string;
+  };
   get(id: string): Promise<E2BRecord | null>;
   list(
     metadata: Record<string, string>,
@@ -1055,13 +1067,19 @@ export function createSdkTransport(apiKey: string, fetcher: typeof fetch = fetch
           timeoutMs: input.timeoutMs,
           lifecycle: { onTimeout: "kill", autoResume: false },
           allowInternetAccess: input.allowOut ? false : input.allowInternetAccess,
-          network: input.allowOut
-            ? {
-                allowPublicTraffic: input.allowPublicTraffic ?? false,
-                allowOut: [...input.allowOut],
-                denyOut: [ALL_TRAFFIC],
-              }
-            : { allowPublicTraffic: input.allowPublicTraffic ?? false },
+          network: {
+            allowPublicTraffic: input.allowPublicTraffic ?? false,
+            ...(input.allowOut && { allowOut: [...input.allowOut], denyOut: [ALL_TRAFFIC] }),
+            // Rules carry secret references; they open nothing, egress stays as set above.
+            ...(input.headerRules?.size && {
+              rules: Object.fromEntries(
+                [...input.headerRules].map(([host, headers]) => [
+                  host,
+                  [{ transform: { headers } }],
+                ]),
+              ),
+            }),
+          },
           volumeMounts: input.volumeMounts,
           envs: input.env,
           signal: input.signal,
@@ -1169,6 +1187,27 @@ export function createSdkTransport(apiKey: string, fetcher: typeof fetch = fetch
     },
     async kill(id, signal) {
       return Sandbox.kill(id, { ...opts, signal });
+    },
+    secrets: {
+      async create(name, value, metadata) {
+        try {
+          await Secret.create(name, value, { ...opts, metadata });
+        } catch (error) {
+          throw createRejection(error, apiKey, [value]) ?? error;
+        }
+      },
+      async list() {
+        const paginator = Secret.list({ ...opts, limit: 100 });
+        const items: { name: string; metadata: Record<string, string>; createdAt: Date }[] = [];
+
+        while (paginator.hasNext)
+          for (const item of await paginator.nextItems())
+            items.push({ name: item.name, metadata: item.metadata, createdAt: item.createdAt });
+
+        return items;
+      },
+      destroy: (name) => Secret.destroy(name, opts),
+      fill: (name) => Secret.fill(name),
     },
     async startText(id, script, options, ctx) {
       const sandbox = await attach(id, undefined, ctx.signal);
