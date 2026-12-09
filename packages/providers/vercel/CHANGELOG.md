@@ -1,5 +1,11 @@
 # @beachside/vercel
 
+## 0.27.1
+
+### Patch Changes
+
+- [#369](https://github.com/beachside-compute/beachside/pull/369) [`1da91c5`](https://github.com/beachside-compute/beachside/commit/1da91c538cc60f9b842ae54d2b8b32303b0e5f07) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside init` now links to the pages where boxd API keys (https://app.boxd.sh/keys), the boxd org id (https://app.boxd.sh/org) and Vercel access tokens (https://vercel.com/account/settings/tokens) are found, instead of sending people to the boxd CLI.
+
 ## 0.27.0
 
 ### Patch Changes
