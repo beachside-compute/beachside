@@ -261,7 +261,19 @@ export const OrgEnvValueSchema = z.discriminatedUnion("kind", [
      * requests for these hosts (a service preset in `for`, or `hosts`). Absent: a plain secret.
      */
     for: z.enum(["anthropic", "openai", "github", "github-api", "npm"]).optional(),
-    hosts: z.array(z.string().min(1).max(253)).min(1).max(32).optional(),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(
+            /^(\*\.)?[a-z0-9.-]+$/i,
+            "Use a host name such as api.example.com or *.example.com.",
+          ),
+      )
+      .min(1)
+      .max(32)
+      .optional(),
   }),
 ]);
 

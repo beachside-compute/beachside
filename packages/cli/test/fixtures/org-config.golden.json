@@ -157,6 +157,29 @@
         "value": {
           "values": {}
         }
+      },
+      {
+        "name": "provider-brokered-refs",
+        "value": {
+          "values": {
+            "ANTHROPIC_API_KEY": {
+              "kind": "ref",
+              "ref": "op://Engineering/anthropic/key",
+              "for": "anthropic"
+            },
+            "STRIPE_KEY": {
+              "kind": "ref",
+              "ref": "env:STRIPE_KEY",
+              "hosts": ["api.stripe.com", "*.stripe.com"]
+            },
+            "GH_TOKEN": {
+              "kind": "ref",
+              "ref": "env:GH_TOKEN",
+              "for": "github",
+              "hosts": ["ghcr.io"]
+            }
+          }
+        }
       }
     ],
     "settings": [
@@ -481,6 +504,100 @@
         "value": {
           "values": {},
           "extra": "nope"
+        }
+      },
+      {
+        "name": "brokered-unknown-preset",
+        "value": {
+          "values": {
+            "K": {
+              "kind": "ref",
+              "ref": "env:K",
+              "for": "stripe"
+            }
+          }
+        }
+      },
+      {
+        "name": "brokered-url-not-host",
+        "value": {
+          "values": {
+            "K": {
+              "kind": "ref",
+              "ref": "env:K",
+              "hosts": ["https://api.stripe.com/v1"]
+            }
+          }
+        }
+      },
+      {
+        "name": "brokered-empty-hosts",
+        "value": {
+          "values": {
+            "K": {
+              "kind": "ref",
+              "ref": "env:K",
+              "hosts": []
+            }
+          }
+        }
+      },
+      {
+        "name": "brokered-too-many-hosts",
+        "value": {
+          "values": {
+            "K": {
+              "kind": "ref",
+              "ref": "env:K",
+              "hosts": [
+                "h0.example.com",
+                "h1.example.com",
+                "h2.example.com",
+                "h3.example.com",
+                "h4.example.com",
+                "h5.example.com",
+                "h6.example.com",
+                "h7.example.com",
+                "h8.example.com",
+                "h9.example.com",
+                "h10.example.com",
+                "h11.example.com",
+                "h12.example.com",
+                "h13.example.com",
+                "h14.example.com",
+                "h15.example.com",
+                "h16.example.com",
+                "h17.example.com",
+                "h18.example.com",
+                "h19.example.com",
+                "h20.example.com",
+                "h21.example.com",
+                "h22.example.com",
+                "h23.example.com",
+                "h24.example.com",
+                "h25.example.com",
+                "h26.example.com",
+                "h27.example.com",
+                "h28.example.com",
+                "h29.example.com",
+                "h30.example.com",
+                "h31.example.com",
+                "h32.example.com"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "name": "brokered-plain-value",
+        "value": {
+          "values": {
+            "K": {
+              "kind": "plain",
+              "value": "x",
+              "hosts": ["api.example.com"]
+            }
+          }
         }
       }
     ],
