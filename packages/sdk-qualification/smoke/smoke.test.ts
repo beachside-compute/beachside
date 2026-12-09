@@ -470,8 +470,9 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
           "sh",
           secretName,
           // The header name stays out of the logged command, and only the token after Bearer is
-          // printed, so the scrubber never sees an auth header.
-          'url=https://postman-echo.com/headers; h=authorization; if command -v curl >/dev/null; then curl -sS --max-time 30 -H "$h: Bearer $SMOKE_BROKERED" "$url"; else wget -qO- -T 30 --header="$h: Bearer $SMOKE_BROKERED" "$url"; fi | tr "," "\\n" | grep -i "\\"$h\\"" | sed "s/.*Bearer //; s/\\".*//"',
+          // printed, so the scrubber never sees an auth header. A bare image (boxd's default) gets
+          // curl from apt first.
+          'url=https://postman-echo.com/headers; h=authorization; command -v curl >/dev/null || command -v wget >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates; } >/dev/null 2>&1; if command -v curl >/dev/null; then curl -sS --max-time 30 -H "$h: Bearer $SMOKE_BROKERED" "$url"; else wget -qO- -T 30 --header="$h: Bearer $SMOKE_BROKERED" "$url"; fi | tr "," "\\n" | grep -i "\\"$h\\"" | sed "s/.*Bearer //; s/\\".*//"',
         ]);
 
         ok(run, "echo request");
