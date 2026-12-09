@@ -476,7 +476,9 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
         ]);
 
         ok(run, "echo request");
-        expect(text(run).trim()).toBe(values.brokered);
+        // Never print what came back: on boxd it is the placeholder, which the scrubber counts.
+        if (text(run).trim() !== values.brokered)
+          throw new Error("the echoed bearer token is not the brokered value");
       } finally {
         await cli.run(["rm", secretName, "--force", "--json"]);
       }
