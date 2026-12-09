@@ -3,7 +3,6 @@
  * and open or update one `changelog/YYYY-MM-DD` pull request.
  *
  *   bun .github/changelog/draft.mjs dry-run
- *   bun .github/changelog/draft.mjs guard
  *   bun .github/changelog/draft.mjs collect --out changelog-input.json
  *   bun .github/changelog/draft.mjs publish --input changelog-input.json --decision decision.json --entry entry.md
  *
@@ -11,14 +10,7 @@
  * pull request. It refuses any other branch, including main.
  */
 import { spawnSync } from "node:child_process";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -76,43 +68,8 @@ export function addDays(iso, days) {
   return utc.toISOString().slice(0, 10);
 }
 
-export function chicagoParts(date) {
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Chicago",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    weekday: "short",
-    hourCycle: "h23",
-  });
-
-  const parts = { year: "", month: "", day: "", hour: "", weekday: "" };
-
-  for (const part of formatter.formatToParts(date)) {
-    if (part.type === "year") parts.year = part.value;
-    else if (part.type === "month") parts.month = part.value;
-    else if (part.type === "day") parts.day = part.value;
-    else if (part.type === "hour") parts.hour = part.value;
-    else if (part.type === "weekday") parts.weekday = part.value;
-  }
-
-  return parts;
-}
-
-export function chicagoDate(date) {
-  const parts = chicagoParts(date);
-
-  return assertIsoDate(`${parts.year}-${parts.month}-${parts.day}`);
-}
-
-/** Scheduled runs draft only at Friday 06:00 America/Chicago. A manual run always drafts. */
-export function shouldDraft(date, eventName) {
-  if (eventName === "workflow_dispatch") return true;
-
-  const parts = chicagoParts(date);
-
-  return parts.weekday === "Fri" && Number(parts.hour) === 6;
+function utcDate(date) {
+  return assertIsoDate(date.toISOString().slice(0, 10));
 }
 
 export function assertRepository(name) {
@@ -774,27 +731,8 @@ function summarize(input, open) {
   return lines.join("\n");
 }
 
-function guard() {
-  const nowArg = option("--now");
-  const now = nowArg ? new Date(nowArg) : new Date();
-
-  if (Number.isNaN(now.getTime())) throw new Error(`Invalid --now ${nowArg ?? ""}.`);
-
-  const eventName = option("--event") ?? process.env.GITHUB_EVENT_NAME ?? "";
-  const run = shouldDraft(now, eventName);
-  const output = process.env.GITHUB_OUTPUT;
-
-  if (output) appendFileSync(output, `run=${run ? "true" : "false"}\n`);
-
-  console.log(
-    run
-      ? `Drafting the week of ${chicagoDate(now)}.`
-      : "Skipping. It is not Friday 06:00 in America/Chicago.",
-  );
-}
-
 function collect(dryRun) {
-  const weekOf = option("--week") ?? chicagoDate(new Date());
+  const weekOf = option("--week") ?? utcDate(new Date());
   const input = loadInput(ROOT, weekOf);
   const open = loadOpen();
 
@@ -841,12 +779,6 @@ function publish() {
 async function main() {
   const command = process.argv[2];
 
-  if (command === "guard") {
-    guard();
-
-    return;
-  }
-
   if (command === "dry-run") {
     repository();
     collect(true);
@@ -867,7 +799,7 @@ async function main() {
     return;
   }
 
-  throw new Error("Usage: draft.mjs guard|collect|dry-run|publish");
+  throw new Error("Usage: draft.mjs collect|dry-run|publish");
 }
 
 if (import.meta.main) {

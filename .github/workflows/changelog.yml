@@ -1,16 +1,8 @@
 # Drafts one weekly changelog pull request. It never pushes to main, never merges, and never posts the draft.
-#
-# Friday 06:00 America/Chicago.
-# CST (early November through early March): 12:00 UTC, cron `0 12 * * 5`.
-# CDT (early March through early November): 11:00 UTC, cron `0 11 * * 5`.
-# Both are scheduled. The guard continues only when America/Chicago local time is Friday 06:00,
-# so the off-season run exits before it collects anything or opens a pull request.
-# A delayed runner that starts after 07:00 Chicago also skips; run the workflow by hand to draft that week.
-# workflow_dispatch skips the clock check.
+# Friday at 12:00 UTC, plus workflow_dispatch.
 name: Weekly changelog
 on:
   schedule:
-    - cron: "0 11 * * 5"
     - cron: "0 12 * * 5"
   workflow_dispatch:
 permissions:
@@ -40,22 +32,17 @@ jobs:
           node-version: 22
       - run: bun install --frozen-lockfile
       - run: bun run build:packages
-      - id: guard
-        run: bun .github/changelog/draft.mjs guard
       - name: Collect merged pull requests and changesets
-        if: steps.guard.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun .github/changelog/draft.mjs collect --out ${{ runner.temp }}/changelog-input.json
       - name: Restore the review image
-        if: steps.guard.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
           path: .pr-review/image-id
           key: pr-review-image-${{ github.run_id }}
           restore-keys: pr-review-image-
       - name: Draft the entry with Pi
-        if: steps.guard.outputs.run == 'true'
         env:
           CHANGELOG_INPUT: ${{ runner.temp }}/changelog-input.json
           CHANGELOG_DECISION: ${{ runner.temp }}/changelog-decision.json
@@ -72,7 +59,6 @@ jobs:
           BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
         run: bun examples/changelog/run.ts
       - name: Open or update the pull request
-        if: steps.guard.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun .github/changelog/draft.mjs publish --input ${{ runner.temp }}/changelog-input.json --decision ${{ runner.temp }}/changelog-decision.json --entry ${{ runner.temp }}/changelog-entry.md

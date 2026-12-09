@@ -15,7 +15,7 @@ Do not push, merge, open a pull request, comment, or post anywhere. Do not call 
 
 `mergedPullRequests` and `changesets` are everything merged or added since `since`, from beachside-compute/beachside only. Do not refer to any other repository, and do not guess at work that is not in this file.
 
-Leave out dependency bumps, refactors, CI, tooling, and internal-only changes. Never mention internal, private, or unreleased work. Hosted Beachside Cloud features appear only when this file shows they are public and already shipped. Do not describe the Render adapter as published on npm unless the file says it was published.
+Leave out dependency bumps, refactors, CI, tooling, and internal-only changes. Never mention internal, private, or unreleased work. Hosted Beachside Cloud features appear only when this file shows they are public and already shipped.
 
 ## When something shipped
 

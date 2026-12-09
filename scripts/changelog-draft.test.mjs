@@ -17,7 +17,6 @@ import {
   publishPlan,
   pullRequestText,
   replaceLatest,
-  shouldDraft,
   sinceDate,
 } from "../.github/changelog/draft.mjs";
 
@@ -36,14 +35,6 @@ const decision = {
   description: "You can run a command in a sandbox.",
   tweet: "You can run a command in a sandbox. https://beachside.run/changelog/#2026-01-09",
 };
-
-test("Friday 06:00 Chicago drafts, and the other scheduled hour does not", () => {
-  expect(shouldDraft(new Date("2026-01-09T12:00:00Z"), "schedule")).toBe(true);
-  expect(shouldDraft(new Date("2026-01-09T11:00:00Z"), "schedule")).toBe(false);
-  expect(shouldDraft(new Date("2026-07-10T11:00:00Z"), "schedule")).toBe(true);
-  expect(shouldDraft(new Date("2026-07-10T12:00:00Z"), "schedule")).toBe(false);
-  expect(shouldDraft(new Date("2026-07-10T12:00:00Z"), "workflow_dispatch")).toBe(true);
-});
 
 test("the window starts the day after the newest entry, or one week back when there is none", () => {
   expect(latestEntryDate(["README.md", "9999-12-31.md", "2026-01-02.md", "2026-01-09.md"])).toBe(
@@ -166,14 +157,14 @@ test("merged pull requests and added changesets become stable model input", () =
     [
       "abc1234\t2026-01-11T00:00:00Z",
       ".changeset/README.md",
-      ".changeset/render.md",
+      ".changeset/files.md",
       "",
       "def5678\t2026-01-12T00:00:00Z",
       ".changeset/cli.md",
     ].join("\n"),
   );
 
-  expect(added.map((item) => item.path)).toEqual([".changeset/render.md", ".changeset/cli.md"]);
+  expect(added.map((item) => item.path)).toEqual([".changeset/files.md", ".changeset/cli.md"]);
 
   const input = buildInput(
     "beachside-compute/beachside",
@@ -189,13 +180,13 @@ test("merged pull requests and added changesets become stable model input", () =
         author: { login: "ada" },
       },
     ],
-    "abc1234\t2026-01-11T00:00:00Z\n.changeset/render.md\n",
-    () => "---\n'@beachside/render': patch\n---\n\nPublish the adapter.\n",
+    "abc1234\t2026-01-11T00:00:00Z\n.changeset/files.md\n",
+    () => "---\n'@beachside/sdk': patch\n---\n\nWrite a whole file.\n",
   );
 
   expect(input.sinceReason).toContain("looking back one week");
   expect(input.mergedPullRequests[0].author).toBe("ada");
-  expect(input.changesets[0].body).toContain("Publish the adapter.");
+  expect(input.changesets[0].body).toContain("Write a whole file.");
   expect(parseDecision('{"userVisible": false}')).toEqual({ userVisible: false });
 });
 
