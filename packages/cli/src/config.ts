@@ -66,6 +66,24 @@ export const EnvValueConfig = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("ref"),
     ref: z.string().min(1).max(512),
+    /**
+     * Provider-brokered: the sandbox gets a placeholder and the provider adds the value to HTTPS
+     * requests for these hosts (a service preset in `for`, or `hosts`). Absent: a plain secret.
+     */
+    for: z.enum(["anthropic", "openai", "github", "github-api", "npm"]).optional(),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(
+            /^(\*\.)?[a-z0-9.-]+$/i,
+            "Use a host name such as api.example.com or *.example.com.",
+          ),
+      )
+      .min(1)
+      .max(32)
+      .optional(),
   }),
 ]);
 

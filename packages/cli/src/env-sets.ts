@@ -1,3 +1,4 @@
+import { secret, type Secret, type SecretTarget } from "beachside";
 import type { GrantRequest } from "./broker";
 import { resolveEnvReferences } from "./config";
 import { isKeychainRef, layeredEnvCatalog } from "./org-config";
@@ -12,6 +13,8 @@ export type ResolvedEnvSets = {
   secretEnv: Record<string, string>;
   /** Combined `plain` + `ref` values in full env-set order (later wins). */
   allEnv: Record<string, string>;
+  /** Provider-brokered `ref` values (with `for` or `hosts`); never in the env maps above. */
+  brokered: Record<string, Secret>;
   /** Combined broker grants from profile envSets, `--env-set` flags, and `--grant` flags. */
   grant: GrantRequest | null;
   /** Pinned env-set versions for `SandboxRecord.config.envSets`. */
@@ -42,7 +45,9 @@ export async function resolveEnvSets(
   const allEnv: Record<string, string> = {};
   const pins: NonNullable<SandboxConfigRecord["envSets"]> = [];
 
-  if (!names.length) return { plainEnv, secretEnv, allEnv, grant: cliGrant, pins };
+  const brokered: Record<string, Secret> = {};
+
+  if (!names.length) return { plainEnv, secretEnv, allEnv, brokered, grant: cliGrant, pins };
 
   const loaded = await session.config();
   const org = await session.orgConfig();
@@ -54,7 +59,13 @@ export async function resolveEnvSets(
   const values = new Map<
     string,
     | { kind: "plain"; value: string; from: string; source: "org" | "local" }
-    | { kind: "ref"; ref: string; from: string; source: "org" | "local" }
+    | {
+        kind: "ref";
+        ref: string;
+        target?: SecretTarget;
+        from: string;
+        source: "org" | "local";
+      }
   >();
 
   const grantsByIntegration = new Map<string, GrantOrigin>();
@@ -124,7 +135,14 @@ export async function resolveEnvSets(
     for (const [key, item] of Object.entries(entry.envSet.values)) {
       if (item.kind === "plain")
         values.set(key, { kind: "plain", value: item.value, from: name, source: entry.source });
-      else values.set(key, { kind: "ref", ref: item.ref, from: name, source: entry.source });
+      else
+        values.set(key, {
+          kind: "ref",
+          ref: item.ref,
+          ...(brokerTarget(item) && { target: brokerTarget(item) }),
+          from: name,
+          source: entry.source,
+        });
     }
 
     for (const grant of entry.envSet.grants ?? [])
@@ -158,8 +176,19 @@ export async function resolveEnvSets(
       const resolved = await session.secret(envExpanded, where);
 
       registerSecret(resolved);
-      secretEnv[key] = resolved;
-      allEnv[key] = resolved;
+
+      if (item.target)
+        try {
+          brokered[key] = secret(resolved, item.target);
+        } catch (cause) {
+          throw usage(
+            `${where}: ${cause instanceof Error ? cause.message : "invalid brokered secret"}`,
+          );
+        }
+      else {
+        secretEnv[key] = resolved;
+        allEnv[key] = resolved;
+      }
     } catch (cause) {
       if (cause instanceof CliError)
         throw new CliError(
@@ -196,5 +225,18 @@ export async function resolveEnvSets(
     };
   }
 
-  return { plainEnv, secretEnv, allEnv, grant: combinedGrant, pins };
+  return { plainEnv, secretEnv, allEnv, brokered, grant: combinedGrant, pins };
+}
+
+/** The brokering target of an env-set `ref`, or undefined for a plain secret. */
+function brokerTarget(item: {
+  for?: SecretTarget["for"];
+  hosts?: string[];
+}): SecretTarget | undefined {
+  const [first, ...rest] = item.hosts ?? [];
+  const hosts = first === undefined ? undefined : ([first, ...rest] as const);
+
+  if (item.for !== undefined) return hosts ? { for: item.for, hosts } : { for: item.for };
+
+  return hosts ? { hosts } : undefined;
 }
