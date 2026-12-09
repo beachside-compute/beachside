@@ -23,6 +23,7 @@ import {
   Machines,
   Orgs,
   Regions,
+  Secrets,
   Snapshots,
 } from "@boxd-sh/sdk";
 import { createNativeClient, type CallContext } from "./transport";
@@ -53,8 +54,15 @@ const Request = z.object({
       isolated: z.boolean().default(false),
       labels: z.record(z.string(), z.string()).default({}),
       egress: z.array(z.string()).default([]),
+      secrets: z.array(z.string()).optional(),
+      size: z.string().optional(),
     })
     .optional(),
+  // Secret set/list/remove requests.
+  kind: z.string().default(""),
+  value: z.string().default(""),
+  scope: z.string().default(""),
+  domains: z.array(z.string()).default([]),
   config: z
     .object({
       vcpu: z.number().default(0),
@@ -98,7 +106,11 @@ type MachineRecord = {
   createdAt?: number;
   sshPort?: number;
   sshDisabled?: boolean;
+  spec?: { version: number; secrets: string[]; isolated: boolean; labels: Record<string, string> };
 };
+
+/** A stored secret; the fixture keeps the value so tests can check what was stored. */
+type VarRecord = { name: string; scope: string; value: string; domains: string[] };
 
 type SnapshotRecord = {
   snapshotId: string;
@@ -197,6 +209,7 @@ async function methods() {
     orgs = new Orgs(capture),
     regions = new Regions(capture),
     snapshots = new Snapshots(capture),
+    secrets = new Secrets(capture),
     machineTokens = new MachineTokens(capture);
 
   await Promise.allSettled([
@@ -209,6 +222,9 @@ async function methods() {
     machines.create({ image: "ubuntu:24.04" }),
     machines.create({ fromSnapshot: "snapshot" }),
     machines.fork("id"),
+    secrets.set("NAME", "value"),
+    secrets.list(),
+    secrets.delete("NAME"),
     snapshots.create("id", "snapshot"),
     snapshots.get("snapshot"),
     snapshots.list(),
@@ -242,6 +258,7 @@ export async function boxdFixture() {
   const machines = new Map<string, MachineRecord>();
   const disks = new Map<string, DiskRecord>();
   const snapshots = new Map<string, SnapshotRecord>();
+  const vars = new Map<string, VarRecord>();
   let snapshotPendingReads = 0;
   let snapshotFailure: "lose" | "fail" | undefined;
   let restoreLaterVersion = false;
@@ -412,26 +429,39 @@ export async function boxdFixture() {
               break;
             }
 
+            // A spec create starts from the default image and carries size, labels and isolation.
+            if (req.spec && (req.imageRef || req.isolated || req.config?.vcpu)) {
+              callback({ code: status.INVALID_ARGUMENT, message: "put these in spec" });
+              break;
+            }
+
             effects.create++;
             const id = crypto.randomUUID();
+            const vcpu = Number(req.spec?.size?.split("x")[0]) || req.config?.vcpu || 2;
             machines.set(id, {
               vmId: id,
               name: req.name,
               status: "running",
-              imageRef: req.imageRef,
+              imageRef: req.spec ? "ubuntu:24.04" : req.imageRef,
               // Unset vCPU takes the native default size class.
-              vcpu: req.config?.vcpu || 2,
-              memoryBytes: (req.config?.vcpu || 2) * 4 * 1024 ** 3,
+              vcpu,
+              memoryBytes: vcpu * 4 * 1024 ** 3,
               billingOrgId: org,
               billingOrg: org,
-              isolated: req.isolated,
+              isolated: req.isolated || (req.spec?.isolated ?? false),
               deleteAtMs: timer(req.deleteAfterSecs),
               botProtection: true,
               proxies: req.config?.network?.proxies ?? [],
               egressAllow: [...defaultEgress],
-              labels: req.labels,
+              labels: { ...req.labels, ...req.spec?.labels },
               createdAt: 1_800_000_000,
               sshPort: 10000 + machines.size,
+              spec: req.spec && {
+                version: 1,
+                secrets: req.spec.secrets ?? [],
+                isolated: req.spec.isolated,
+                labels: req.spec.labels,
+              },
             });
 
             for (const volume of req.config?.volumes ?? []) {
@@ -634,7 +664,10 @@ export async function boxdFixture() {
               break;
             }
 
-            restoreSpecs.push(req.spec ?? null);
+            if (req.spec) {
+              const { secrets: _secrets, size: _size, ...restoreSpec } = req.spec;
+              restoreSpecs.push(restoreSpec);
+            } else restoreSpecs.push(null);
             effects.create++;
             record.useCount++;
             const id = crypto.randomUUID();
@@ -827,6 +860,35 @@ export async function boxdFixture() {
             break;
           }
 
+          case "SetVar":
+            vars.set(`${req.scope}/${req.name}`, {
+              name: req.name,
+              scope: req.scope,
+              value: req.value,
+              domains: req.domains,
+            });
+            ok({ message: "set" });
+            break;
+          case "ListVars": {
+            const bound = (name: string) =>
+              [...machines.values()].filter((machine) => machine.spec?.secrets.includes(name))
+                .length;
+
+            ok({
+              vars: [...vars.values()].map((item) => ({
+                name: item.name,
+                scope: item.scope,
+                domains: item.domains,
+                boundMachines: bound(item.name),
+              })),
+            });
+            break;
+          }
+
+          case "RemoveVar":
+            if (!vars.delete(`${req.scope}/${req.name}`)) missing();
+            else ok({ message: "removed" });
+            break;
           case "DestroyVm":
             effects.destroy++;
             machines.delete(req.vmId);
@@ -1005,6 +1067,7 @@ export async function boxdFixture() {
     calls,
     effects,
     machines,
+    vars,
     disks,
     restoreSpecs,
     linkedKeys,
