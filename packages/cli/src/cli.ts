@@ -50,6 +50,13 @@ import { complete, completionCommand, formatCompletion } from "./completion";
 import { configJsonSchema, type Env } from "./config";
 import { programStatus } from "./program-status";
 import { eventProperties, record, telemetryCommand, type Delivery } from "./telemetry";
+import {
+  formatUpdateNotice,
+  maybeSpawnUpdateCheck,
+  readCachedUpdate,
+  runBackgroundUpdateCheck,
+  upgradeCommand,
+} from "./update";
 
 type FlagSpec = {
   type: "string" | "boolean";
@@ -1016,6 +1023,26 @@ export const commands: readonly CommandSpec[] = [
     run: skillCommand,
   },
   {
+    name: "upgrade",
+    summary: "Check for a newer Beachside CLI release or upgrade the installed binary",
+    usage: "beachside upgrade [version] [--check]",
+    flags: {
+      check: {
+        type: "boolean",
+        description: "Check npm for a newer version without installing anything",
+      },
+    },
+    passthrough: false,
+    remoteExit: false,
+    examples: [
+      "beachside upgrade",
+      "beachside upgrade --check",
+      "beachside upgrade --check --json",
+      "beachside upgrade 0.28.1",
+    ],
+    run: upgradeCommand,
+  },
+  {
     name: "completion",
     summary: "Print a shell completion script for zsh, bash or fish",
     usage: "beachside completion <zsh|bash|fish>",
@@ -1069,7 +1096,7 @@ function schema() {
     commands: commands.map(({ run: _run, ...spec }) => spec),
     exitCodes,
     output: {
-      json: "With --json, stdout holds exactly one document: {ok:true,data} or {ok:false,error:{code,message,retryable,outcome,hint?,known?,details?}}",
+      json: "With --json, stdout holds exactly one document: {ok:true,data,update?} or {ok:false,error:{code,message,retryable,outcome,hint?,known?,details?}}. When a newer CLI version is cached, `update` carries {current,latest,command}",
       exec: "exec, sh and run exit with the remote command's exit code; their JSON data is {exitCode,stdout,stderr,truncated}, and run adds sandbox {name,id,kept}. Without --json, output streams as it arrives where the provider supports it",
     },
   };
@@ -1201,6 +1228,8 @@ function commandIndex(head: readonly string[]): number {
 export type Io = {
   /** Optional delivery seam for offline CLI tests. */
   telemetryDelivery?: Delivery;
+  /** Spawn detached 6h background update refreshes when the cache is stale (enabled in `main.ts`). */
+  allowBackgroundUpdateCheck?: boolean;
   env: Env;
   cwd: string;
   streams: Streams;
@@ -1252,6 +1281,7 @@ const statusCommands = new Set([
   "run",
   "cp",
   "push",
+  "upgrade",
 ]);
 
 const statusSubcommands = new Set(["image build", "image rm", "snapshot create", "snapshot rm"]);
@@ -1288,9 +1318,14 @@ function exitMessage(code: number): string {
   return code === 0 ? "done" : `exit code ${code}`;
 }
 
+/** Utility commands that skip update notices and background checks. */
+const skipUpdateCheckCommands = new Set(["upgrade", "completion", "skill", "telemetry"]);
+
 /** Run one CLI invocation and return its exit code. */
 export async function main(argv: readonly string[], io: Io): Promise<number> {
   if (argv[0] === "__complete") return completeWords(argv.slice(argv[1] === "--" ? 2 : 1), io);
+
+  if (argv[0] === "__update-check") return runBackgroundUpdateCheck(io.env);
 
   const separator = argv.indexOf("--");
   const head = separator === -1 ? argv : argv.slice(0, separator);
@@ -1431,6 +1466,12 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     const session = new Session(context);
     const title = statusTitle(command.name, flags);
 
+    const updateState = skipUpdateCheckCommands.has(command.name)
+      ? { notice: null, stale: false, checkedAt: null, latest: null }
+      : await readCachedUpdate(io.env);
+
+    if (updateState.notice) out.update = updateState.notice;
+
     const notifyMs = title ? notifyAfter(command.name, io.env) : undefined;
     const started = Date.now();
 
@@ -1513,6 +1554,12 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       } catch {
         /* Analytics cannot affect the command result. */
       }
+
+      if (!out.json && io.stderrTerminal === true && updateState.notice)
+        io.streams.stderr(`${formatUpdateNotice(updateState.notice)}\n`);
+
+      if (io.allowBackgroundUpdateCheck && updateState.stale)
+        maybeSpawnUpdateCheck(io.env, io.cwd, updateState.stale, flags.bool("offline"));
     }
   } catch (cause) {
     const report = describeError(cause);

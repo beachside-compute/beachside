@@ -210,6 +210,12 @@ export function redact(text: string): string {
   return result;
 }
 
+export type UpdateNotice = {
+  current: string;
+  latest: string;
+  command: string;
+};
+
 export type Streams = {
   stdout: (text: string | Uint8Array) => void;
   /** Resolves once the stream can take more; streaming writers await it so output stays bounded. */
@@ -218,6 +224,9 @@ export type Streams = {
 };
 
 export class Output {
+  /** Optional CLI update notice attached to `--json` success envelopes when a newer release is cached. */
+  update?: UpdateNotice;
+
   constructor(
     readonly json: boolean,
     readonly streams: Streams,
@@ -227,7 +236,10 @@ export class Output {
 
   /** Print the command's single result: a JSON envelope or the human text. */
   success<T>(data: T, human: string): void {
-    if (this.json) this.stdout(`${JSON.stringify({ ok: true, data })}\n`);
+    if (this.json)
+      this.stdout(
+        `${JSON.stringify({ ok: true, data, ...(this.update && { update: this.update }) })}\n`,
+      );
     else if (human) this.stdout(human.endsWith("\n") ? human : `${human}\n`);
   }
 

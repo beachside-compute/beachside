@@ -21,7 +21,7 @@ These work with every command.
 
 ## Output
 
-With `--json`, stdout holds exactly one document: `{ok:true,data}` or `{ok:false,error:{code,message,retryable,outcome,hint?,known?,details?}}`. Diagnostics always go to stderr.
+With `--json`, stdout holds exactly one document: `{ok:true,data,update?}` or `{ok:false,error:{code,message,retryable,outcome,hint?,known?,details?}}`. When a newer CLI version is cached, `update` carries `{current,latest,command}`. Diagnostics always go to stderr.
 
 `exec`, `sh` and `run` exit with the remote command's exit code; their JSON data is `{exitCode,stdout,stderr,truncated}`, and run adds sandbox `{name,id,kept}`. Without --json, output streams as it arrives where the provider supports it.
 
@@ -808,6 +808,27 @@ beachside skill setup
 beachside skill setup --project --dry-run
 beachside skill status --json
 beachside skill remove --agent claude
+```
+
+## upgrade
+
+Check for a newer Beachside CLI release or upgrade the installed binary.
+
+```sh
+beachside upgrade [version] [--check]
+```
+
+| Flag      | Description                                               |
+| --------- | --------------------------------------------------------- |
+| `--check` | Check npm for a newer version without installing anything |
+
+Examples:
+
+```sh
+beachside upgrade
+beachside upgrade --check
+beachside upgrade --check --json
+beachside upgrade 0.28.1
 ```
 
 ## completion

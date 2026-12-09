@@ -56,6 +56,7 @@ async function* stdin(): AsyncIterable<Uint8Array> {
 }
 
 const code = await main(process.argv.slice(2), {
+  allowBackgroundUpdateCheck: true,
   env: process.env,
   cwd: process.cwd(),
   signal: controller.signal,
