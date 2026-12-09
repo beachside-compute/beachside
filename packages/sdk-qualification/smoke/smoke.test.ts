@@ -4,6 +4,7 @@
  * hit first. Ordinary `bun test` skips it. Run all providers with `bun run smoke`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,6 +26,8 @@ const enabled = provider !== "";
 const here = import.meta.dir;
 
 const root = resolve(here, "../../..");
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
 const randomValue = (prefix: string) => `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
 
@@ -461,25 +464,33 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
       }
 
       try {
-        const held = await cli.run(["sh", secretName, 'printf %s "${SMOKE_BROKERED:-}"']);
+        // The sandbox prints hashes only: on boxd the variable and the echo both hold a bxds_
+        // placeholder, which the scrubber would count as a leaked token.
+        const held = await cli.run([
+          "sh",
+          secretName,
+          'printf %s "${SMOKE_BROKERED:-}" | sha256sum | cut -c1-64',
+        ]);
+
         ok(held, "sh");
-        expect(text(held)).not.toBe("");
-        expect(text(held)).not.toContain(values.brokered);
+        expect(text(held).trim()).not.toBe(sha256(""));
+        expect(text(held).trim()).not.toBe(sha256(values.brokered));
 
         const run = await cli.run([
           "sh",
           secretName,
-          // The header name stays out of the logged command, and only the token after Bearer is
-          // printed, so the scrubber never sees an auth header. A bare image (boxd's default) gets
+          // The header name stays out of the logged command. A bare image (boxd's default) gets
           // curl from apt first.
-          'url=https://postman-echo.com/headers; h=authorization; command -v curl >/dev/null || command -v wget >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates; } >/dev/null 2>&1; if command -v curl >/dev/null; then curl -sS --max-time 30 -H "$h: Bearer $SMOKE_BROKERED" "$url"; else wget -qO- -T 30 --header="$h: Bearer $SMOKE_BROKERED" "$url"; fi | tr "," "\\n" | grep -i "\\"$h\\"" | sed "s/.*Bearer //; s/\\".*//"',
+          'url=https://postman-echo.com/headers; h=authorization; command -v curl >/dev/null || command -v wget >/dev/null || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates; } >/dev/null 2>&1; if command -v curl >/dev/null; then curl -sS --max-time 30 -H "$h: Bearer $SMOKE_BROKERED" "$url"; else wget -qO- -T 30 --header="$h: Bearer $SMOKE_BROKERED" "$url"; fi | tr "," "\\n" | grep -i "\\"$h\\"" | sed "s/.*Bearer //; s/\\".*//" | tr -d "\\n" | sha256sum | cut -c1-64',
         ]);
 
         ok(run, "echo request");
 
-        // Never print what came back: on boxd it is the placeholder, which the scrubber counts.
-        if (text(run).trim() !== values.brokered)
-          throw new Error("the echoed bearer token is not the brokered value");
+        const echoed = text(run).trim();
+
+        if (echoed === sha256("")) throw new Error("the echo returned no bearer token");
+        if (echoed !== sha256(values.brokered))
+          throw new Error("the echo returned a bearer token that is not the brokered value");
       } finally {
         await cli.run(["rm", secretName, "--force", "--json"]);
       }
