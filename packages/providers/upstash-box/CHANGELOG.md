@@ -1,5 +1,16 @@
 # @beachside/upstash-box
 
+## 0.28.0
+
+### Minor Changes
+
+- [#380](https://github.com/beachside-compute/beachside/pull/380) [`20c9614`](https://github.com/beachside-compute/beachside/commit/20c96145cd97a1b514a185a536e9dfb0e194435a) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Brokered secrets: `secret(value, { hosts })` becomes a per-box attach header, so Upstash's proxy sets the header and the box only holds a placeholder.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.0
 
 ### Patch Changes

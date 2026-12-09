@@ -1,5 +1,17 @@
 # @beachside/cli
 
+## 0.30.0
+
+### Minor Changes
+
+- [#382](https://github.com/beachside-compute/beachside/pull/382) [`69a1e15`](https://github.com/beachside-compute/beachside/commit/69a1e15ceecea66b0a0896b5562a14dff4cac98c) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Env-set `ref` values take `for` (a preset) or `hosts`, so the provider brokers them: the sandbox gets a placeholder, and create fails before any effect if the provider cannot broker. Sandbox records list each env-set secret's delivery, and `beachside inspect` shows `plain`, `brokered by <provider>` or, for grants, `brokered by Beachside`. Setups that build a cache refuse brokered values.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - beachside@0.28.0
+  - @beachside/adapter@0.28.0
+
 ## 0.29.0
 
 ### Minor Changes

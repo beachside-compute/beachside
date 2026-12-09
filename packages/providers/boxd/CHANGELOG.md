@@ -1,5 +1,16 @@
 # @beachside/boxd
 
+## 0.28.0
+
+### Minor Changes
+
+- [#376](https://github.com/beachside-compute/beachside/pull/376) [`7c66c47`](https://github.com/beachside-compute/beachside/commit/7c66c4765237db202fa91b7021a9b0e636b1234b) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Brokered secrets: `secret(value, { hosts })` becomes a private unattached boxd secret bound to those hosts and listed in the machine spec, so the machine only holds a `bxds_` placeholder. Needs the default image; destroy deletes the secret once no machine lists it.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.1
 
 ### Patch Changes

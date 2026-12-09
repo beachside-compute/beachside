@@ -1,5 +1,16 @@
 # @beachside/archil
 
+## 0.28.0
+
+### Minor Changes
+
+- [#377](https://github.com/beachside-compute/beachside/pull/377) [`c4414f5`](https://github.com/beachside-compute/beachside/commit/c4414f5c4ba9c3b4f79483b8f9c4f4e4cdf4d599) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Brokered secrets: `secret(value, { hosts })` becomes an egress allow rule with a header transform, so Archil's egress proxy sets the header and the sandbox only holds a placeholder. Needs a paid plan and `network: "internet"`.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.0
 
 ### Minor Changes
