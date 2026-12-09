@@ -36,6 +36,9 @@ import {
   type SandboxInfo,
   type SandboxReference,
   type Scope,
+  type SecretSupport,
+  envWithSecretPlaceholders,
+  secretHeadersByHost,
 } from "@beachside/adapter";
 import { createExec, ExecLoss, MAX_OUTPUT_BYTES } from "./exec";
 import { boxFiles, boxPath } from "./files";
@@ -153,11 +156,24 @@ const ListEntry = z.object({
   expires_at: Detail.shape.expires_at,
 });
 
+/**
+ * Upstash Box's proxy sets the headers on HTTPS requests to each host; values are encrypted at
+ * rest, never returned, and fixed at create. The box holds a Beachside placeholder.
+ */
+const SECRET_SUPPORT: SecretSupport = {
+  delivery: "header",
+  basicAuth: true,
+  wildcardHosts: true,
+  maxSecrets: 32,
+};
+
 const Preparation = z.strictObject({
   size: Size,
   ttl: z.number().int().min(LIFETIME.minSeconds).max(LIFETIME.maxSeconds).optional(),
   runtime: Runtime,
   env_vars: z.record(z.string(), z.string()).optional(),
+  /** Host pattern to headers; values are brokered secrets and never leave this process. */
+  attach_headers: z.record(z.string(), z.record(z.string(), z.string())).optional(),
   snapshot_id: Id.optional(),
   network_policy: Policy,
   labels: z.array(NativeLabel).max(4),
@@ -530,7 +546,8 @@ export function defineUpstashBoxAdapter(origin: string, options: UpstashBoxAdapt
         if (!ephemeral && input.lifetimeSeconds !== undefined)
           throw new AdapterError("UNSUPPORTED", "Upstash regular boxes have no native lifetime");
 
-        const reserved = Object.keys(input.env ?? {}).find((key) => RESERVED_ENV.has(key));
+        const env = envWithSecretPlaceholders(input.env, input.secrets);
+        const reserved = Object.keys(env ?? {}).find((key) => RESERVED_ENV.has(key));
 
         if (reserved)
           throw new AdapterError(
@@ -558,7 +575,10 @@ export function defineUpstashBoxAdapter(origin: string, options: UpstashBoxAdapt
               DEFAULT_LIFETIME_SECONDS)
             : undefined,
           runtime: runtime.data,
-          env_vars: input.env,
+          env_vars: env,
+          ...(input.secrets?.length && {
+            attach_headers: Object.fromEntries(secretHeadersByHost(input.secrets)),
+          }),
           network_policy,
           labels: nativeLabels(input.labels),
           snapshot_id: snapshotId,
@@ -884,6 +904,7 @@ export function defineUpstashBoxAdapter(origin: string, options: UpstashBoxAdapt
           network: policies,
           lifetime: ephemeral ? LIFETIME : undefined,
           createEnv: true,
+          secrets: SECRET_SUPPORT,
           exec: { commands: ["argv", "shell"], maxOutputBytes: MAX_OUTPUT_BYTES },
           fileWrite: { overwrite: true, noClobber: true },
         },
