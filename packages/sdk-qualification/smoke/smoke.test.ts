@@ -48,7 +48,9 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
     call: randomValue("call"),
     // Env-set refs read these from the CLI's environment: random, never a real secret.
     plain: randomValue("plain"),
-    brokered: randomValue("brokered"),
+    // The backslash comes back JSON-escaped from the echo, so a provider that swaps the value back
+    // out of responses (boxd) misses it and the check still sees what was sent.
+    brokered: `${randomValue("brokered")}\\z`,
   };
 
   // Brokered secrets need their own sandbox: a provider that can't broker refuses the create.
@@ -476,7 +478,7 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
         ]);
 
         ok(run, "echo request");
-        expect(text(run).trim()).toBe(values.brokered);
+        expect(text(run).trim()).toBe(values.brokered.replaceAll("\\", "\\\\"));
       } finally {
         await cli.run(["rm", secretName, "--force", "--json"]);
       }
