@@ -824,9 +824,9 @@ export function resolveBuiltInTracer(
   tracing: false | { tracerProvider?: unknown } | undefined,
   resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>,
 ): BuiltInTracer | null {
-  if (tracing === false || (tracing && tracing.tracerProvider)) return null;
+  if (cloud === false || tracing === false || (tracing && tracing.tracerProvider)) return null;
 
-  const config = cloud === false ? undefined : cloud;
+  const config = cloud;
 
   if (config?.traces === false) return null;
 

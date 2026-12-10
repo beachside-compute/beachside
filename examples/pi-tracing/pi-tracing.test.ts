@@ -327,10 +327,12 @@ test.each(["base endpoint", "metrics override"] as const)(
       }
 
       const root = receiver.spans.find((span) => span.name === "sandbox.run");
+      const withSpan = receiver.spans.find((span) => span.name === "beachside.sandbox.with");
       const pi = receiver.spans.find((span) => span.name === "pi.run");
 
-      if (!root || !pi) throw new Error("Missing the sandbox or Pi run span.");
+      if (!root || !withSpan || !pi) throw new Error("Missing the sandbox, with, or Pi run span.");
 
+      expect(withSpan).toMatchObject({ traceId: root.traceId, parentSpanId: root.spanId });
       expect(pi.parentSpanId).toBe(root.spanId);
 
       for (const name of [
@@ -338,26 +340,16 @@ test.each(["base endpoint", "metrics override"] as const)(
         "beachside.file.write",
         "beachside.exec",
         "beachside.file.read",
+        "beachside.sandbox.destroy",
       ]) {
         const span = receiver.spans.find((candidate) => candidate.name === name);
 
-        expect(span).toMatchObject({ traceId: root.traceId, parentSpanId: root.spanId });
+        expect(span).toMatchObject({ traceId: root.traceId, parentSpanId: withSpan.spanId });
         expect(span?.attributes).toContainEqual({
           key: "beachside.provider",
           value: { stringValue: "boxd" },
         });
       }
-
-      const destroy = receiver.spans.find(
-        (span) =>
-          span.name === "beachside.operation.wait" &&
-          span.attributes.some(
-            ({ key, value }) =>
-              key === "beachside.operation.type" && value.stringValue === "destroy",
-          ),
-      );
-
-      expect(destroy).toMatchObject({ traceId: root.traceId, parentSpanId: root.spanId });
 
       for (const span of receiver.spans) {
         expect(span.traceId).toBe(root.traceId);

@@ -132,7 +132,6 @@ export async function cleanupOwnedSandbox<T>(
         ? telemetry.run("beachside.sandbox.destroy", runCleanup, {
             effect: "applied",
             sandboxId: () => trackedSandboxRef(sandbox),
-            signal: controller.signal,
           })
         : runCleanup();
 

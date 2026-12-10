@@ -436,7 +436,7 @@ test("an unreachable or failing OTLP endpoint never fails or slows an operation"
   }
 });
 
-test("BEACHSIDE_TRACES=1 works through the CLI cloud:false path and respects tracing:false", async () => {
+test("cloud:false and tracing:false suppress BEACHSIDE_TRACES=1 built-in traces", async () => {
   const otlp = createOtlpStub();
 
   const server = Bun.serve({
@@ -452,38 +452,62 @@ test("BEACHSIDE_TRACES=1 works through the CLI cloud:false path and respects tra
     process.env.BEACHSIDE_TOKEN = "bst_cli_token";
     process.env.BEACHSIDE_TRACES_URL = new URL("/v1/traces", server.url).href;
 
-    // The CLI calls Beachside.connect(adapter, { cloud: false }).
-    const client = await Beachside.connect({
+    // cloud: false disables sending traces to Beachside Cloud even when BEACHSIDE_TRACES=1.
+    const cloudOffClient = await Beachside.connect({
       ...fixtureAdapter(),
       config: {},
       credentials: {},
       cloud: false,
     });
 
-    const box = await client.sandboxes.create({ environment: Image.prepared("alpine") });
+    const box = await cloudOffClient.sandboxes.create({ environment: Image.prepared("alpine") });
     await box.destroy();
-    await client.close();
+    await cloudOffClient.close();
 
-    await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.create"));
-    expect(otlp.requests[0]!.headers.get("authorization")).toBe("Bearer bst_cli_token");
+    // tracing: false also suppresses built-in traces when cloud is enabled.
+    const cloudFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
 
-    // tracing: false suppresses built-in traces even when BEACHSIDE_TRACES=1.
-    const beforeCount = otlp.requests.length;
+        if (url.includes("/v1/traces")) return otlp.fetchStub(input, init);
 
-    const disabledClient = await Beachside.connect({
+        if (url.endsWith("/api/token")) {
+          return Response.json({
+            org: { id: "org_test", slug: "test-org", name: "Test Org" },
+            role: "developer",
+            name: "ci",
+          });
+        }
+
+        if ((init?.method ?? "GET").toUpperCase() === "DELETE")
+          return new Response(null, { status: 204 });
+
+        return Response.json(
+          { id: "sbx_00000000000000000000000000", version: "v1" },
+          { status: 201 },
+        );
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const tracingOffClient = await Beachside.connect({
       ...fixtureAdapter(),
       config: {},
       credentials: {},
       tracing: false,
-      cloud: false,
+      cloud: {
+        traces: true,
+        token: "bst_cli_token",
+        fetch: cloudFetch,
+      },
     });
 
-    const box2 = await disabledClient.sandboxes.create({ environment: Image.prepared("alpine") });
+    const box2 = await tracingOffClient.sandboxes.create({ environment: Image.prepared("alpine") });
     await box2.destroy();
-    await disabledClient.close();
+    await tracingOffClient.close();
 
     await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(otlp.requests.length).toBe(beforeCount);
+    expect(otlp.requests).toHaveLength(0);
   } finally {
     await server.stop(true);
   }
@@ -766,6 +790,22 @@ test("sandboxes.with joins create, exec, and cleanup destroy into one trace with
 
 test("BuiltInTracer omits standalone successful connect/close roots but exports errors", async () => {
   const otlp = createOtlpStub();
+
+  // Standalone successful connect + close emits no root spans.
+  const okClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_test_org_token",
+      fetch: otlp.fetchStub,
+    },
+  });
+
+  await okClient.close();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(otlp.allSpans()).toHaveLength(0);
 
   const failingAdapter = {
     adapter: {

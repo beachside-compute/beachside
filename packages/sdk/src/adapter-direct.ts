@@ -1054,10 +1054,11 @@ export class AdapterSandbox {
     }
 
     this.#reference = reference ? freezeReference(reference) : null;
-    instrument(this, "capabilities", client.telemetry, "beachside.capabilities");
-    instrument(this, "checkSnapshot", client.telemetry, "beachside.snapshot.check");
-    instrument(this, "checkFork", client.telemetry, "beachside.sandbox.fork.check");
     const sandboxId = () => trackedSandboxRef(this);
+
+    instrument(this, "capabilities", client.telemetry, "beachside.capabilities", { sandboxId });
+    instrument(this, "checkSnapshot", client.telemetry, "beachside.snapshot.check", { sandboxId });
+    instrument(this, "checkFork", client.telemetry, "beachside.sandbox.fork.check", { sandboxId });
 
     instrument(this, "preview", client.telemetry, "beachside.sandbox.preview", { sandboxId });
     instrument(this, "sshTarget", client.telemetry, "beachside.sandbox.ssh_target", { sandboxId });
@@ -2047,6 +2048,7 @@ export class AdapterSandbox {
       "beachside.file.read_stream",
       this.#streamFile(path, options),
       options.signal ? AbortSignal.any([options.signal, this.client.signal]) : this.client.signal,
+      () => trackedSandboxRef(this),
     );
   }
   /** The uninstrumented stream, for calls such as a large `readFile` that own the telemetry. */
