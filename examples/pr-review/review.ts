@@ -1,6 +1,7 @@
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import { modelsScript, selectGateway } from "./gateway";
 import type { SelectedGateway } from "./gateway";
+import { traceExtensionScript } from "./trace-extension";
 import {
   connectPrepared,
   ensureTools,
@@ -92,7 +93,7 @@ export async function review(
   target: ReviewTarget,
   gateway: SelectedGateway,
   signal: AbortSignal,
-  options: { debug?: boolean } = {},
+  options: { debug?: boolean; trace?: boolean } = {},
 ) {
   await ensureTools(box, signal);
 
@@ -100,8 +101,15 @@ export async function review(
   const clone = await sh(box, cloneScript(target), "Cloning the pull request", signal);
   console.log(clone.stdoutText().trim());
 
+  const traceExtensionPath = `${PI_DIR}/trace-extension.mjs`;
+
   await sh(box, `node -e "$SCRIPT"`, "Configuring Pi", signal, {
-    env: { SCRIPT: modelsScript(gateway, `${PI_DIR}/models.json`) },
+    env: {
+      SCRIPT: [
+        modelsScript(gateway, `${PI_DIR}/models.json`),
+        ...(options.trace ? [traceExtensionScript(traceExtensionPath)] : []),
+      ].join("\n"),
+    },
   });
 
   console.log(`Reviewing with ${gateway.model} through ${gateway.name}.`);
@@ -125,6 +133,7 @@ export async function review(
           "--tools",
           "read,bash,grep,find,ls",
           "--no-extensions",
+          ...(options.trace ? ["--extension", traceExtensionPath] : []),
           "--no-mcp",
           "--no-skills",
           "--no-prompt-templates",
@@ -136,6 +145,7 @@ export async function review(
       // Pi discovers project settings from its working directory, so it runs outside the checkout.
       cwd: HOME,
       env: { PATH, PI_TELEMETRY: "0" },
+      ...(options.trace && { trace: true }),
       deadlineSeconds: 1_200,
       maxOutputBytes: 262_144,
     },
@@ -214,6 +224,7 @@ async function main() {
         console.log(`Created Freestyle sandbox ${box.id}.`);
         await review(box, target, gateway, signal, {
           debug: process.env.PR_REVIEW_DEBUG?.trim() === "true",
+          trace: traceEnabled,
         });
       },
       { signal, cleanupTimeoutMs: 60_000 },
