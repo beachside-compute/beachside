@@ -3624,6 +3624,8 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
   const traceRun = await shouldTrace(session, runTraceFlag, runProfile);
 
+  let destroyFailure: unknown;
+
   const runBody = async (traceEnv: TraceEnv | null) => {
     const execInputWithTrace = traceEnv ? { ...input, env: { ...input.env, ...traceEnv } } : input;
 
@@ -3681,12 +3683,18 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
     if (!keep) {
       out.status.report("working", `beachside run: destroying ${created.record.name}`);
-      // A fresh signal: cleanup must still run after an interrupt aborted the command.
-      await created.box.destroy();
-    }
-  };
 
-  let destroyFailure: unknown;
+      try {
+        // A fresh signal: cleanup must still run after an interrupt aborted the command.
+        await created.box.destroy();
+      } catch (cause) {
+        destroyFailure = cause;
+        throw cause;
+      }
+    }
+
+    if (failure) throw failure;
+  };
 
   try {
     if (traceRun) {
@@ -3695,6 +3703,7 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
         "beachside.cli.run",
         {
           sandboxId: created.record.cloudId ?? created.record.id,
+          ...(keep && { ttlSeconds: request.lifetimeSeconds }),
           network: request.network ?? (runProfile ? profileNetwork(runProfile) : undefined),
         },
         runBody,
@@ -3703,7 +3712,8 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
       await runBody(null);
     }
   } catch (cause) {
-    destroyFailure = cause;
+    // Only swallow the sentinels rethrown from `runBody` so cleanup and reporting keep their exact order.
+    if (cause !== failure && cause !== destroyFailure) throw cause;
   }
 
   if (keep) {

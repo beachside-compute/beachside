@@ -43,11 +43,26 @@ export function resolveTraceEndpoints(options: {
     )
       return null;
 
-    const normalized = parsed.href.replace(/\/+$/, "");
-    const tracesUrl = normalized.endsWith("/v1/traces") ? normalized : `${normalized}/v1/traces`;
-    const baseEndpoint = tracesUrl.replace(/\/v1\/traces$/, "");
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
 
-    return { tracesUrl, baseEndpoint };
+    const basePath = cleanPath.endsWith("/v1/traces")
+      ? cleanPath.slice(0, -"/v1/traces".length)
+      : cleanPath;
+
+    const tracesParsed = new URL(parsed.href);
+
+    tracesParsed.pathname = `${basePath}/v1/traces`;
+
+    const baseParsed = new URL(parsed.href);
+
+    baseParsed.pathname = basePath || "/";
+
+    const baseEndpoint =
+      basePath === "" && !baseParsed.search && !baseParsed.hash
+        ? baseParsed.origin
+        : baseParsed.href.replace(/\/+$/, "");
+
+    return { tracesUrl: tracesParsed.href, baseEndpoint };
   }
 
   const cloudUrl = options.cloudUrl?.trim();
