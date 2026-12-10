@@ -193,7 +193,7 @@ const client = await Beachside.connect({
 BEACHSIDE_TRACES=1 BEACHSIDE_TOKEN=bst_... node app.js
 ```
 
-The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>`. Export is fire-and-forget: unreachable or failing endpoints never fail or slow an operation, and pending spans flush on `client.close()` or clean process exit.
+The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>` (override the endpoint with `cloud.tracesUrl` or `BEACHSIDE_TRACES_URL`; HTTPS is required except for localhost, and a custom `cloud.url` or `BEACHSIDE_CLOUD_URL` requires an explicit `tracesUrl` so self-hosted tokens are never sent to `otlp.beachside.sh`). Export is fire-and-forget: unreachable or failing endpoints never fail or slow an operation, and pending spans flush on `client.close()` or clean process exit.
 
 The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing, regardless of initialization order. Set `tracing: false` or `cloud: { traces: false }` to disable built-in traces even when `BEACHSIDE_TRACES=1` is set. Beachside's own spans follow the same privacy rules: no commands, file paths, output, prompts, or credentials are recorded.
 

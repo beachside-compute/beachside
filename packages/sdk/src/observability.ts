@@ -381,6 +381,10 @@ export class Telemetry {
   get enabled(): boolean {
     return this.options.tracing !== false;
   }
+  /** Flush and release any built-in tracer resources owned by this client. */
+  dispose(): void {
+    if (this.builtInTracer) attempt(() => this.builtInTracer!.dispose());
+  }
   private currentCall(): CallState | undefined {
     // SAFETY: This private context key is set only by this Telemetry instance with a CallState.
     return (activeBuiltInContext()?.getValue(this.owner) ??
@@ -492,11 +496,22 @@ export class Telemetry {
        * or a live count for a stream, which is also recorded when the stream fails.
        */
       bytes?: number | (() => number);
+      /** Runs after the call and its span finish, even when tracing is disabled or span creation fails. */
+      afterEnd?: () => void;
     } = {},
   ): Promise<T> {
     const meters = this.instruments();
 
-    if (!this.enabled && !meters) return work();
+    if (!this.enabled && !meters) {
+      if (!options.afterEnd) return work();
+
+      try {
+        return await work();
+      } finally {
+        attempt(() => options.afterEnd!());
+      }
+    }
+
     const builtInActive = attempt(() => activeBuiltInContext());
 
     // SAFETY: Only this instance writes the owner key with a CallState.
@@ -637,7 +652,15 @@ export class Telemetry {
     };
 
     if (!span) {
-      if (!meters) return work();
+      if (!meters) {
+        if (!options.afterEnd) return work();
+
+        try {
+          return await work();
+        } finally {
+          attempt(() => options.afterEnd!());
+        }
+      }
 
       try {
         const result = await work();
@@ -649,6 +672,8 @@ export class Telemetry {
         throw error;
       } finally {
         finish();
+
+        if (options.afterEnd) attempt(() => options.afterEnd!());
       }
     }
 
@@ -832,8 +857,7 @@ export class Telemetry {
         );
       attempt(() => span.end());
 
-      if (name === "beachside.close" && this.builtInTracer)
-        attempt(() => this.builtInTracer!.dispose());
+      if (options.afterEnd) attempt(() => options.afterEnd!());
       finish();
     }
   }
@@ -850,6 +874,7 @@ export function instrument<T extends object, K extends keyof T>(
     effect?: "none" | "possible" | "applied";
     identity?: unknown;
     origin?: string;
+    afterEnd?: () => void;
   } = {},
 ): void {
   // SAFETY: Call sites select an existing async instance method; arguments and result types are preserved by T[K].

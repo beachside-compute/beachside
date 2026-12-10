@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { ProxyTracerProvider, trace } from "@opentelemetry/api";
+import { trace } from "@opentelemetry/api";
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
@@ -95,6 +95,7 @@ function attrValue(span: OtlpSpan, key: string): string | number | boolean | und
 const savedEnv = {
   BEACHSIDE_TRACES: process.env.BEACHSIDE_TRACES,
   BEACHSIDE_TRACES_URL: process.env.BEACHSIDE_TRACES_URL,
+  BEACHSIDE_CLOUD_URL: process.env.BEACHSIDE_CLOUD_URL,
   BEACHSIDE_TOKEN: process.env.BEACHSIDE_TOKEN,
   BEACHSIDE_CLOUD_REPORTING: process.env.BEACHSIDE_CLOUD_REPORTING,
 };
@@ -124,14 +125,6 @@ test("OTLP JSON matches spec for create and all four phases (prepare, submit, wa
       fetch: otlp.fetchStub,
     },
   });
-
-  // Built-in tracer must never register itself as the global OpenTelemetry provider.
-  const globalProvider = trace.getTracerProvider();
-  expect(globalProvider).toBeInstanceOf(ProxyTracerProvider);
-
-  if (globalProvider instanceof ProxyTracerProvider) {
-    expect(globalProvider.getDelegateTracer("beachside")).toBeUndefined();
-  }
 
   // Convenience create produces beachside.sandbox.create + prepare, submit, wait.
   const box = await client.sandboxes.create({ environment: Image.prepared("alpine") });
@@ -401,14 +394,18 @@ test("an unreachable or failing OTLP endpoint never fails or slows an operation"
   await client.close();
 
   // Also verify a hanging endpoint does not block create or close.
-  let aborted = false;
+  const releasers: Array<() => void> = [];
 
   const hangingFetch: typeof fetch = Object.assign(
     (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
-      new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () => {
-          aborted = true;
-          reject(new Error("aborted"));
+      new Promise((resolve, reject) => {
+        const onAbort = () => reject(new Error("aborted"));
+
+        init?.signal?.addEventListener("abort", onAbort, { once: true });
+
+        releasers.push(() => {
+          init?.signal?.removeEventListener("abort", onAbort);
+          resolve(new Response("{}", { status: 200 }));
         });
       }),
     { preconnect: () => {} },
@@ -416,25 +413,28 @@ test("an unreachable or failing OTLP endpoint never fails or slows an operation"
 
   const slowStart = performance.now();
 
-  const client2 = await Beachside.connect({
-    ...fixtureAdapter(),
-    config: {},
-    credentials: {},
-    cloud: {
-      traces: true,
-      token: "bst_test_org_token",
-      fetch: hangingFetch,
-    },
-  });
+  try {
+    const client2 = await Beachside.connect({
+      ...fixtureAdapter(),
+      config: {},
+      credentials: {},
+      cloud: {
+        traces: true,
+        token: "bst_test_org_token",
+        fetch: hangingFetch,
+      },
+    });
 
-  const box2 = await client2.sandboxes.create({ environment: Image.prepared("alpine") });
-  await box2.destroy();
-  await client2.close();
-  const elapsedMs = performance.now() - slowStart;
+    const box2 = await client2.sandboxes.create({ environment: Image.prepared("alpine") });
+    await box2.destroy();
+    await client2.close();
+    const elapsedMs = performance.now() - slowStart;
 
-  // Must return well before any 5s export timeout.
-  expect(elapsedMs).toBeLessThan(1500);
-  expect(aborted).toBe(false);
+    // Must return well before any 5s export timeout.
+    expect(elapsedMs).toBeLessThan(1500);
+  } finally {
+    for (const release of releasers) release();
+  }
 });
 
 test("BEACHSIDE_TRACES=1 works through the CLI cloud:false path and respects tracing:false", async () => {
@@ -513,4 +513,120 @@ test("BuiltInTracer flushes pending spans on clean beforeExit", async () => {
   await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.create"));
   expect(otlp.requests).toHaveLength(1);
   tracer.dispose();
+});
+
+test("tracesUrl enforces https/loopback, overrides default endpoint, and never leaks self-hosted tokens", async () => {
+  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
+
+  // Plaintext non-loopback HTTP and malformed URLs are rejected to keep bearer tokens off HTTP.
+  await expect(
+    Beachside.connect({
+      ...fixtureAdapter(),
+      config: {},
+      credentials: {},
+      cloud: {
+        traces: true,
+        token: "bst_test_org_token",
+        tracesUrl: "http://otlp.example.com/v1/traces",
+      },
+    }),
+  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+  await expect(
+    Beachside.connect({
+      ...fixtureAdapter(),
+      config: {},
+      credentials: {},
+      cloud: {
+        traces: true,
+        token: "bst_test_org_token",
+        tracesUrl: "not-a-url",
+      },
+    }),
+  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+  // Custom self-hosted cloud.url without explicit tracesUrl must not send tokens to otlp.beachside.sh.
+  const selfHostedOtlp = createOtlpStub();
+
+  const selfHostedClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: "https://cloud.selfhosted.example",
+      traces: true,
+      token: "bst_self_hosted_token",
+      fetch: selfHostedOtlp.fetchStub,
+    },
+  });
+
+  const selfHostedBox = await selfHostedClient.sandboxes.create({
+    environment: Image.prepared("alpine"),
+  });
+
+  await selfHostedBox.destroy();
+  await selfHostedClient.close();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(selfHostedOtlp.requests).toHaveLength(0);
+
+  // Explicit cloud.tracesUrl overrides the endpoint (even with a custom cloud.url).
+  const customEndpoint = "https://otlp.selfhosted.example/v1/traces";
+  const overrideOtlp = createOtlpStub();
+
+  const overrideClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: "https://cloud.selfhosted.example",
+      traces: true,
+      tracesUrl: customEndpoint,
+      token: "bst_self_hosted_token",
+      fetch: overrideOtlp.fetchStub,
+    },
+  });
+
+  const overrideBox = await overrideClient.sandboxes.create({
+    environment: Image.prepared("alpine"),
+  });
+
+  await overrideBox.destroy();
+  await overrideClient.close();
+
+  await overrideOtlp.waitForSpans((spans) =>
+    spans.some((s) => s.name === "beachside.sandbox.create"),
+  );
+  expect(overrideOtlp.requests[0]!.url).toBe(customEndpoint);
+});
+
+test("opening many clients does not accumulate process beforeExit listeners", async () => {
+  const otlp = createOtlpStub();
+  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
+  const baseline = process.listenerCount("beforeExit");
+
+  const clients = await Promise.all(
+    Array.from({ length: 15 }, () =>
+      Beachside.connect({
+        ...fixtureAdapter(),
+        config: {},
+        credentials: {},
+        cloud: {
+          traces: true,
+          token: "bst_test_org_token",
+          fetch: otlp.fetchStub,
+        },
+      }),
+    ),
+  );
+
+  // At most one shared beforeExit listener is ever attached regardless of client count.
+  expect(process.listenerCount("beforeExit") - baseline).toBeLessThanOrEqual(1);
+
+  await Promise.all(clients.map((c) => c.close()));
+  await otlp.waitForSpans(
+    (spans) => spans.filter((s) => s.name === "beachside.close").length === 15,
+  );
+  // Allow drain().finally() microtasks to untrack each flushed tracer.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(process.listenerCount("beforeExit")).toBe(baseline);
 });

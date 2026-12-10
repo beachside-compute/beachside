@@ -17,6 +17,7 @@ import {
   type TimeInput,
 } from "@opentelemetry/api";
 import packageMetadata from "../package.json";
+import { DEFAULT_CLOUD_URL } from "./reporting";
 import { BeachsideError } from "./resource";
 
 export const DEFAULT_OTLP_TRACES_URL = "https://otlp.beachside.sh/v1/traces";
@@ -103,6 +104,7 @@ export interface BuiltInTracerOptions {
 }
 
 export interface BuiltInTracesConfig {
+  url?: string;
   traces?: boolean;
   tracesUrl?: string;
   token?: string;
@@ -478,6 +480,34 @@ function processHooks(): NodeProcessHooks | undefined {
   return (globalThis as { process?: NodeProcessHooks }).process;
 }
 
+// One shared beforeExit hook across all tracers with queued spans, avoiding per-client listener leaks.
+const pendingTracers = new Set<BuiltInTracer>();
+let beforeExitAttached = false;
+
+function handleBeforeExit(): void {
+  for (const tracer of pendingTracers) {
+    tracer.flushOnExit();
+  }
+}
+
+function trackPendingTracer(tracer: BuiltInTracer): void {
+  pendingTracers.add(tracer);
+
+  if (!beforeExitAttached) {
+    beforeExitAttached = true;
+    processHooks()?.on?.("beforeExit", handleBeforeExit);
+  }
+}
+
+function untrackPendingTracer(tracer: BuiltInTracer): void {
+  pendingTracers.delete(tracer);
+
+  if (beforeExitAttached && pendingTracers.size === 0) {
+    beforeExitAttached = false;
+    processHooks()?.off?.("beforeExit", handleBeforeExit);
+  }
+}
+
 /**
  * Minimal span recorder, batcher, and fire-and-forget OTLP/HTTP JSON sender for Beachside SDK
  * spans. Never registered as a global OpenTelemetry provider.
@@ -494,7 +524,6 @@ export class BuiltInTracer {
   private inFlight: Promise<void> | undefined;
   private pendingFlush = false;
   private disposed = false;
-  private readonly onBeforeExit: () => void;
 
   constructor(options: BuiltInTracerOptions) {
     this.url = tracesEndpoint(options.url ?? DEFAULT_OTLP_TRACES_URL);
@@ -503,12 +532,11 @@ export class BuiltInTracer {
     this.batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
     this.flushIntervalMs = Math.max(10, options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
     this.timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_EXPORT_TIMEOUT_MS);
+  }
 
-    this.onBeforeExit = () => {
-      if (this.queue.length > 0 && !this.inFlight) void this.flush();
-    };
-
-    processHooks()?.on?.("beforeExit", this.onBeforeExit);
+  /** Called by the shared process beforeExit hook when this tracer still holds queued spans. */
+  flushOnExit(): void {
+    if (this.queue.length > 0 && !this.inFlight) void this.flush();
   }
 
   startSpan(name: string, options: SpanOptions = {}, parent?: Context): Span {
@@ -565,8 +593,11 @@ export class BuiltInTracer {
         this.pendingFlush = false;
 
         if (this.queue.length > 0) void this.flush();
+        else untrackPendingTracer(this);
       } else if (this.queue.length > 0 && !this.disposed) {
         this.armTimer();
+      } else if (this.queue.length === 0) {
+        untrackPendingTracer(this);
       }
     });
 
@@ -575,20 +606,21 @@ export class BuiltInTracer {
     return work;
   }
 
-  /** Detach exit hooks, stop timers, and trigger a fire-and-forget flush of remaining spans. */
+  /** Stop timers and trigger a fire-and-forget flush of remaining spans. */
   dispose(): void {
     if (!this.disposed) {
       this.disposed = true;
       this.clearTimer();
-      processHooks()?.off?.("beforeExit", this.onBeforeExit);
     }
 
     if (this.queue.length > 0) void this.flush();
+    else untrackPendingTracer(this);
   }
 
   private enqueue(span: OtlpSpan): void {
     if (this.queue.length >= MAX_QUEUE_SIZE) this.queue.shift();
     this.queue.push(span);
+    trackPendingTracer(this);
 
     if (this.queue.length >= this.batchSize) {
       void this.flush();
@@ -667,8 +699,27 @@ export function resolveBuiltInTracer(
 
   if (!token) return null;
 
+  const explicitTracesUrl = config?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
+
+  if (!explicitTracesUrl) {
+    // Never send a self-hosted control plane's org token to hosted otlp.beachside.sh implicitly.
+    const configuredCloudUrl = config?.url ?? (env.BEACHSIDE_CLOUD_URL || undefined);
+
+    if (configuredCloudUrl) {
+      let origin: string;
+
+      try {
+        origin = new URL(configuredCloudUrl).origin;
+      } catch {
+        return null;
+      }
+
+      if (origin !== new URL(DEFAULT_CLOUD_URL).origin) return null;
+    }
+  }
+
   return new BuiltInTracer({
-    url: config?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || DEFAULT_OTLP_TRACES_URL),
+    url: explicitTracesUrl ?? DEFAULT_OTLP_TRACES_URL,
     token,
     ...(config?.fetch && { fetch: config.fetch }),
   });

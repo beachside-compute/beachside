@@ -3048,7 +3048,9 @@ export class AdapterDirectClient {
     instrument(this, "recover", this.telemetry, "beachside.operation.recover", {
       effect: "possible",
     });
-    instrument(this, "close", this.telemetry, "beachside.close");
+    instrument(this, "close", this.telemetry, "beachside.close", {
+      afterEnd: () => this.telemetry.dispose(),
+    });
     instrument(this.sandboxes, "create", this.telemetry, "beachside.sandbox.create", {
       effect: "applied",
     });
