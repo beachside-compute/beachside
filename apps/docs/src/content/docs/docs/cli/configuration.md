@@ -139,18 +139,19 @@ References also work in a provider's environment variable, for example `E2B_API_
 
 ## Hosted tracing
 
-Pass `--trace` to `beachside create` or `beachside exec` to mint a short-lived, write-only trace ingest token from Beachside Cloud and inject three OpenTelemetry environment variables into the sandbox or command:
+Pass `--trace` (or set `BEACHSIDE_TRACES=1`) on sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `inspect`, `suspend`, `resume`, `cp`, `push`, `cat`, `setup`, `snapshot capture`, `gc`) to record CLI and SDK operation spans to Beachside Cloud. On `create`, `exec`, `sh`, and `run`, the CLI also mints a short-lived, write-only trace ingest token and injects three OpenTelemetry environment variables into the sandbox or command so guest agent spans join the same trace:
 
-- `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.beachside.sh`
+- `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.beachside.sh` (or the base endpoint from `BEACHSIDE_TRACES_URL`)
 - `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>`
 - `TRACEPARENT=<w3c traceparent>`
 
-Your org token never enters the sandbox. To turn tracing on by default, set `"trace": true` in `beachside.json`, on a profile, or in your org's Defaults in Beachside Cloud. Precedence from highest to lowest is:
+Your org token never enters the sandbox. To turn tracing on by default, set `BEACHSIDE_TRACES=1` or set `"trace": true` in `beachside.json`, on a profile, or in your org's Defaults in Beachside Cloud. Precedence from highest to lowest is:
 
 1. `--trace` or `--no-trace` on the command line (`--no-trace` turns tracing off for one command)
-2. The selected profile's `trace` setting
-3. Top-level `trace` in `beachside.json`
-4. Your org's Defaults `trace` setting
+2. `BEACHSIDE_TRACES` (`1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`)
+3. The selected profile's `trace` setting
+4. Top-level `trace` in `beachside.json`
+5. Your org's Defaults `trace` setting
 
 If Beachside Cloud cannot mint an ingest token (or you are not signed in), the command prints a warning and still runs untraced. If the sandbox uses a restricted network (such as `--network blocked`), the CLI warns that agent spans will be lost unless `otlp.beachside.sh` is allowed.
 

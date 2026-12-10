@@ -292,11 +292,12 @@ const createFlags = {
   trace: {
     type: "boolean",
     description:
-      "Mint a trace ingest token and inject OTLP trace environment variables into the sandbox",
+      "Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into the sandbox",
   },
   "no-trace": {
     type: "boolean",
-    description: "Disable tracing for this command, overriding profile, config and org defaults",
+    description:
+      "Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults",
   },
 } satisfies Record<string, FlagSpec>;
 
@@ -337,11 +338,24 @@ const execFlags = {
   trace: {
     type: "boolean",
     description:
-      "Mint a trace ingest token and inject OTLP trace environment variables into this command",
+      "Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command",
   },
   "no-trace": {
     type: "boolean",
-    description: "Disable tracing for this command, overriding profile, config and org defaults",
+    description:
+      "Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults",
+  },
+} satisfies Record<string, FlagSpec>;
+
+const sandboxTraceFlags = {
+  trace: {
+    type: "boolean",
+    description: "Record CLI/SDK traces for this command to Beachside Cloud",
+  },
+  "no-trace": {
+    type: "boolean",
+    description:
+      "Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults",
   },
 } satisfies Record<string, FlagSpec>;
 
@@ -465,7 +479,7 @@ export const commands: readonly CommandSpec[] = [
     name: "inspect",
     summary: "Show a sandbox's state, expiry and reference",
     usage: "beachside inspect <sandbox>",
-    flags: {},
+    flags: sandboxTraceFlags,
     passthrough: false,
     remoteExit: false,
     examples: ["beachside inspect web --json"],
@@ -475,7 +489,7 @@ export const commands: readonly CommandSpec[] = [
     name: "suspend",
     summary: "Suspend a sandbox on a provider that supports it; it keeps its state",
     usage: "beachside suspend <sandbox>",
-    flags: {},
+    flags: sandboxTraceFlags,
     passthrough: false,
     remoteExit: false,
     examples: ["beachside suspend web"],
@@ -485,7 +499,7 @@ export const commands: readonly CommandSpec[] = [
     name: "resume",
     summary: "Resume a suspended sandbox",
     usage: "beachside resume <sandbox>",
-    flags: {},
+    flags: sandboxTraceFlags,
     passthrough: false,
     remoteExit: false,
     examples: ["beachside resume web"],
@@ -501,6 +515,7 @@ export const commands: readonly CommandSpec[] = [
         type: "boolean",
         description: "Also destroy sandboxes this CLI did not create, or drop unreachable records",
       },
+      ...sandboxTraceFlags,
     },
     passthrough: false,
     remoteExit: false,
@@ -677,6 +692,7 @@ export const commands: readonly CommandSpec[] = [
         type: "boolean",
         description: "setup cache rm and prune: list what would be deleted and change nothing",
       },
+      ...sandboxTraceFlags,
     },
     passthrough: false,
     remoteExit: false,
@@ -707,6 +723,7 @@ export const commands: readonly CommandSpec[] = [
         description: "Copy directories as one tar archive (needs tar in the sandbox)",
       },
       exclude: excludeFlag,
+      ...sandboxTraceFlags,
     },
     passthrough: false,
     remoteExit: false,
@@ -722,7 +739,7 @@ export const commands: readonly CommandSpec[] = [
     name: "push",
     summary: "Send a local folder's git-tracked and unignored files into a sandbox",
     usage: "beachside push <sandbox>[:/dir] [path]   (default: . to ~/work in the sandbox)",
-    flags: pushFlags,
+    flags: { ...pushFlags, ...sandboxTraceFlags },
     passthrough: false,
     remoteExit: false,
     examples: [
@@ -736,7 +753,7 @@ export const commands: readonly CommandSpec[] = [
     name: "cat",
     summary: "Print a file from a sandbox",
     usage: "beachside cat <sandbox>:/path",
-    flags: {},
+    flags: sandboxTraceFlags,
     passthrough: false,
     remoteExit: false,
     examples: ["beachside cat web:/etc/os-release"],

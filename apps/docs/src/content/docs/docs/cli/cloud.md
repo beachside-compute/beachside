@@ -130,6 +130,10 @@ To keep CLI state in local files while signed in:
 
 To require Beachside Cloud state (and fail rather than falling back to local files if signed out), set `"state": { "kind": "cloud" }`.
 
+## Traces
+
+When signed in to Beachside Cloud, pass `--trace` on sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `inspect`, `suspend`, `resume`, `cp`, `push`, `cat`, `setup`), set `BEACHSIDE_TRACES=1`, or enable `trace` in your org's Defaults to record CLI/SDK traces and inject short-lived OTLP ingest credentials into traced sandboxes and commands. See [Hosted tracing](/docs/cli/configuration/#hosted-tracing) and [Observability](/docs/observability/#beachside-cloud-traces) for precedence and agent span correlation.
+
 ## Sign out
 
 ```sh

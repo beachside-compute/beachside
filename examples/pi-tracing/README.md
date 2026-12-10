@@ -59,7 +59,7 @@ With `BEACHSIDE_TOKEN` set, pass `--hosted` to send host, SDK, and Pi agent span
 ```sh
 bun run build:packages
 BEACHSIDE_TOKEN=bst_... BOXD_ORG=your-org \
-  bun --env-file="$HOME/.config/sandbar.env" --env-file="$HOME/.config/openrouter.env" \
+  bun --env-file="$HOME/.config/boxd.env" --env-file="$HOME/.config/openrouter.env" \
   examples/pi-tracing/boxd.ts --hosted --openrouter
 ```
 
@@ -71,7 +71,7 @@ Provide `BOXD_API_KEY` in your Boxd env file and set `BOXD_ORG` to the key's org
 
 ```sh
 bun run build:packages
-BOXD_ORG=your-org bun --env-file="$HOME/.config/sandbar.env" \
+BOXD_ORG=your-org bun --env-file="$HOME/.config/boxd.env" \
   --env-file="$HOME/.config/openrouter.env" --env-file="$HOME/.config/grafana.env" \
   examples/pi-tracing/boxd.ts --openrouter
 ```
@@ -129,7 +129,7 @@ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://your-tunnel.trycloudflare.com/v1/trac
 OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://127.0.0.1:4318/v1/metrics \
 OTEL_EXPORTER_OTLP_HEADERS= OTEL_EXPORTER_OTLP_TRACES_HEADERS= OTEL_EXPORTER_OTLP_METRICS_HEADERS= \
 OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf \
-  bun --env-file="$HOME/.config/sandbar.env" --env-file="$HOME/.config/openrouter.env" \
+  bun --env-file="$HOME/.config/boxd.env" --env-file="$HOME/.config/openrouter.env" \
   examples/pi-tracing/boxd.ts --openrouter
 ```
 

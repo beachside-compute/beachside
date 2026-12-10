@@ -1065,6 +1065,7 @@ export async function onSandbox<T>(
   target: Target,
   action: (box: SandboxHandle<true>) => Promise<T>,
   traceSpan?: string,
+  trace?: boolean,
 ): Promise<T> {
   const run = async () => {
     let box: SandboxHandle<true> | undefined;
@@ -1092,7 +1093,10 @@ export async function onSandbox<T>(
   };
 
   return traceSpan
-    ? withSandboxTrace(session, traceSpan, target.record, run, { remoteOrgConfig: !target.cached })
+    ? withSandboxTrace(session, traceSpan, target.record, run, {
+        flag: trace,
+        remoteOrgConfig: !target.cached,
+      })
     : run();
 }
 
@@ -1935,11 +1939,17 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
 
   if (timeout !== undefined) run.timeoutSeconds = parseDuration(timeout, "setup-timeout");
 
-  const failure = await withSandboxTrace(session, "beachside.cli.setup", record, async () => {
-    const box = await session.reopen(record);
+  const failure = await withSandboxTrace(
+    session,
+    "beachside.cli.setup",
+    record,
+    async () => {
+      const box = await session.reopen(record);
 
-    return runSetupSteps(session, box, record, run, ref);
-  });
+      return runSetupSteps(session, box, record, run, ref);
+    },
+    { flag: traceFlag(flags) },
+  );
 
   if (failure) throw setupFailed(`${record.name}: ${failure.message}`, record.name, true);
 
@@ -2556,6 +2566,7 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
       return { box, info };
     },
     "beachside.cli.inspect",
+    traceFlag(flags),
   );
 
   const lines = [
@@ -2633,6 +2644,7 @@ export function lifecycleCommand(action: "suspend" | "resume") {
         }
       },
       `beachside.cli.${action}`,
+      traceFlag(flags),
     );
 
     let updated: SandboxRecord = { ...record, status, reference: reference ?? record.reference };
@@ -2857,6 +2869,7 @@ async function removeOne(
   found: Target,
   force: boolean,
   all: boolean,
+  trace?: boolean,
 ): Promise<RemoveResult> {
   // --force must still drop a record whose recovery cannot run (for example a removed profile).
   const target = await recoverCreate(session, store, found).catch((cause: unknown) => {
@@ -2923,7 +2936,9 @@ async function removeOne(
     return { kind: "destroyed" as const, destroyed };
   };
 
-  const outcome = await withSandboxTrace(session, "beachside.cli.rm", record, destroyWithClient);
+  const outcome = await withSandboxTrace(session, "beachside.cli.rm", record, destroyWithClient, {
+    flag: trace,
+  });
 
   if (outcome.kind === "gone") {
     try {
@@ -3006,7 +3021,14 @@ export async function rmCommand(session: Session, flags: Flags): Promise<number>
   // Keep going after a failure so every confirmed effect is reported.
   for (const target of targets) {
     try {
-      const result = await removeOne(session, store, await target.find(), force, all);
+      const result = await removeOne(
+        session,
+        store,
+        await target.find(),
+        force,
+        all,
+        traceFlag(flags),
+      );
 
       if (result.kind === "skipped") {
         details.skipped.push(result.item);
@@ -3799,6 +3821,7 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
             meter(out.status, `beachside cp: copying to ${record.name}`, archiveEstimate(tree)),
           ),
         "beachside.cli.cp",
+        traceFlag(flags),
       );
 
       out.success({ sandbox: record.name, ...result }, "");
@@ -3825,6 +3848,7 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
           meter(out.status, `beachside cp: copying to ${record.name}`, size),
         ),
       "beachside.cli.cp",
+      traceFlag(flags),
     );
 
     out.success({ sandbox: record.name, path: to.path, bytes }, "");
@@ -3846,6 +3870,7 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
       target,
       (box) => download(box, record.name, path, local, excludes, noClobber, signal),
       "beachside.cli.cp",
+      traceFlag(flags),
     );
 
     if (result.skipped.length)
@@ -3886,6 +3911,7 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
     target,
     (box) => saveLocalFile(fileChunks(box, record.name, from!.path, signal), local, noClobber),
     "beachside.cli.cp",
+    traceFlag(flags),
   );
 
   out.success({ sandbox: record.name, path: local, bytes }, "");
@@ -3934,6 +3960,7 @@ export async function pushCommand(session: Session, flags: Flags): Promise<numbe
         ),
       ),
     "beachside.cli.push",
+    traceFlag(flags),
   );
 
   session.ctx.out.success({ sandbox: record.name, ...result }, result.path);
@@ -3970,6 +3997,7 @@ export async function catCommand(session: Session, flags: Flags): Promise<number
       return new Uint8Array(Buffer.concat(parts));
     },
     "beachside.cli.cat",
+    traceFlag(flags),
   );
 
   if (!bytes) return 0;

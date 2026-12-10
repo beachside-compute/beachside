@@ -99,18 +99,19 @@ In both workflows, keep `bun install --frozen-lockfile`, which now installs thos
 
 ### 4. Set repository secrets and variables
 
-| Kind     | Name                            | Value                                                                                   |
-| -------- | ------------------------------- | --------------------------------------------------------------------------------------- |
-| Secret   | `FREESTYLE_API_KEY`             | A Freestyle API key.                                                                    |
-| Secret   | `BEACHSIDE_TOKEN`               | Optional: a Beachside Cloud org API token, so review sandboxes show in the org's fleet. |
-| Variable | `BEACHSIDE_BROKER_URL`          | The broker's HTTPS origin.                                                              |
-| Variable | `BEACHSIDE_BROKER_AUDIENCE`     | The `audience` from the broker policy.                                                  |
-| Variable | `PR_REVIEW_ENABLED`             | `true` to turn reviews, images and sweeps on.                                           |
-| Variable | `PR_REVIEW_GATEWAY`             | Optional: `kilo` (default) or `openrouter`.                                             |
-| Variable | `PR_REVIEW_MODEL`               | Optional: a model ID; defaults to `deepseek/deepseek-v4.1-flash-1017`.                  |
-| Variable | `PR_REVIEW_DEBUG`               | Optional: `true` to print Pi's full output in the job log.                              |
-| Variable | `PR_REVIEW_GITHUB_INTEGRATION`  | Optional: the GitHub integration's ID; defaults to `github-review`.                     |
-| Variable | `PR_REVIEW_GATEWAY_INTEGRATION` | Optional: the gateway integration's ID; defaults to `kilo` or `openrouter`.             |
+| Kind     | Name                            | Value                                                                                            |
+| -------- | ------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Secret   | `FREESTYLE_API_KEY`             | A Freestyle API key.                                                                             |
+| Secret   | `BEACHSIDE_TOKEN`               | Optional: a Beachside Cloud org API token, so review sandboxes show in the org's fleet.          |
+| Variable | `BEACHSIDE_BROKER_URL`          | The broker's HTTPS origin.                                                                       |
+| Variable | `BEACHSIDE_BROKER_AUDIENCE`     | The `audience` from the broker policy.                                                           |
+| Variable | `PR_REVIEW_ENABLED`             | `true` to turn reviews, images and sweeps on.                                                    |
+| Variable | `PR_REVIEW_GATEWAY`             | Optional: `kilo` (default) or `openrouter`.                                                      |
+| Variable | `PR_REVIEW_MODEL`               | Optional: a model ID; defaults to `deepseek/deepseek-v4.1-flash-1017`.                           |
+| Variable | `PR_REVIEW_DEBUG`               | Optional: `true` to print Pi's full output in the job log.                                       |
+| Variable | `PR_REVIEW_GITHUB_INTEGRATION`  | Optional: the GitHub integration's ID; defaults to `github-review`.                              |
+| Variable | `PR_REVIEW_GATEWAY_INTEGRATION` | Optional: the gateway integration's ID; defaults to `kilo` or `openrouter`.                      |
+| Variable | `BEACHSIDE_TRACES`              | Optional: `1` to send SDK and Pi OpenTelemetry traces to Beachside Cloud (`trace-extension.ts`). |
 
 ### 5. Allow `pull_request_target` on a public repository
 

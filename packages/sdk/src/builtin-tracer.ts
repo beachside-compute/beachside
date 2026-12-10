@@ -101,6 +101,7 @@ export interface BuiltInTracerOptions {
   url?: string;
   token?: string;
   resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>;
+  serviceName?: string;
   fetch?: typeof fetch;
   batchSize?: number;
   flushIntervalMs?: number;
@@ -134,9 +135,26 @@ export function activeBuiltInTracer(): BuiltInTracer | undefined {
  * `TRACEPARENT` propagation join the same trace. Flushes before returning.
  */
 export async function runWithBuiltInRootSpan<T>(
-  options: { name: string; token: string; url?: string; fetch?: typeof fetch },
+  options: {
+    name: string;
+    token: string;
+    url?: string;
+    serviceName?: string;
+    sandboxId?: string;
+    fetch?: typeof fetch;
+  },
   fn: (traceparent: string) => Promise<T>,
 ): Promise<T> {
+  const safeSandboxId =
+    options.sandboxId && /^sbx_[0-9a-zA-Z_-]{16,32}$/.test(options.sandboxId)
+      ? options.sandboxId
+      : undefined;
+
+  const spanAttributes = {
+    "beachside.operation.name": options.name,
+    ...(safeSandboxId && { "beachside.sandbox.id": safeSandboxId }),
+  };
+
   const existingTracer = activeBuiltInTracer();
   const existingCtx = activeBuiltInContext();
 
@@ -145,7 +163,7 @@ export async function runWithBuiltInRootSpan<T>(
       options.name,
       {
         kind: SpanKind.CLIENT,
-        attributes: { "beachside.operation.name": options.name },
+        attributes: spanAttributes,
       },
       existingCtx,
     );
@@ -177,12 +195,13 @@ export async function runWithBuiltInRootSpan<T>(
   const tracer = new BuiltInTracer({
     url,
     token: options.token,
+    ...(options.serviceName && { serviceName: options.serviceName }),
     ...(options.fetch && { fetch: options.fetch }),
   });
 
   const span = tracer.startSpan(options.name, {
     kind: SpanKind.CLIENT,
-    attributes: { "beachside.operation.name": options.name },
+    attributes: spanAttributes,
   });
 
   const sc = span.spanContext();
@@ -634,6 +653,7 @@ function untrackPendingTracer(tracer: BuiltInTracer): void {
  */
 export class BuiltInTracer {
   private readonly url: string;
+  private readonly serviceName: string;
   private token: string | undefined;
   private tokenExpiresAtMs: number | undefined;
   private readonly resolveTokenFn: (() => Promise<ResolvedBuiltInToken | undefined>) | undefined;
@@ -651,6 +671,7 @@ export class BuiltInTracer {
 
   constructor(options: BuiltInTracerOptions) {
     this.url = tracesEndpoint(options.url ?? DEFAULT_OTLP_TRACES_URL);
+    this.serviceName = options.serviceName ?? "beachside";
     this.token = options.token;
     this.resolveTokenFn = options.resolveToken;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
@@ -682,7 +703,7 @@ export class BuiltInTracer {
         {
           resource: {
             attributes: [
-              { key: "service.name", value: { stringValue: "beachside" } },
+              { key: "service.name", value: { stringValue: this.serviceName } },
               { key: "telemetry.sdk.name", value: { stringValue: "beachside" } },
               { key: "telemetry.sdk.version", value: { stringValue: packageMetadata.version } },
               { key: "telemetry.sdk.language", value: { stringValue: "nodejs" } },
