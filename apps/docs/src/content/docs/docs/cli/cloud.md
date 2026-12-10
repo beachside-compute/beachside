@@ -51,7 +51,20 @@ In GitHub Actions jobs with `permissions: { id-token: write }`, the CLI automati
 
 ### Static org API token
 
-Set `BEACHSIDE_TOKEN` to an org API token from the API tokens card on the Credentials page, and the CLI uses it instead of a `beachside login` session or GitHub Actions OIDC: sandboxes it creates show in that org's fleet, and `create --grant` uses that org's broker. The token picks its own org. It is sent only to Beachside Cloud, never printed, and wins over a stored session or OIDC while it is set.
+Set `BEACHSIDE_TOKEN` to an org API token, and the CLI uses it instead of a `beachside login` session or GitHub Actions OIDC: sandboxes it creates show in that org's fleet, and `create --grant` uses that org's broker. The token picks its own org. It is sent only to Beachside Cloud, never printed, and wins over a stored session or OIDC while it is set.
+
+## Org API tokens
+
+The SDK in your app, a Worker or CI signs in with an org API token (`bst_…`) in `BEACHSIDE_TOKEN`. Create one from the CLI while signed in; it is made in your current org and acts as you there:
+
+```sh
+beachside token create my-worker                       # developer, expires in 90 days
+beachside token create ci --role viewer --expires 365  # --expires 30|90|365|never
+beachside token ls                                     # the org's tokens, never their secrets
+beachside token revoke <id>
+```
+
+`token create` prints `export BEACHSIDE_TOKEN=bst_…` once; it cannot be shown again, so copy it into your secret store (for a Cloudflare Worker, `wrangler secret put BEACHSIDE_TOKEN`). With `--json` the token is in `data.token`. Owners and developers can create and revoke tokens, a few a minute; each change is in the org's audit log. A `developer` token reports sandboxes and uses the org's broker; a `viewer` token only reads the fleet. You can also create and revoke tokens in the API tokens card on the Credentials page. An org API token cannot create other tokens, so unset `BEACHSIDE_TOKEN` when you run these commands.
 
 ## Who you are and which org
 

@@ -44,6 +44,7 @@ import {
   whoamiCommand,
 } from "./cloud-account";
 import { archiveCommand } from "./cloud-fleet";
+import { tokenActions, tokenCommand } from "./cloud-tokens";
 import { initCommand, initFlagSpecs, interactive } from "./init";
 import { gcCommand } from "./gc";
 import { complete, completionCommand, formatCompletion } from "./completion";
@@ -983,6 +984,34 @@ export const commands: readonly CommandSpec[] = [
     run: orgCommand,
   },
   {
+    name: "token",
+    summary:
+      "Create, list or revoke your Beachside Cloud org's API tokens (BEACHSIDE_TOKEN for the SDK and CI)",
+    usage:
+      "beachside token create <name> [--role developer|viewer] [--expires 30|90|365|never] | ls | revoke <id>",
+    flags: {
+      role: {
+        type: "string",
+        value: "developer|viewer",
+        description: "create: what the token may do (default: developer)",
+      },
+      expires: {
+        type: "string",
+        value: "30|90|365|never",
+        description: "create: days until the token stops working, or never (default: 90)",
+      },
+    },
+    passthrough: false,
+    remoteExit: false,
+    examples: [
+      "beachside token create my-worker",
+      "beachside token create ci --role viewer --expires 365 --json",
+      "beachside token ls",
+      "beachside token revoke 0123456789abcdefghjkmnpqrstvwxy",
+    ],
+    run: tokenCommand,
+  },
+  {
     name: "archive",
     summary:
       "Archive a sandbox's row in the Beachside Cloud fleet; the sandbox at the provider is untouched",
@@ -1528,6 +1557,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           skill: ["show", "setup", "status", "remove"],
           broker: [...brokerActions, ...managedGroups],
           org: orgActions,
+          token: tokenActions,
           config: configActions,
           env: envActions,
         } satisfies Record<string, readonly string[]>;

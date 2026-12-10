@@ -94,7 +94,7 @@ function describeLocalRecords(counts: {
 }
 
 /** The org commands act in: the chosen one while still a member, else the personal org. */
-function currentOrg(me: Me, chosen: string | undefined): Org | null {
+export function currentOrg(me: Me, chosen: string | undefined): Org | null {
   return (
     me.orgs.find((org) => org.id === chosen) ??
     me.orgs.find((org) => org.personal) ??

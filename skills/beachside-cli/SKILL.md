@@ -115,6 +115,7 @@ When the user asks to set up or use Beachside Cloud:
 1. Check status: `beachside whoami --json` (exit 5 means signed out).
 2. Sign in if needed: run `beachside login --json`, show the user `verificationUri` and `userCode` from its first JSON line, and wait for the second line (only the person can approve the code).
 3. Select an org if needed: `beachside org ls --json`, then `beachside org use <slug> --json`.
+   For the SDK in an app, Worker or CI, create an org API token with `beachside token create <name> --json` and have the user store `data.token` as the `BEACHSIDE_TOKEN` secret (shown once; never echo it elsewhere).
 4. Verify a provider works: `beachside doctor --json` (or guide the user through `beachside init`), then run a quick check sandbox and `rm` it.
 
 Once signed in with an active org (or using `BEACHSIDE_TOKEN` / GitHub Actions OIDC in CI):
