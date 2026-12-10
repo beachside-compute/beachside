@@ -1,8 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { runWithBuiltInRootSpan } from "beachside";
 import {
   buildTraceEnv,
   cloudCause,
   generateTraceParent,
+  resolveTraceEndpoints,
   restrictedNetworkWarning,
   StateClientError,
   type TraceEnv,
@@ -126,6 +128,20 @@ export async function prepareTraceEnv(
   options: { sandboxId?: string; ttlSeconds?: number; network?: string } = {},
 ): Promise<TraceEnv | null> {
   const { out, signal } = session.ctx;
+
+  const endpoints = resolveTraceEndpoints({
+    tracesUrl: session.ctx.env.BEACHSIDE_TRACES_URL,
+    cloudUrl: session.ctx.env.BEACHSIDE_CLOUD_URL,
+  });
+
+  if (!endpoints) {
+    out.note(
+      "warning: tracing skipped — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; running untraced",
+    );
+
+    return null;
+  }
+
   const networkWarning = restrictedNetworkWarning(options.network);
 
   if (networkWarning) out.note(`warning: ${networkWarning}`);
@@ -163,7 +179,7 @@ export async function prepareTraceEnv(
 
     const traceparent = generateTraceParent();
 
-    return buildTraceEnv(minted.token, traceparent);
+    return buildTraceEnv(minted.token, traceparent, endpoints.baseEndpoint);
   } catch (cause) {
     const reason =
       cause instanceof StateClientError ? cloudCause(cause) : describeError(cause).message;
@@ -176,9 +192,13 @@ export async function prepareTraceEnv(
   }
 }
 
+const activePreparedTrace = new AsyncLocalStorage<{ token: string; baseEndpoint: string }>();
+
 /**
  * Mint a short-lived trace ingest token and run `fn` inside a CLI root span recorded by the
  * built-in tracer so CLI/SDK operations, SDK phases, and guest spans share one joined trace.
+ * When already inside an active `withPreparedTrace`, reuses the active token and nests a child
+ * span on the same trace instead of minting a duplicate token.
  * Falls back to running `fn(null)` untraced with a warning when minting fails.
  */
 export async function withPreparedTrace<T>(
@@ -187,14 +207,26 @@ export async function withPreparedTrace<T>(
   options: { sandboxId?: string; ttlSeconds?: number; network?: string },
   fn: (traceEnv: TraceEnv | null) => Promise<T>,
 ): Promise<T> {
+  const existing = activePreparedTrace.getStore();
+
+  if (existing) {
+    return runWithBuiltInRootSpan({ name: spanName, token: existing.token }, (traceparent) =>
+      fn(buildTraceEnv(existing.token, traceparent, existing.baseEndpoint)),
+    );
+  }
+
   const prepared = await prepareTraceEnv(session, options);
 
   if (!prepared) return fn(null);
 
   const token = prepared.OTEL_EXPORTER_OTLP_HEADERS.replace(/^Authorization=Bearer\s+/, "");
+  const baseEndpoint = prepared.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const url = `${baseEndpoint.replace(/\/+$/, "")}/v1/traces`;
 
-  return runWithBuiltInRootSpan({ name: spanName, token }, (traceparent) =>
-    fn(buildTraceEnv(token, traceparent)),
+  return activePreparedTrace.run({ token, baseEndpoint }, () =>
+    runWithBuiltInRootSpan({ name: spanName, token, url }, (traceparent) =>
+      fn(buildTraceEnv(token, traceparent, baseEndpoint)),
+    ),
   );
 }
 
@@ -207,13 +239,13 @@ export async function withSandboxTrace<T>(
   spanName: string,
   record: { id?: string; cloudId?: string; profile: string; provider: string },
   fn: () => Promise<T>,
-  options: { remoteOrgConfig?: boolean } = {},
+  options: { flag?: boolean; remoteOrgConfig?: boolean } = {},
 ): Promise<T> {
   const profile = await session
     .profileNamed(record.profile, record.provider)
     .catch(() => undefined);
 
-  if (!(await shouldTrace(session, undefined, profile, options))) return fn();
+  if (!(await shouldTrace(session, options.flag, profile, options))) return fn();
 
   return withPreparedTrace(session, spanName, { sandboxId: record.cloudId ?? record.id }, () =>
     fn(),

@@ -1374,6 +1374,8 @@ async function createCached(
 
 export async function createCommand(session: Session, flags: Flags): Promise<number> {
   const request = createRequest(flags, await envFlags(session, flags));
+  // Capture the caller's trace flag before prepareCaching/createCached may defer it on a cache build.
+  const createTraceFlag = request.trace;
   const setup = await prepareSetup(session, request, flags.string("network"));
   const key = request.addons.length ? tailnetKey(session.ctx.env) : undefined;
   const caching = await prepareCaching(session, request, setup);
@@ -1386,13 +1388,19 @@ export async function createCommand(session: Session, flags: Flags): Promise<num
     requireAddons(created.record, request.addons);
     requireBoard(created.record, request.board?.board ?? null);
   } else if (setup || key) {
-    await withSandboxTrace(session, "beachside.cli.setup", created.record, async () => {
-      const failure = await setUp(session, created, setup, request, undefined, caching);
+    await withSandboxTrace(
+      session,
+      "beachside.cli.setup",
+      created.record,
+      async () => {
+        const failure = await setUp(session, created, setup, request, undefined, caching);
 
-      if (failure) throw failure;
+        if (failure) throw failure;
 
-      if (key) await installAddons(session, created, request.addons, key, request.quietSetup);
-    });
+        if (key) await installAddons(session, created, request.addons, key, request.quietSetup);
+      },
+      { flag: createTraceFlag },
+    );
   } else {
     const failure = await setUp(session, created, setup, request, undefined, caching);
 

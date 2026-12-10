@@ -134,6 +134,7 @@ const codes = new Set([
   "NOT_FOUND",
   "CAPACITY",
   "RATE_LIMIT",
+  "INPUT_CAPACITY",
   "OUTPUT_CAPACITY",
   "OUTPUT_UNAVAILABLE",
   "INVOCATION_EXPIRED",
@@ -141,6 +142,7 @@ const codes = new Set([
   "WAIT_ABORTED",
   "OUTCOME_UNKNOWN",
   "REFERENCE_SAVE_FAILED",
+  "SANDBOX_CLEANUP_FAILED",
   "SOURCE_RESTART_FAILED",
   "NONZERO_EXIT",
   "EXIT_STATUS_UNKNOWN",
@@ -260,8 +262,8 @@ function attempt<T>(work: () => T): T | undefined {
 export function activeTraceParent(): string | undefined {
   return attempt(() => {
     const sc =
-      trace.getSpanContext(context.active()) ??
-      trace.getSpanContext(activeBuiltInContext() ?? ROOT_CONTEXT);
+      trace.getSpanContext(activeBuiltInContext() ?? ROOT_CONTEXT) ??
+      trace.getSpanContext(context.active());
 
     if (!sc || !trace.isSpanContextValid(sc)) return;
 
@@ -419,17 +421,28 @@ export class Telemetry {
       if (call && call.span.isRecording()) call.span.setAttributes(diagnosticAttributes(value));
     });
   }
-  /** Stamp the Beachside Cloud sandbox ref (`sbx_…`) onto the active call span and unlabeled ancestors. */
+  /** Stamp the Beachside Cloud sandbox ref (`sbx_…`) onto the active call span and unlabeled `sandboxes.with` ancestors. */
   noteSandbox(sandboxId: string | undefined): void {
     if (!this.enabled) return;
     const safe = safeCloudSandboxId(sandboxId);
 
     if (!safe) return;
     attempt(() => {
-      let call = this.currentCall();
+      const current = this.currentCall();
+
+      if (!current) return;
+
+      if (current.span.isRecording()) {
+        current.sandboxId = safe;
+        current.span.setAttribute("beachside.sandbox.id", safe);
+      }
+
+      let call = current.parent;
 
       while (call) {
-        if (!call.sandboxId && call.span.isRecording()) {
+        if (call.sandboxId) break;
+
+        if (call.name === "beachside.sandbox.with" && call.span.isRecording()) {
           call.sandboxId = safe;
           call.span.setAttribute("beachside.sandbox.id", safe);
         }
@@ -481,14 +494,17 @@ export class Telemetry {
     let bytes = 0;
     // A failed or abandoned stream still delivered the chunks it yielded.
     const span = this.run(name, () => completion, { signal, bytes: () => bytes, sandboxId });
-    const cancelled = () => failed(new BeachsideError("WAIT_ABORTED", "File stream cancelled"));
+    let ended = false;
+
+    const cancelled = () => {
+      if (!ended) failed(new BeachsideError("WAIT_ABORTED", "File stream cancelled"));
+    };
 
     signal?.addEventListener("abort", cancelled, { once: true });
 
     if (signal?.aborted) cancelled();
     // The iterator owns the error; observing the promise here prevents unhandled rejections while paused.
     void span.catch(() => undefined);
-    let ended = false;
 
     try {
       for await (const chunk of source) {
@@ -498,11 +514,11 @@ export class Telemetry {
 
       ended = true;
       complete(bytes);
-      await span;
+      await span.catch(() => undefined);
     } catch (error) {
       ended = true;
       failed(error);
-      await span;
+      await span.catch(() => undefined);
       throw error;
     } finally {
       signal?.removeEventListener("abort", cancelled);
@@ -616,10 +632,18 @@ export class Telemetry {
 
     const sandboxIdOption = options.sandboxId;
 
+    const createsNewSandbox =
+      name === "beachside.sandbox.create" ||
+      name === "beachside.sandbox.fork" ||
+      name === "beachside.snapshot.restore";
+
+    const explicitSandboxId = safeCloudSandboxId(
+      sandboxIdOption instanceof Function ? attempt(() => sandboxIdOption()) : sandboxIdOption,
+    );
+
     const resolvedSandboxId =
-      safeCloudSandboxId(
-        sandboxIdOption instanceof Function ? attempt(() => sandboxIdOption()) : sandboxIdOption,
-      ) ?? enclosing?.sandboxId;
+      explicitSandboxId ??
+      (sandboxIdOption !== undefined || createsNewSandbox ? undefined : enclosing?.sandboxId);
 
     const span = !this.enabled
       ? undefined
