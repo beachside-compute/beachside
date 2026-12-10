@@ -341,7 +341,7 @@ test("review with trace:true passes trace:true and --extension to Pi, and the ex
     },
   });
 
-  const dir = await mkdtemp(join(tmpdir(), "pr-review-trace-ext-"));
+  const dir = await mkdtemp(join(import.meta.dir, ".tmp-trace-ext-"));
   const extPath = join(dir, "trace-extension.mjs");
   const prevEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
   const prevHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
@@ -383,28 +383,36 @@ test("review with trace:true passes trace:true and --extension to Pi, and the ex
     await handlers.get("tool_execution_end")?.({ toolCallId: "tc-1", isError: false });
     await handlers.get("agent_end")?.({});
 
-    expect(received).toHaveLength(1);
+    expect(received.length).toBeGreaterThanOrEqual(1);
     expect(received[0]!.auth).toBe("Bearer bsi_test_token");
 
-    const spans = received[0]!.body.resourceSpans[0]!.scopeSpans[0]!.spans;
+    const spans = received.flatMap((req) =>
+      req.body.resourceSpans.flatMap((rs) => rs.scopeSpans.flatMap((ss) => ss.spans)),
+    );
 
     expect(spans.map((s) => s.name)).toEqual(["pi.model", "pi.tool.bash", "pi.run"]);
     expect(new Set(spans.map((s) => s.traceId))).toEqual(
       new Set(["4bf92f3577b34da6a3ce929d0e0e4736"]),
     );
 
+    const runSpan = spans.find((s) => s.name === "pi.run")!;
     const modelSpan = spans.find((s) => s.name === "pi.model")!;
+    const toolSpan = spans.find((s) => s.name === "pi.tool.bash")!;
+
+    expect(runSpan.parentSpanId).toBe("00f067aa0ba902b7");
+    expect(modelSpan.parentSpanId).toBeDefined();
+    expect(toolSpan.parentSpanId).toBe(modelSpan.parentSpanId);
     expect(modelSpan.attributes).toContainEqual({
       key: "gen_ai.request.model",
       value: { stringValue: "deepseek-r1" },
     });
     expect(modelSpan.attributes).toContainEqual({
       key: "gen_ai.usage.input_tokens",
-      value: { intValue: "1200" },
+      value: { intValue: 1200 },
     });
     expect(modelSpan.attributes).toContainEqual({
       key: "gen_ai.usage.output_tokens",
-      value: { intValue: "340" },
+      value: { intValue: 340 },
     });
   } finally {
     if (prevEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;

@@ -16,6 +16,15 @@ export const PATH = `${TOOLS}/node/bin:/usr/local/bin:/usr/bin:/bin`;
 
 export const NODE_VERSION = "24.22.3";
 export const PI_VERSION = "1.6.0";
+export const OTEL_DIR = `${TOOLS}/otel`;
+
+export const OTEL_PACKAGES = [
+  "@opentelemetry/api@1.10.0",
+  "@opentelemetry/core@3.1.2",
+  "@opentelemetry/exporter-trace-otlp-http@0.302.0",
+  "@opentelemetry/resources@3.1.2",
+  "@opentelemetry/sdk-trace@3.1.2",
+] as const;
 
 const NODE_SHA256 = {
   x64: "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
@@ -23,7 +32,7 @@ const NODE_SHA256 = {
 };
 
 /** Written last by the install, so a snapshot without it (or with older versions) is reinstalled. */
-export const READY = `${TOOLS}/ready-node${NODE_VERSION}-pi${PI_VERSION}`;
+export const READY = `${TOOLS}/ready-node${NODE_VERSION}-pi${PI_VERSION}-otel3.1.2`;
 
 /**
  * Install steps, each a POSIX `sh` script short enough for Freestyle's five-minute exec limit on
@@ -65,10 +74,12 @@ export const INSTALL_STEPS: readonly { name: string; script: string }[] = [
     ].join("\n"),
   },
   {
-    name: `Pi ${PI_VERSION}`,
+    name: `Pi ${PI_VERSION} and OpenTelemetry`,
     script: [
       "set -eu",
       `${TOOLS}/node/bin/npm install --global --prefix ${TOOLS}/node --ignore-scripts --no-fund --no-audit @earendil-works/pi-coding-agent@${PI_VERSION} >/dev/null`,
+      `mkdir -p ${OTEL_DIR}`,
+      `${TOOLS}/node/bin/npm install --prefix ${OTEL_DIR} --ignore-scripts --no-fund --no-audit ${OTEL_PACKAGES.join(" ")} >/dev/null`,
       `${PI} --version`,
       `touch ${READY}`,
     ].join("\n"),
