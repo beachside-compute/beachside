@@ -20,7 +20,16 @@ let root: string;
 let dir: string;
 let provider: Awaited<ReturnType<typeof startFakeProviderServer>>;
 let cloud: ReturnType<typeof Bun.serve>;
+
+const MintRequestBody = z.object({
+  sandboxId: z.string().optional(),
+  ttlSeconds: z.number().optional(),
+});
+
+type MintRequestBody = z.infer<typeof MintRequestBody>;
+
 let mintStatus = 201;
+let mintHandler: ((callIndex: number, body: MintRequestBody) => Response | null) | null = null;
 let orgTraceDefault: boolean | null = null;
 let mintCalls: { path: string; auth: string | null; body: unknown }[] = [];
 const stateRecords = new Map<string, { id: string; record: unknown; version: string }>();
@@ -75,6 +84,12 @@ beforeAll(async () => {
 
       if (pathname === "/api/orgs/org_trace/traces/tokens" && request.method === "POST") {
         mintCalls.push({ path: pathname, auth, body });
+
+        if (mintHandler) {
+          const custom = mintHandler(mintCalls.length, MintRequestBody.parse(body ?? {}));
+
+          if (custom) return custom;
+        }
 
         if (mintStatus >= 400)
           return Response.json(
@@ -152,6 +167,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   dir = await mkdtemp(join(root, "case-"));
   mintStatus = 201;
+  mintHandler = null;
   orgTraceDefault = null;
   mintCalls = [];
   stateRecords.clear();
@@ -564,7 +580,7 @@ test("setup cache build with --trace keeps snapshot clean and injects trace env 
   );
 
   expect(built.exitCode).toBe(0);
-  expect(mintCalls).toHaveLength(1);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
 
   const inspect = await runCli(
     [
@@ -779,4 +795,511 @@ test("signed-in CLI traces by default without --trace and suppresses warnings wh
       ),
     ),
   ).toBe(true);
+});
+
+test("implicit tracing backs off for user BYO OTel env while explicit --trace overrides", async () => {
+  const configPath = await writeConfig();
+  const customEndpoint = "https://my-otel.example.test";
+
+  // Implicit create with user-supplied OTEL_EXPORTER_OTLP_ENDPOINT leaves user env untouched
+  // and records customOtel so subsequent implicit exec also leaves it untouched.
+  const created = await runCli(
+    [
+      "create",
+      "--name",
+      "byo-otel-box",
+      "--prepared",
+      "fake-starter",
+      "--env",
+      `OTEL_EXPORTER_OTLP_ENDPOINT=${customEndpoint}`,
+      "--env",
+      "OTEL_SERVICE_NAME=my-app",
+    ],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+
+  const implicitExec = await runCli(
+    [
+      "exec",
+      "byo-otel-box",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_SERVICE_NAME"',
+    ],
+    configPath,
+  );
+
+  expect(implicitExec.exitCode).toBe(0);
+  expect(implicitExec.stdout).toBe(`${customEndpoint}|my-app`);
+
+  // Implicit exec with per-call BYO OTel env on a normal sandbox also backs off.
+  const normal = await runCli(
+    ["create", "--name", "normal-otel-box", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(normal.exitCode).toBe(0);
+
+  const byoPerExec = await runCli(
+    [
+      "exec",
+      "normal-otel-box",
+      "--env",
+      `OTEL_EXPORTER_OTLP_ENDPOINT=${customEndpoint}`,
+      "--",
+      "sh",
+      "-c",
+      'printf "%s" "$OTEL_EXPORTER_OTLP_ENDPOINT"',
+    ],
+    configPath,
+  );
+
+  expect(byoPerExec.exitCode).toBe(0);
+  expect(byoPerExec.stdout).toBe(customEndpoint);
+
+  // Explicit --trace overrides endpoint/headers while preserving user OTEL_SERVICE_NAME.
+  const explicitOverride = await runCli(
+    [
+      "exec",
+      "normal-otel-box",
+      "--trace",
+      "--env",
+      `OTEL_EXPORTER_OTLP_ENDPOINT=${customEndpoint}`,
+      "--env",
+      "OTEL_SERVICE_NAME=custom-svc",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$OTEL_SERVICE_NAME"',
+    ],
+    configPath,
+  );
+
+  expect(explicitOverride.exitCode).toBe(0);
+  expect(explicitOverride.stdout).toBe(
+    `${DEFAULT_OTLP_ENDPOINT}|Authorization=Bearer ${ingestToken}|custom-svc`,
+  );
+
+  // Implicit sh with BYO OTel env also backs off.
+  const byoSh = await runCli(
+    [
+      "sh",
+      "normal-otel-box",
+      "--env",
+      `OTEL_EXPORTER_OTLP_ENDPOINT=${customEndpoint}`,
+      'printf "%s" "$OTEL_EXPORTER_OTLP_ENDPOINT"',
+    ],
+    configPath,
+  );
+
+  expect(byoSh.exitCode).toBe(0);
+  expect(byoSh.stdout).toBe(customEndpoint);
+});
+
+test("local state store (--state-dir / BEACHSIDE_STATE_DIR) disables Cloud tracing completely", async () => {
+  const exportedSpans: unknown[] = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      exportedSpans.push(await req.json());
+
+      return Response.json({});
+    },
+  });
+
+  try {
+    const configPath = await writeConfig();
+    const localState = join(dir, "local-state");
+    const customEndpoint = "https://local-otel.example.test";
+
+    const created = await runCli(
+      [
+        "--state-dir",
+        localState,
+        "create",
+        "--name",
+        "local-box",
+        "--prepared",
+        "fake-starter",
+        "--trace",
+        "--env",
+        `OTEL_EXPORTER_OTLP_ENDPOINT=${customEndpoint}`,
+      ],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(created.exitCode).toBe(0);
+    expect(created.stderr).toContain("the local state store disables Beachside Cloud tracing");
+    expect(mintCalls).toHaveLength(0);
+    expect(exportedSpans).toHaveLength(0);
+
+    const executed = await runCli(
+      [
+        "exec",
+        "local-box",
+        "--trace",
+        "--",
+        "sh",
+        "-c",
+        'printf "%s" "$OTEL_EXPORTER_OTLP_ENDPOINT"',
+      ],
+      configPath,
+      {
+        BEACHSIDE_STATE_DIR: localState,
+        BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+      },
+    );
+
+    expect(executed.exitCode).toBe(0);
+    expect(executed.stdout).toBe(customEndpoint);
+    expect(mintCalls).toHaveLength(0);
+    expect(exportedSpans).toHaveLength(0);
+  } finally {
+    collector.stop(true);
+  }
+});
+
+test("beachside setup injects per-call trace env and respects --no-trace", async () => {
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    ["create", "--name", "setup-box", "--prepared", "fake-starter", "--no-trace"],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+
+  const ranSetup = await runCli(
+    [
+      "setup",
+      "setup-box",
+      "--trace",
+      "--setup-cmd",
+      'printf "%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$TRACEPARENT" > "$HOME/setup-trace.txt"',
+    ],
+    configPath,
+  );
+
+  expect(ranSetup.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+
+  // Read via $HOME in sh since fake provider home varies.
+  const seenHome = await runCli(
+    ["sh", "setup-box", "--no-trace", 'cat "$HOME/setup-trace.txt"'],
+    configPath,
+  );
+
+  expect(seenHome.exitCode).toBe(0);
+  const [endpoint, tp] = seenHome.stdout.split("|");
+  expect(endpoint).toBe(DEFAULT_OTLP_ENDPOINT);
+  expect(tp).toMatch(traceparentPattern);
+
+  // --no-trace on setup suppresses trace env.
+  const noTraceSetup = await runCli(
+    [
+      "setup",
+      "setup-box",
+      "--no-trace",
+      "--force",
+      "--setup-cmd",
+      'printf "%s|%s" "$OTEL_SDK_DISABLED" "$OTEL_EXPORTER_OTLP_ENDPOINT" > "$HOME/setup-notrace.txt"',
+    ],
+    configPath,
+  );
+
+  expect(noTraceSetup.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+
+  const seenOff = await runCli(
+    ["sh", "setup-box", "--no-trace", 'cat "$HOME/setup-notrace.txt"'],
+    configPath,
+  );
+
+  expect(seenOff.exitCode).toBe(0);
+  expect(seenOff.stdout).toBe("true|");
+});
+
+test("implicit tracing suppresses retry chatter and failed re-mint reports continuing with unscoped token", async () => {
+  const configPath = await writeConfig();
+
+  // L2: implicit tracing with transient 503 retries silently without retry chatter.
+  let attempts = 0;
+
+  mintHandler = () => {
+    attempts++;
+
+    if (attempts === 1) {
+      return Response.json(
+        { error: { code: "unavailable", message: "try again" } },
+        { status: 503 },
+      );
+    }
+
+    return null;
+  };
+
+  const implicitRetry = await runCli(
+    ["create", "--name", "quiet-retry-box", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(implicitRetry.exitCode).toBe(0);
+  expect(attempts).toBeGreaterThanOrEqual(2);
+  expect(implicitRetry.stderr).not.toContain("retrying");
+
+  // L3: explicit `run --trace` where initial unscoped mint succeeds but nested sandbox-scoped
+  // re-mint fails prints "continuing with unscoped token" instead of "running untraced".
+  mintCalls = [];
+
+  mintHandler = (callIndex) => {
+    if (callIndex === 2) {
+      return Response.json(
+        { error: { code: "forbidden", message: "scoped mint denied" } },
+        { status: 403 },
+      );
+    }
+
+    return null;
+  };
+
+  const remintFail = await runCli(
+    ["run", "--prepared", "fake-starter", "--trace", "--", "sh", "-c", "printf ok"],
+    configPath,
+  );
+
+  expect(remintFail.exitCode).toBe(0);
+  expect(remintFail.stdout).toBe("ok");
+  expect(remintFail.stderr).toContain("continuing with unscoped token");
+  expect(remintFail.stderr).not.toContain("running untraced");
+});
+
+test("cache-build create preserves explicit --trace warnings on restore and nests setup under a single beachside.cli.create root", async () => {
+  const spans: Array<{ name: string; spanId: string; parentSpanId?: string }> = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      // SAFETY: Test stub only receives OTLP/HTTP JSON payloads from BuiltInTracer.
+      const body = (await req.json()) as {
+        resourceSpans?: Array<{
+          scopeSpans?: Array<{
+            spans?: Array<{ name: string; spanId: string; parentSpanId?: string }>;
+          }>;
+        }>;
+      };
+
+      for (const rs of body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const span of ss.spans ?? []) spans.push(span);
+        }
+      }
+
+      return Response.json({});
+    },
+  });
+
+  try {
+    const configPath = await writeConfig({
+      setups: {
+        cached: {
+          setup: ["printf cached > /dev/null"],
+          cache: true,
+        },
+      },
+    });
+
+    const built = await runCli(
+      [
+        "create",
+        "--name",
+        "cache-root-box",
+        "--prepared",
+        "fake-starter",
+        "--setup",
+        "cached",
+        "--network",
+        "blocked",
+        "--trace",
+      ],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(built.exitCode).toBe(0);
+    // Explicit --trace warning must still be emitted on cache-build restore despite deferredTrace.
+    expect(built.stderr).toContain("network is blocked");
+    // Exactly one root span (beachside.cli.create) with beachside.cli.setup nested beneath it.
+    const rootSpans = spans.filter((s) => !s.parentSpanId);
+    expect(rootSpans).toHaveLength(1);
+    expect(rootSpans[0]!.name).toBe("beachside.cli.create");
+    expect(
+      spans.some(
+        (s) => s.name === "beachside.cli.setup" && s.parentSpanId === rootSpans[0]!.spanId,
+      ),
+    ).toBe(true);
+  } finally {
+    collector.stop(true);
+  }
+});
+
+test("default-on tracing skips read-only inspect and cat unless --trace is passed", async () => {
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    ["create", "--name", "ro-box-1", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+
+  // Seed a file so cat succeeds.
+  const localFile = join(dir, "ro-file.txt");
+  await writeFile(localFile, "hello");
+
+  const copied = await runCli(
+    ["cp", localFile, "ro-box-1:/work/ro-file.txt", "--no-trace"],
+    configPath,
+  );
+
+  expect(copied.exitCode).toBe(0);
+
+  mintCalls = [];
+
+  // Default-on inspect and cat should NOT mint trace tokens.
+  const inspected = await runCli(["inspect", "ro-box-1"], configPath);
+  expect(inspected.exitCode).toBe(0);
+
+  const catted = await runCli(["cat", "ro-box-1:/work/ro-file.txt"], configPath);
+  expect(catted.exitCode).toBe(0);
+  expect(catted.stdout).toBe("hello");
+  expect(mintCalls).toHaveLength(0);
+
+  // Explicit --trace on inspect still traces.
+  const explicitInspect = await runCli(["inspect", "ro-box-1", "--trace"], configPath);
+  expect(explicitInspect.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+});
+
+test("gc mints at most one trace token when destroying multiple sandboxes", async () => {
+  const configPath = await writeConfig();
+
+  const created1 = await runCli(
+    ["create", "--name", "gc-box-1", "--prepared", "fake-starter", "--label", "batch=gc1"],
+    configPath,
+  );
+
+  expect(created1.exitCode).toBe(0);
+
+  const created2 = await runCli(
+    ["create", "--name", "gc-box-2", "--prepared", "fake-starter", "--label", "batch=gc1"],
+    configPath,
+  );
+
+  expect(created2.exitCode).toBe(0);
+
+  mintCalls = [];
+
+  const gced = await runCli(["gc", "--label", "batch=gc1"], configPath);
+  expect(gced.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+});
+
+test("run stamps beachside.sandbox.id on root span, uses re-minted token, and exec guest TRACEPARENT parents under SDK span", async () => {
+  const spans: Array<{
+    name: string;
+    traceId: string;
+    spanId: string;
+    parentSpanId?: string;
+    attributes?: Array<{ key: string; value: { stringValue?: string } }>;
+  }> = [];
+
+  const authHeaders: Array<string | null> = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      authHeaders.push(req.headers.get("authorization"));
+
+      // SAFETY: Test stub only receives OTLP/HTTP JSON payloads from BuiltInTracer.
+      const body = (await req.json()) as {
+        resourceSpans?: Array<{
+          scopeSpans?: Array<{
+            spans?: typeof spans;
+          }>;
+        }>;
+      };
+
+      for (const rs of body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const span of ss.spans ?? []) spans.push(span);
+        }
+      }
+
+      return Response.json({});
+    },
+  });
+
+  try {
+    const configPath = await writeConfig();
+    const scopedToken = `bsi_${"s".repeat(40)}`;
+
+    mintHandler = (_callIndex, parsed) => {
+      return Response.json(
+        {
+          id: `trc_${mintCalls.length}`,
+          token: parsed.sandboxId ? scopedToken : ingestToken,
+          sandboxId: parsed.sandboxId ?? null,
+          expiresAt: "2030-01-01T00:00:00.000Z",
+        },
+        { status: 201 },
+      );
+    };
+
+    const ran = await runCli(
+      [
+        "run",
+        "--prepared",
+        "fake-starter",
+        "--no-stream",
+        "--",
+        "sh",
+        "-c",
+        'printf "%s" "$TRACEPARENT"',
+      ],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(ran.exitCode).toBe(0);
+    const guestTp = ran.stdout;
+    expect(guestTp).toMatch(traceparentPattern);
+
+    // H1b: root tracer must export using the re-minted sandbox-scoped token.
+    expect(authHeaders).toContain(`Bearer ${scopedToken}`);
+
+    // L6: beachside.cli.run root span must carry beachside.sandbox.id.
+    const runRoot = spans.find((s) => s.name === "beachside.cli.run");
+    expect(runRoot).toBeDefined();
+
+    const runSandboxId = runRoot?.attributes?.find((a) => a.key === "beachside.sandbox.id")?.value
+      .stringValue;
+
+    expect(runSandboxId).toMatch(/^sbx_0{19}\d$/);
+
+    // L7: guest TRACEPARENT must parent under SDK beachside.exec span, not beachside.cli.run.
+    const execSpan = spans.find((s) => s.name === "beachside.exec");
+    expect(execSpan).toBeDefined();
+    expect(guestTp).toBe(`00-${execSpan!.traceId}-${execSpan!.spanId}-01`);
+  } finally {
+    collector.stop(true);
+  }
 });

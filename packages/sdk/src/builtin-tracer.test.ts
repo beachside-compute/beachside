@@ -5,7 +5,13 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from "@opentelemetry/sdk-trace";
-import { Beachside, Image, runWithBuiltInRootSpan } from "./index";
+import * as publicSdk from "./index";
+import { Beachside, Image } from "./index";
+import {
+  noteBuiltInRootSandboxId,
+  runWithBuiltInRootSpan,
+  updateBuiltInRootToken,
+} from "./reporting";
 import {
   BuiltInTracer,
   DEFAULT_OTLP_TRACES_URL,
@@ -1478,4 +1484,91 @@ test("external global OTel TracerProvider emits one-time warning when deferring 
   expect(splitWarnings[0]).toContain("guest sandbox spans");
 
   await provider.shutdown();
+});
+
+test("noteBuiltInRootSandboxId stamps root, child, and queued spans, and updateBuiltInRootToken updates export bearer", async () => {
+  const otlp = createOtlpStub();
+  const sandboxId = "sbx_00000000000000000042";
+
+  await runWithBuiltInRootSpan(
+    {
+      name: "beachside.cli.run",
+      token: "bsi_initial_unscoped",
+      url: "http://127.0.0.1:4318/v1/traces",
+      serviceName: "beachside-cli",
+      fetch: otlp.fetchStub,
+    },
+    async () => {
+      // An early child span ends before the sandbox id is known.
+      await runWithBuiltInRootSpan(
+        {
+          name: "beachside.cli.early",
+          token: "bsi_initial_unscoped",
+          serviceName: "beachside-cli",
+        },
+        async () => {},
+      );
+
+      // Inside a nested child span, stamp sandbox id and update the root token.
+      await runWithBuiltInRootSpan(
+        {
+          name: "beachside.cli.create",
+          token: "bsi_initial_unscoped",
+          serviceName: "beachside-cli",
+        },
+        async () => {
+          noteBuiltInRootSandboxId(sandboxId);
+          updateBuiltInRootToken("bsi_scoped_sandbox_token");
+        },
+      );
+    },
+  );
+
+  expect(otlp.requests.length).toBeGreaterThanOrEqual(1);
+  expect(otlp.requests[0]!.headers.get("authorization")).toBe("Bearer bsi_scoped_sandbox_token");
+
+  const spans = otlp.allSpans();
+  const rootSpan = spans.find((s) => s.name === "beachside.cli.run");
+  const earlySpan = spans.find((s) => s.name === "beachside.cli.early");
+  const createSpan = spans.find((s) => s.name === "beachside.cli.create");
+
+  expect(rootSpan).toBeDefined();
+  expect(earlySpan).toBeDefined();
+  expect(createSpan).toBeDefined();
+  expect(attrValue(rootSpan!, "beachside.sandbox.id")).toBe(sandboxId);
+  expect(attrValue(earlySpan!, "beachside.sandbox.id")).toBe(sandboxId);
+  expect(attrValue(createSpan!, "beachside.sandbox.id")).toBe(sandboxId);
+});
+
+test("runWithBuiltInRootSpan bounds exit flush instead of stalling for the full export timeout", async () => {
+  const stalledFetch: typeof fetch = Object.assign(
+    (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      }),
+    { preconnect: () => {} },
+  );
+
+  const started = performance.now();
+
+  await runWithBuiltInRootSpan(
+    {
+      name: "beachside.cli.exec",
+      token: "bsi_static",
+      url: "http://127.0.0.1:4318/v1/traces",
+      fetch: stalledFetch,
+      flushTimeoutMs: 100,
+    },
+    async () => "ok",
+  );
+
+  const elapsedMs = performance.now() - started;
+
+  expect(elapsedMs).toBeLessThan(1000);
+});
+
+test("CLI root-span helpers live on beachside/reporting, not the main public beachside entry", () => {
+  expect("runWithBuiltInRootSpan" in publicSdk).toBe(false);
+  expect("noteBuiltInRootSandboxId" in publicSdk).toBe(false);
+  expect("updateBuiltInRootToken" in publicSdk).toBe(false);
 });

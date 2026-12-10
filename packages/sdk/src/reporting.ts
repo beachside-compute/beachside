@@ -7,10 +7,18 @@ export {
   buildTraceEnv,
   clampTraceTtlSeconds,
   generateTraceParent,
+  hasUserOtelEnv,
+  mergeTraceEnv,
   resolveTraceEndpoints,
   restrictedNetworkWarning,
   type TraceEnv,
 } from "./trace";
+
+export {
+  noteBuiltInRootSandboxId,
+  runWithBuiltInRootSpan,
+  updateBuiltInRootToken,
+} from "./builtin-tracer";
 
 /**
  * What the SDK sends to Beachside Cloud about a sandbox it created: a slice of the
