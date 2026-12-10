@@ -2,4 +2,4 @@
 "beachside": patch
 ---
 
-Keep public error constructor names stable in the published bundle. `OutcomeUnknownError` and the other SDK error classes keep their public names when the package is split into a shared chunk.
+Keep public constructor and function names when the published bundle splits shared code into a chunk. A renamed export such as `StateClientError` still reports its public name. `WaitAbortedError` instances still use the name `AbortError`.
