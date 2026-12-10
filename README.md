@@ -6,10 +6,6 @@ A TypeScript API to create, run code in, and tear down sandboxes on providers li
 
 **[Get started →](https://beachside.run/docs/)** · [Recipes](https://beachside.run/docs/recipes/) · [beachside.run](https://beachside.run/)
 
-<!-- changelog-latest -->
-**Latest:** [Changelog](https://beachside.run/changelog)
-<!-- /changelog-latest -->
-
 ## Providers
 
 Each provider is a separately installed adapter, and you can bring your own.

@@ -1,5 +1,7 @@
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { modelsScript, selectGateway } from "../pr-review/gateway";
 import type { SelectedGateway } from "../pr-review/gateway";
 import {
@@ -24,11 +26,16 @@ const LABEL = "beachside.changelog";
 /** Sandbox and grant both expire on their own. Pi does not receive a GitHub token. */
 const LIFETIME_SECONDS = 1_800;
 
-const INPUT_PATH = "/tmp/changelog-input.json";
-
-const DECISION_PATH = "/tmp/changelog-decision.json";
+const NOTES_PATH = "/tmp/changelog-notes.md";
 
 const ENTRY_PATH = "/tmp/changelog-entry.md";
+
+const POST_PATH = "/tmp/changelog-post.txt";
+
+/** Entries live here, one `YYYY-MM-DD.md` per week. */
+export const ENTRY_DIR = "apps/docs/src/content/changelog";
+
+const ENTRY_FRONTMATTER = /^---\ntitle: .+\ndescription: .+\n---\n/;
 
 /** Pi invocation copied from the review job: pinned binary, same flags, model from the broker. */
 export function piArgv(prompt: string, model: string): string[] {
@@ -75,14 +82,14 @@ async function guestText(box: Box, path: string, signal: AbortSignal): Promise<s
 }
 
 /**
- * Run Pi in the review image. The model key comes from the sandbox grant. The changelog input is
+ * Run Pi in the review image. The model key comes from the sandbox grant. The release notes are
  * the only repository data, and Pi's files are read back instead of letting it push or post.
  */
 export async function draftWithPi(
   box: Box,
   gateway: SelectedGateway,
   prompt: string,
-  input: string,
+  notes: string,
   signal: AbortSignal,
   options: { debug?: boolean } = {},
 ) {
@@ -91,8 +98,8 @@ export async function draftWithPi(
   const written = await run(
     box,
     {
-      command: { kind: "argv", argv: ["/bin/sh", "-c", `cat > ${INPUT_PATH}`] },
-      stdin: input,
+      command: { kind: "argv", argv: ["/bin/sh", "-c", `cat > ${NOTES_PATH}`] },
+      stdin: notes,
       cwd: HOME,
       env: { PATH },
       deadlineSeconds: 60,
@@ -101,7 +108,7 @@ export async function draftWithPi(
     signal,
   );
 
-  if (written.exitCode !== 0) throw new Error("Writing the changelog input failed.");
+  if (written.exitCode !== 0) throw new Error("Writing the release notes failed.");
 
   await sh(box, `node -e "$SCRIPT"`, "Configuring Pi", signal, {
     env: { SCRIPT: modelsScript(gateway, `${PI_DIR}/models.json`) },
@@ -134,25 +141,55 @@ export async function draftWithPi(
     throw new Error(`Pi exited with ${result.exitCode}.`);
   }
 
-  const decisionText = await guestText(box, DECISION_PATH, signal);
+  return {
+    entry: await guestText(box, ENTRY_PATH, signal),
+    post: await guestText(box, POST_PATH, signal),
+  };
+}
 
-  if (decisionText === null) throw new Error("Pi did not write a changelog decision.");
+function git(args: string[]) {
+  const result = spawnSync("git", args, { encoding: "utf8" });
 
-  return { decisionText, entryText: await guestText(box, ENTRY_PATH, signal) };
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+
+  return result.stdout.trim();
+}
+
+/**
+ * Lines added to the packages' changelogs, without the dependency bumps, commit links and credits
+ * changesets adds. `+++` lines stay so Pi can tell which package a note is from.
+ */
+export function releaseNotes(diff: string) {
+  return diff
+    .split("\n")
+    .filter((line) => line.startsWith("+") && line.trim() !== "+")
+    .filter((line) => !/^\+(- Updated dependencies|  - @beachside\/|No changes in this)/.test(line))
+    .map((line) =>
+      line.replace(/ \[`[0-9a-f]+`\]\([^)]*\)/, "").replace(/ Thanks \[@[^\]]+\]\([^)]*\)!/, ""),
+    )
+    .join("\n");
+}
+
+/** Notes since the last entry, or from the last seven days before the first one. */
+function notesSince() {
+  const base =
+    git(["log", "-1", "--format=%H", "--", `${ENTRY_DIR}/*.md`]) ||
+    git(["rev-list", "-1", "--before=7 days ago", "HEAD"]);
+
+  return releaseNotes(git(["diff", "-U0", base, "HEAD", "--", "packages/**/CHANGELOG.md"]));
 }
 
 async function main() {
-  const inputPath = required(process.env, "CHANGELOG_INPUT");
-  const decisionPath = required(process.env, "CHANGELOG_DECISION");
-  const entryPath = required(process.env, "CHANGELOG_ENTRY");
-  const promptPath = process.env.CHANGELOG_PROMPT?.trim() || ".github/changelog/PROMPT.md";
-  const prompt = await readFile(promptPath, "utf8");
-  const input = await readFile(inputPath, "utf8");
+  const today = new Date().toISOString().slice(0, 10);
+  const notes = notesSince();
 
-  if (!prompt.trim()) throw new Error(`Changelog prompt ${promptPath} is empty.`);
+  if (!notes.split("\n").some((line) => !line.startsWith("+++"))) {
+    console.log("No package was released since the last entry.");
 
-  if (!input.includes('"weekOf"')) throw new Error("Changelog input is missing weekOf.");
+    return;
+  }
 
+  const prompt = await readFile(new URL("PROMPT.md", import.meta.url), "utf8");
   const gateway = selectGateway(process.env);
   const issuerKey = process.env.BEACHSIDE_BROKER_ISSUER_KEY?.trim();
 
@@ -197,16 +234,30 @@ async function main() {
         labels: { [LABEL]: process.env.GITHUB_RUN_ID?.trim() || "manual" },
       },
       (box) =>
-        draftWithPi(box, gateway, prompt, input, signal, {
+        draftWithPi(box, gateway, prompt, notes, signal, {
           debug: process.env.PR_REVIEW_DEBUG?.trim() === "true",
         }),
       { signal, cleanupTimeoutMs: 60_000 },
     );
 
-    await writeFile(decisionPath, drafted.decisionText);
+    if (drafted.entry === null) {
+      console.log("Nothing user-visible this week.");
 
-    if (drafted.entryText === null) await rm(entryPath, { force: true });
-    else await writeFile(entryPath, drafted.entryText);
+      return;
+    }
+
+    if (!ENTRY_FRONTMATTER.test(drafted.entry))
+      throw new Error("Pi's entry lacks a title or description.");
+
+    const path = `${ENTRY_DIR}/${today}.md`;
+    const eof = `EOF_${randomUUID()}`;
+
+    await writeFile(path, drafted.entry);
+    // The workflow opens the pull request from these.
+    await appendFile(
+      required(process.env, "GITHUB_OUTPUT"),
+      `entry=${path}\npost<<${eof}\n${drafted.post?.trim() ?? ""}\n${eof}\n`,
+    );
   } finally {
     await client.close();
     process.off("SIGINT", stop);

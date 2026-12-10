@@ -1,9 +1,8 @@
 ---
 import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
-import { render } from "astro:content";
-import { changelogEntries } from "../../lib/changelog";
+import { getCollection, render } from "astro:content";
 
-const entries = await changelogEntries();
+const entries = (await getCollection("changelog")).sort((a, b) => b.id.localeCompare(a.id));
 const rendered = [];
 
 for (const entry of entries) {
@@ -39,7 +38,7 @@ for (const entry of entries) {
       rendered.map(({ entry, content: { Content } }) => (
         <article>
           <h2 id={entry.id}>
-            <a href={`#${entry.id}`}>{entry.data.date}</a>
+            <a href={`#${entry.id}`}>{entry.id}</a>
             <span>{entry.data.title}</span>
           </h2>
           <Content />

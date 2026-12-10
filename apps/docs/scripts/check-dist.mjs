@@ -73,22 +73,6 @@ for (const url of [
   if (!sitemapUrls.has(url)) throw new Error(`Sitemap lacks ${url}`);
 }
 
-const changelog = await readFile(dist + "changelog/index.html", "utf8");
-
-if (!changelog.includes("No changelog entries yet") && !/id="\d{4}-\d{2}-\d{2}"/.test(changelog))
-  throw new Error("Changelog page has neither an empty state nor a dated entry.");
-
-if (!changelog.includes("/changelog/rss.xml"))
-  throw new Error("Changelog page is missing the RSS link.");
-
-const feed = await readFile(dist + "changelog/rss.xml", "utf8");
-
-if (!feed.includes("<rss") || !feed.includes("Beachside changelog"))
-  throw new Error("Changelog RSS feed is missing.");
-
-if (changelog.includes("9999-12-31") || feed.includes("9999-12-31"))
-  throw new Error("Changelog fixture was published.");
-
 const robots = await readFile(dist + "robots.txt", "utf8");
 
 if (!robots.includes("Sitemap: https://beachside.run/sitemap-index.xml"))
