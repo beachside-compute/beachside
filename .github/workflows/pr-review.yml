@@ -59,3 +59,4 @@ jobs:
           BEACHSIDE_BROKER_AUDIENCE: ${{ vars.BEACHSIDE_BROKER_AUDIENCE }}
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
           BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
+          BEACHSIDE_TRACES: "1"

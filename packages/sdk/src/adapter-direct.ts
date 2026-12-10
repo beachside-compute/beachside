@@ -4112,18 +4112,23 @@ export async function connectDirect<
   const storage = cleanup.data?.storage ?? "require-durable";
 
   const connectOptions = "bound" in options ? observability : options;
-  const builtInTracer = resolveBuiltInTracer(connectOptions.cloud, connectOptions.tracing);
+
+  const sync = cloudSync(
+    connectOptions.cloud,
+    "bound" in options ? options.name : options.adapter.name,
+  );
+
+  const builtInTracer = resolveBuiltInTracer(
+    connectOptions.cloud,
+    connectOptions.tracing,
+    sync ? () => sync.mintTraceToken().then((minted) => minted?.token) : undefined,
+  );
 
   const telemetry = new Telemetry(
     connectOptions,
     "direct",
     "bound" in options ? options.name : options.adapter.name,
     builtInTracer,
-  );
-
-  const sync = cloudSync(
-    connectOptions.cloud,
-    "bound" in options ? options.name : options.adapter.name,
   );
 
   if (sync) {
