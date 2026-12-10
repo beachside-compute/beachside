@@ -170,6 +170,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     env:
       E2B_API_KEY: ${{ secrets.E2B_API_KEY }}

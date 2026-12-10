@@ -12,11 +12,11 @@ import capture from "../../../../examples/observability-sentry-capture.ts?raw";
 import datadogOtlp from "../../../../examples/observability-datadog-otlp.ts?raw";
 import metricsExample from "../../../../examples/observability-metrics.ts?raw";
 
-Beachside uses OpenTelemetry to record spans: timed records of SDK calls and their outcomes. When Beachside Cloud is configured, SDK and sandbox traces go to Beachside Cloud automatically with nothing extra to install. If your application already configures its own tracing (a global OpenTelemetry provider on the host, or `OTEL_EXPORTER_OTLP_*` environment variables in the guest), your setup wins automatically.
+Beachside uses OpenTelemetry to record spans: timed records of SDK calls and their outcomes. When Beachside Cloud is configured, SDK and sandbox traces go to Beachside Cloud automatically with nothing extra to install. If your application already configures its own OpenTelemetry provider, your setup wins automatically.
 
 ## Beachside Cloud traces: nothing to install
 
-With a Beachside Cloud token (`BEACHSIDE_TOKEN` or `cloud: { token }`), a CLI sign-in (`beachside login`), or a trusted GitHub Actions workflow (`permissions: { id-token: write }`), tracing is **on by default**. You do not need to install an OpenTelemetry SDK or exporter:
+With a Beachside Cloud token (`BEACHSIDE_TOKEN` or `cloud: { token }`) or a trusted GitHub Actions workflow (`permissions: { id-token: write }`) — and in the CLI when signed in with `beachside login` — tracing is **on by default**. You do not need to install an OpenTelemetry SDK or exporter:
 
 ```ts
 import { Beachside, Image } from "beachside";
@@ -47,7 +47,7 @@ Open **Operations → Traces** in [Beachside Cloud](https://cloud.beachsidecompu
 
 - **Enabled automatically when signed in.** A fresh install connected to Beachside Cloud records SDK operation and phase spans (`prepare`, `submit`, `wait`, `observe`) to `https://otlp.beachside.sh/v1/traces` and mints a short-lived, write-only ingest token (`bsi_…`, cached per sandbox for the lifetime of the client) to inject `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into sandboxes and commands. Use `client.sandboxes.with(...)` to keep `create`, `exec`, and cleanup `destroy` in one trace (`beachside.sandbox.with`); calling `sandboxes.create()`, `box.exec()`, and `box.destroy()` separately without an active parent span creates separate traces for each call.
 - **User or org can turn it off.** Pass `trace: false` on a specific `create()` or `exec()` call to opt out for that sandbox or command; pass `cloud: { traces: false }`, `tracing: false`, or `BEACHSIDE_TRACES=0` to disable it for a client or process; or set **Defaults → Trace sandboxes by default** to **Off** in your Beachside Cloud org settings. Pass `cloud: { onTraceWarning }` to log non-fatal warnings when `trace: true` is explicitly requested on a restricted network or when minting fails.
-- **Your own tracing setup overrides Cloud tracing by default.** The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing (and does not automatically inject Cloud guest trace env), regardless of initialization order. Likewise, if a sandbox or command already defines `OTEL_EXPORTER_OTLP_*` environment variables for the guest, Beachside leaves your guest tracing configuration untouched.
+- **Your own tracing setup overrides Cloud tracing by default.** The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing (and does not automatically inject Cloud guest trace env), regardless of initialization order.
 
 The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>` (override the endpoint with `cloud.tracesUrl` or `BEACHSIDE_TRACES_URL`; HTTPS is required except for localhost, and a custom `cloud.url` or `BEACHSIDE_CLOUD_URL` requires an explicit `tracesUrl` so self-hosted tokens are never sent to `otlp.beachside.sh`). Export is best-effort: unreachable or failing endpoints never fail or slow an operation, `await client.close()` waits briefly (up to 500 ms) for queued spans to flush before resolving, and clean process exit flushes pending spans on `beforeExit`. Beachside's own spans follow the same privacy rules as the rest of the SDK: no commands, file paths, output, prompts, or credentials are recorded.
 
@@ -93,7 +93,7 @@ When running Beachside inside a Cloudflare Worker, three platform details apply:
 ```
 
 2. **Pass the token explicitly from `env`.** Store your org API token as a Worker secret (`wrangler secret put BEACHSIDE_TOKEN`) and pass `cloud: { token: env.BEACHSIDE_TOKEN }` to `Beachside.connect()`. Workers does not populate `process.env` unless you also enable `nodejs_compat_populate_process_env`.
-3. **Flush spans inside `ctx.waitUntil()`.** Workers has no Node `beforeExit` event, and module-scoped clients do not keep 5-second background flush timers alive after a response is returned. Flush before the invocation ends with `ctx.waitUntil(client.flush())` for a shared module-scoped client, or `ctx.waitUntil(client.close())` for a per-request client:
+3. **Flush spans inside `ctx.waitUntil()`.** Workers has no Node `beforeExit` event, and module-scoped clients do not keep 5-second background flush timers alive after a response is returned. Create a per-request client and flush before the invocation ends with `ctx.waitUntil(client.close())`:
 
 ```ts
 import { Beachside, Image } from "beachside";

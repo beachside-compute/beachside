@@ -145,7 +145,7 @@ When signed in to Beachside Cloud, tracing is **on by default** for sandbox comm
 - `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>`
 - `TRACEPARENT=<w3c traceparent>`
 
-Your org token never enters the sandbox. If your command or sandbox already sets `OTEL_EXPORTER_OTLP_*` environment variables for the guest, Beachside leaves your guest tracing configuration in place instead of overriding it. When signed out, tracing defaults to off. To opt out (or override an org default), precedence from highest to lowest is:
+Your org token never enters the sandbox. When signed out, tracing defaults to off. To opt out (or override an org default), precedence from highest to lowest is:
 
 1. `--trace` or `--no-trace` on the command line (`--no-trace` turns tracing off for one command)
 2. `BEACHSIDE_TRACES` (`1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`)
