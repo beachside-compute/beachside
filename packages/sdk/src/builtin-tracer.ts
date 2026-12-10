@@ -101,7 +101,7 @@ export type ResolvedBuiltInToken = string | { token: string; expiresAt?: string 
 export interface BuiltInTracerOptions {
   url?: string;
   token?: string;
-  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>;
+  resolveToken?: (options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>;
   isEnabled?: () => Promise<boolean>;
   serviceName?: string;
   fetch?: typeof fetch;
@@ -677,7 +677,10 @@ export class BuiltInTracer {
   private readonly serviceName: string;
   private token: string | undefined;
   private tokenExpiresAtMs: number | undefined;
-  private readonly resolveTokenFn: (() => Promise<ResolvedBuiltInToken | undefined>) | undefined;
+  private readonly resolveTokenFn:
+    | ((options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>)
+    | undefined;
+  private forceTokenRefresh = false;
   private readonly isEnabledFn: (() => Promise<boolean>) | undefined;
   private enabledResolved: boolean | undefined;
   private tokenPromise: Promise<string | undefined> | undefined;
@@ -870,7 +873,10 @@ export class BuiltInTracer {
     if (!this.resolveTokenFn) return this.token;
 
     if (!this.tokenPromise) {
-      this.tokenPromise = this.resolveTokenFn()
+      const refresh = this.forceTokenRefresh;
+      this.forceTokenRefresh = false;
+
+      this.tokenPromise = this.resolveTokenFn(refresh ? { refresh: true } : undefined)
         .then((resolved) => {
           if (!resolved) return undefined;
 
@@ -938,6 +944,7 @@ export class BuiltInTracer {
         if (response.status === 401 && this.resolveTokenFn) {
           this.token = undefined;
           this.tokenExpiresAtMs = undefined;
+          this.forceTokenRefresh = true;
         }
 
         await response.body?.cancel?.().catch(() => undefined);
@@ -959,7 +966,7 @@ export class BuiltInTracer {
 export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,
   tracing: false | { tracerProvider?: unknown } | undefined,
-  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>,
+  resolveToken?: (options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>,
   options?: { isEnabled?: () => Promise<boolean> },
 ): BuiltInTracer | null {
   if (cloud === false || tracing === false || (tracing && tracing.tracerProvider)) return null;

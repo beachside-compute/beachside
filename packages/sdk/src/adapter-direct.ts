@@ -4366,9 +4366,9 @@ export async function connectDirect<
     connectOptions.cloud,
     connectOptions.tracing,
     sync
-      ? () =>
+      ? (opts) =>
           sync
-            .mintTraceToken()
+            .mintTraceToken(opts?.refresh ? { refresh: true } : undefined)
             .then((minted) =>
               minted ? { token: minted.token, expiresAt: minted.expiresAt } : undefined,
             )

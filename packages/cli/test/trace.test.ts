@@ -713,7 +713,69 @@ test("create, exec, and rm export CLI root spans with process.wait and sandbox l
     expect(runCreate!.traceId).toBe(runRoot!.traceId);
     expect(runExec).toBeDefined();
     expect(runDestroy).toBeDefined();
+
+    // run's guest token must be sandbox-scoped (re-minted with the claimed Cloud sandbox id).
+    const runSandboxMint = mintCalls
+      .map((call) => z.object({ sandboxId: z.string().optional() }).parse(call.body))
+      .filter((body) => body.sandboxId && /^sbx_0{19}\d$/.test(body.sandboxId));
+
+    expect(runSandboxMint.length).toBeGreaterThanOrEqual(2);
   } finally {
     collector.stop(true);
   }
+});
+
+test("signed-in CLI traces by default without --trace and suppresses warnings when implicit", async () => {
+  const configPath = await writeConfig();
+
+  // Default-on with unset org default: mint failure skips silently (no warning on stderr),
+  // whereas explicit --trace prints a warning.
+  mintStatus = 403;
+
+  const implicitMintFail = await runCli(
+    ["create", "--name", "silent-box", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(implicitMintFail.exitCode).toBe(0);
+  expect(implicitMintFail.stderr).toBe("");
+
+  const explicitMintFail = await runCli(
+    ["exec", "silent-box", "--trace", "--", "sh", "-c", "printf ok"],
+    configPath,
+  );
+
+  expect(explicitMintFail.exitCode).toBe(0);
+  expect(explicitMintFail.stderr).toContain("could not mint trace ingest token");
+
+  // With tracing healthy (no --trace or BEACHSIDE_TRACES=1), default-on tracing mints
+  // a sandbox-scoped token and injects guest OTLP env automatically.
+  mintStatus = 201;
+  mintCalls = [];
+
+  const defaultOn = await runCli(
+    [
+      "run",
+      "--prepared",
+      "fake-starter",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$TRACEPARENT"',
+    ],
+    configPath,
+    { BEACHSIDE_TRACES_URL: "https://otlp.example.test/v1/traces" },
+  );
+
+  expect(defaultOn.exitCode).toBe(0);
+  const [endpoint, traceparent] = defaultOn.stdout.split("|");
+  expect(endpoint).toBe("https://otlp.example.test");
+  expect(traceparent).toMatch(traceparentPattern);
+  expect(
+    mintCalls.some((call) =>
+      /^sbx_0{19}\d$/.test(
+        z.object({ sandboxId: z.string().optional() }).parse(call.body).sandboxId ?? "",
+      ),
+    ),
+  ).toBe(true);
 });

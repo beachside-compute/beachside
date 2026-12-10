@@ -234,13 +234,13 @@ export class CloudSync {
    * auto-detection finds that the workflow is not trusted by Beachside Cloud.
    */
   async mintTraceToken(
-    input: { sandboxId?: string; ttlSeconds?: number } = {},
+    input: { sandboxId?: string; ttlSeconds?: number; refresh?: boolean } = {},
     signal?: AbortSignal,
   ) {
     if (this.oidcState === "disabled") return null;
 
     const cacheKey = input.sandboxId ?? "__org__";
-    const cached = this.traceTokens.get(cacheKey);
+    const cached = input.refresh ? undefined : this.traceTokens.get(cacheKey);
     const now = Date.now();
 
     if (

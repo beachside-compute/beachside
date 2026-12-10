@@ -229,19 +229,24 @@ const activePreparedTrace = new AsyncLocalStorage<{
   baseEndpoint: string;
   ttlSeconds: number;
   traceparent: string;
+  sandboxId?: string;
 }>();
 
-/** Stamp `beachside.sandbox.id` onto the active CLI root span once the sandbox id is known. */
-export function notePreparedTraceSandboxId(sandboxId: string | undefined): void {
-  noteBuiltInRootSandboxId(sandboxId);
+/** Current guest `TraceEnv` for the active prepared trace (updated once a sandbox-scoped token is minted). */
+export function activePreparedTraceEnv(): TraceEnv | null {
+  const existing = activePreparedTrace.getStore();
+
+  return existing
+    ? buildTraceEnv(existing.token, existing.traceparent, existing.baseEndpoint)
+    : null;
 }
 
 /**
  * Mint a short-lived trace ingest token and run `fn` inside a CLI root span recorded by the
  * built-in tracer so CLI/SDK operations, SDK phases, and guest spans share one joined trace.
  * When already inside an active `withPreparedTrace`, reuses the active token (unless the inner
- * call needs a longer TTL) and nests a child span on the same trace instead of minting a
- * duplicate token.
+ * call needs a sandbox-scoped token or a longer TTL) and nests a child span on the same trace
+ * instead of minting a duplicate token.
  * Falls back to running `fn(null)` untraced with a warning when minting fails.
  */
 export async function withPreparedTrace<T>(
@@ -257,12 +262,25 @@ export async function withPreparedTrace<T>(
     let token = existing.token;
     let baseEndpoint = existing.baseEndpoint;
 
-    if (options.ttlSeconds !== undefined && options.ttlSeconds > existing.ttlSeconds) {
+    const needsSandboxScope = Boolean(
+      options.sandboxId && existing.sandboxId !== options.sandboxId,
+    );
+
+    const needsLongerTtl =
+      options.ttlSeconds !== undefined && options.ttlSeconds > existing.ttlSeconds;
+
+    if (needsSandboxScope || needsLongerTtl) {
       const minted = await prepareTraceEnv(session, options);
 
       if (minted) {
         token = minted.OTEL_EXPORTER_OTLP_HEADERS.replace(/^Authorization=Bearer\s+/, "");
         baseEndpoint = minted.OTEL_EXPORTER_OTLP_ENDPOINT;
+        existing.token = token;
+        existing.baseEndpoint = baseEndpoint;
+
+        if (options.sandboxId) existing.sandboxId = options.sandboxId;
+
+        if (needsLongerTtl) existing.ttlSeconds = options.ttlSeconds!;
       }
     } else if (explicit) {
       const networkWarning = restrictedNetworkWarning(options.network);
@@ -305,8 +323,16 @@ export async function withPreparedTrace<T>(
       ...(options.sandboxId && { sandboxId: options.sandboxId }),
     },
     (traceparent) =>
-      activePreparedTrace.run({ spanName, token, baseEndpoint, ttlSeconds, traceparent }, () =>
-        fn(buildTraceEnv(token, traceparent, baseEndpoint)),
+      activePreparedTrace.run(
+        {
+          spanName,
+          token,
+          baseEndpoint,
+          ttlSeconds,
+          traceparent,
+          ...(options.sandboxId && { sandboxId: options.sandboxId }),
+        },
+        () => fn(buildTraceEnv(token, traceparent, baseEndpoint)),
       ),
   );
 }

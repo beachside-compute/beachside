@@ -12,6 +12,7 @@ import {
   BeachsideError,
   SetupFailedError,
   assertResourceScope,
+  noteBuiltInRootSandboxId,
   type CreateInput,
   type ExecInput,
   type ExecOutput,
@@ -145,9 +146,9 @@ import {
 } from "./board";
 import { parseDuration, parsePairs, parseSize } from "./units";
 import {
+  activePreparedTraceEnv,
   disableTraceEnv,
   isExplicitTrace,
-  notePreparedTraceSandboxId,
   shouldTrace,
   traceFlag,
   withPreparedTrace,
@@ -742,7 +743,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     request.ifNotExists,
   );
 
-  notePreparedTraceSandboxId(claimed.record.cloudId ?? claimed.record.id);
+  noteBuiltInRootSandboxId(claimed.record.cloudId ?? claimed.record.id);
 
   let client: BeachsideClient<true>;
   const input = createInput(request);
@@ -1428,7 +1429,7 @@ export async function createCommand(session: Session, flags: Flags): Promise<num
 
   let created: Created;
 
-  if (setup || key) {
+  if ((setup || key) && !caching?.deferredTrace) {
     const createProfile = caching?.profile ?? (await session.profile().catch(() => undefined));
 
     if (await shouldTrace(session, createTraceFlag, createProfile)) {
@@ -3673,7 +3674,11 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
   const runBody = async (traceEnv: TraceEnv | null) => {
     created = await createCached(session, request, caching);
-    const execInputWithTrace = traceEnv ? { ...input, env: { ...input.env, ...traceEnv } } : input;
+    const activeTraceEnv = activePreparedTraceEnv() ?? traceEnv;
+
+    const execInputWithTrace = activeTraceEnv
+      ? { ...input, env: { ...input.env, ...activeTraceEnv } }
+      : input;
 
     // An unrecorded sandbox still runs nothing and is still destroyed below.
     if (created.unrecorded) failure = unrecordedError(created);
