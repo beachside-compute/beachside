@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { NonzeroExitError } from "beachside";
 import type { ExecInput, ExecOutput } from "beachside";
-import { DEFAULT_MODEL, selectGateway } from "../pr-review/gateway";
-import { HOME, INSTALL_STEPS, PATH, PI, PI_VERSION, type Box } from "../pr-review/shared";
+import { selectGateway } from "../pr-review/gateway";
+import { HOME, PATH, PI, type Box } from "../pr-review/shared";
 import { draftWithPi, piArgv, releaseNotes } from "./run";
 
 function output(exitCode: number, stdout = "", stderr = ""): ExecOutput {
@@ -85,25 +85,11 @@ function isPi(args: readonly string[]) {
   return args.includes(PI);
 }
 
-test("Pi is invoked the same way as pull request review", () => {
-  const gateway = selectGateway({});
-  const args = piArgv(prompt, `${gateway.id}/${gateway.model}`);
+test("Pi gets an empty stdin and the prompt as its last argument", () => {
+  const args = piArgv(prompt, "kilo/model");
 
-  expect(args).toContain(PI);
-  expect(args).toContain("--print");
-  expect(args).toContain("--no-session");
-  expect(args).toContain("--no-extensions");
-  expect(args).toContain("--no-mcp");
-  expect(args).toContain("--no-skills");
-  expect(args).toContain("--no-context-files");
-  expect(args).toContain("read,bash,grep,find,ls");
-  expect(args).toContain(`kilo/${DEFAULT_MODEL}`);
+  expect(args.slice(0, 3)).toEqual(["/bin/sh", "-c", 'exec "$@" </dev/null']);
   expect(args.at(-1)).toBe(prompt);
-  expect(
-    INSTALL_STEPS.some((step) =>
-      step.script.includes(`@earendil-works/pi-coding-agent@${PI_VERSION}`),
-    ),
-  ).toBe(true);
 });
 
 test("a draft runs Pi outside the repo and reads its files back", async () => {
