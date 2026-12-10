@@ -9,7 +9,8 @@ import {
 } from "./resource";
 import type { DestroyValue, SandboxReference, OperationKind } from "@beachside/adapter";
 import type { AdapterDirectClient } from "./adapter-direct";
-import { untrackSandbox } from "./cloud-sync";
+import { trackedSandboxRef, untrackSandbox } from "./cloud-sync";
+import { internalMethod, waitFor, type Telemetry } from "./observability";
 
 /** Work cancellation does not cancel the separate cleanup budget. */
 export interface SandboxScopeOptions {
@@ -88,7 +89,7 @@ export async function withSandbox<T>(
     callbackOutcome = { status: "failed", error };
   }
 
-  await cleanupOwnedSandbox(sandbox, callbackOutcome, timeout, storage);
+  await cleanupOwnedSandbox(sandbox, callbackOutcome, timeout, storage, client.telemetry);
 
   if (callbackOutcome.status === "failed") throw callbackOutcome.error;
 
@@ -101,6 +102,7 @@ export async function cleanupOwnedSandbox<T>(
   callbackOutcome: SandboxScopeCallbackOutcome<T>,
   timeout = 30_000,
   storage?: SandboxScopeOptions["storage"],
+  telemetry?: Telemetry,
 ): Promise<void> {
   const controller = new AbortController();
 
@@ -115,10 +117,23 @@ export async function cleanupOwnedSandbox<T>(
   let operation: OperationHandle<DestroyValue, OperationKind> | undefined;
 
   try {
-    const cleanup = async () => {
-      operation = await sandbox.submitDestroy({ signal: controller.signal, storage });
-      await operation.wait({ signal: controller.signal });
+    const runCleanup = async () => {
+      operation = await internalMethod(sandbox.submitDestroy)({
+        signal: controller.signal,
+        storage,
+      });
+
+      if (telemetry) await waitFor(telemetry, operation, { signal: controller.signal });
+      else await operation.wait({ signal: controller.signal });
     };
+
+    const cleanup = () =>
+      telemetry
+        ? telemetry.run("beachside.sandbox.destroy", runCleanup, {
+            effect: "applied",
+            sandboxId: () => trackedSandboxRef(sandbox),
+          })
+        : runCleanup();
 
     await raceAbort(cleanup(), controller.signal);
   } catch (error) {

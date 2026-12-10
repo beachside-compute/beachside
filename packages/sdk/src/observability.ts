@@ -25,6 +25,7 @@ import {
   type BuiltInTracer,
   activeBuiltInContext,
   activeBuiltInTracer,
+  discardBuiltInSpan,
   withBuiltInContext,
 } from "./builtin-tracer";
 import { BeachsideError, NonzeroExitError, NoExitCodeError } from "./resource";
@@ -152,6 +153,10 @@ const codes = new Set([
 // Only Beachside-generated identities, never native locators, are eligible for telemetry.
 export function safeIdentity(value: unknown): string | undefined {
   return typeof value === "string" && /^(sdk|op|sub)_[0-9a-f]{32}$/.test(value) ? value : undefined;
+}
+
+function safeCloudSandboxId(value: unknown): string | undefined {
+  return typeof value === "string" && /^sbx_[0-9a-z]{26}$/.test(value) ? value : undefined;
 }
 
 /** Pure correlation data; the original handle/error retains recovery authority. */
@@ -322,6 +327,7 @@ function identityKind(value: unknown): string | undefined {
 }
 
 const callTypes = {
+  "beachside.sandbox.with": "sandbox",
   "beachside.sandbox.create": "create",
   "beachside.sandbox.submit_create": "create",
   "beachside.sandbox.check_create": "create",
@@ -335,6 +341,7 @@ const callTypes = {
   "beachside.file.mkdir": "file_mkdir",
   "beachside.file.remove": "file_remove",
   "beachside.sandbox.destroy": "destroy",
+  "beachside.sandbox.submit_destroy": "destroy",
   "beachside.sandbox.suspend": "sandbox_suspend",
   "beachside.sandbox.submit_suspend": "sandbox_suspend",
   "beachside.sandbox.resume": "sandbox_resume",
@@ -368,6 +375,8 @@ interface CallState {
   effect: "none" | "possible" | "applied";
   dropped: number;
   span: Span;
+  sandboxId?: string;
+  parent?: CallState;
 }
 
 /** Internal direct SDK instrumentation; never configures OTel globals. */
@@ -410,6 +419,25 @@ export class Telemetry {
       if (call && call.span.isRecording()) call.span.setAttributes(diagnosticAttributes(value));
     });
   }
+  /** Stamp the Beachside Cloud sandbox ref (`sbx_…`) onto the active call span and unlabeled ancestors. */
+  noteSandbox(sandboxId: string | undefined): void {
+    if (!this.enabled) return;
+    const safe = safeCloudSandboxId(sandboxId);
+
+    if (!safe) return;
+    attempt(() => {
+      let call = this.currentCall();
+
+      while (call) {
+        if (!call.sandboxId && call.span.isRecording()) {
+          call.sandboxId = safe;
+          call.span.setAttribute("beachside.sandbox.id", safe);
+        }
+
+        call = call.parent;
+      }
+    });
+  }
   submitted(): void {
     if (!this.enabled) return;
     attempt(() => {
@@ -440,6 +468,7 @@ export class Telemetry {
     name: string,
     source: AsyncIterable<Uint8Array>,
     signal?: AbortSignal,
+    sandboxId?: string | (() => string | undefined),
   ): AsyncIterable<Uint8Array> {
     let complete!: (bytes: number) => void;
     let failed!: (error: unknown) => void;
@@ -451,7 +480,7 @@ export class Telemetry {
 
     let bytes = 0;
     // A failed or abandoned stream still delivered the chunks it yielded.
-    const span = this.run(name, () => completion, { signal, bytes: () => bytes });
+    const span = this.run(name, () => completion, { signal, bytes: () => bytes, sandboxId });
     const cancelled = () => failed(new BeachsideError("WAIT_ABORTED", "File stream cancelled"));
 
     signal?.addEventListener("abort", cancelled, { once: true });
@@ -501,6 +530,10 @@ export class Telemetry {
        * or a live count for a stream, which is also recorded when the stream fails.
        */
       bytes?: number | (() => number);
+      /** Beachside Cloud sandbox ref (`sbx_…`) for linking the span to its sandbox record. */
+      sandboxId?: string | (() => string | undefined);
+      /** Skip exporting standalone root built-in spans when the call succeeds. */
+      omitRootOnSuccess?: boolean;
       /** Runs after the call and its span finish, even when tracing is disabled or span creation fails. */
       afterEnd?: () => void;
     } = {},
@@ -542,6 +575,8 @@ export class Telemetry {
           !(attempt(() => hasRegisteredGlobalTracerProvider()) ?? false)));
 
     const parent = options.parent ?? (useBuiltIn ? (builtInActive ?? otelActive) : otelActive);
+    const parentSpanContext = attempt(() => trace.getSpanContext(parent));
+    const hasParentSpan = Boolean(parentSpanContext && trace.isSpanContextValid(parentSpanContext));
 
     // SAFETY: Only this instance writes the owner key with a CallState.
     const enclosing = attempt(() => parent.getValue(this.owner)) as CallState | undefined;
@@ -579,6 +614,12 @@ export class Telemetry {
           }) ?? false)
         : false;
 
+    const sandboxIdOption = options.sandboxId;
+
+    const resolvedSandboxId = safeCloudSandboxId(
+      sandboxIdOption instanceof Function ? attempt(() => sandboxIdOption()) : sandboxIdOption,
+    );
+
     const span = !this.enabled
       ? undefined
       : attempt(() => {
@@ -591,6 +632,8 @@ export class Telemetry {
           };
 
           if (options.phase) attributes["beachside.phase"] = name.slice("beachside.".length);
+
+          if (resolvedSandboxId) attributes["beachside.sandbox.id"] = resolvedSandboxId;
 
           if (options.identity) Object.assign(attributes, diagnosticAttributes(options.identity));
 
@@ -694,6 +737,8 @@ export class Telemetry {
       effect: options.identity ? "possible" : "none",
       dropped: 0,
       span,
+      sandboxId: resolvedSandboxId,
+      parent: enclosing,
     };
 
     let active = attempt(() => trace.setSpan(parent, span)) ?? parent;
@@ -862,7 +907,12 @@ export class Telemetry {
             "beachside.events.dropped": state.dropped,
           }),
         );
-      attempt(() => span.end());
+
+      const omitSpan =
+        useBuiltIn && !hasParentSpan && outcome === "success" && options.omitRootOnSuccess;
+
+      if (omitSpan) attempt(() => discardBuiltInSpan(span));
+      else attempt(() => span.end());
 
       if (options.afterEnd) attempt(() => options.afterEnd!());
       finish();
@@ -881,6 +931,8 @@ export function instrument<T extends object, K extends keyof T>(
     effect?: "none" | "possible" | "applied";
     identity?: unknown;
     origin?: string;
+    sandboxId?: string | (() => string | undefined);
+    omitRootOnSuccess?: boolean;
     afterEnd?: () => void;
   } = {},
 ): void {
