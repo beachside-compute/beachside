@@ -1,4 +1,14 @@
 import { z } from "zod";
+import { clampTraceTtlSeconds } from "./trace";
+
+export {
+  DEFAULT_OTLP_ENDPOINT,
+  buildTraceEnv,
+  clampTraceTtlSeconds,
+  generateTraceParent,
+  restrictedNetworkWarning,
+  type TraceEnv,
+} from "./trace";
 
 /** Where the CLI signs in and the SDK sends records unless told otherwise. */
 export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
@@ -323,6 +333,15 @@ const TokenInfo = z.object({
   name: z.string(),
   workflow: WorkflowTokenInfo.optional(),
 });
+
+export const TraceIngestToken = z.object({
+  id: z.string().min(1),
+  token: z.string().min(1),
+  sandboxId: z.string().nullable(),
+  expiresAt: z.string().min(1),
+});
+
+export type TraceIngestToken = z.infer<typeof TraceIngestToken>;
 
 export const FleetSandboxSource = z.object({
   kind: z.literal("github_actions"),
@@ -791,6 +810,29 @@ export class StateClient {
       { method: "POST", body: {} },
       async (response) =>
         z.object({ id: z.string(), archivedAt: z.string() }).parse(await response.json()),
+      options,
+    );
+  }
+
+  /**
+   * Mints a short-lived, write-only trace ingest token (`POST /api/orgs/:org/traces/tokens`).
+   * The returned `bsi_` token can only append OTLP spans for this org and never acts as an org token.
+   */
+  mintTraceToken(
+    input: { sandboxId?: string; ttlSeconds?: number } = {},
+    options?: CallOptions,
+  ): Promise<TraceIngestToken> {
+    const ttlSeconds = clampTraceTtlSeconds(input.ttlSeconds);
+
+    const body = {
+      ...(input.sandboxId && { sandboxId: input.sandboxId }),
+      ...(ttlSeconds !== undefined && { ttlSeconds }),
+    };
+
+    return this.call(
+      (signal) => this.orgPath("/traces/tokens", signal),
+      { method: "POST", body },
+      async (response) => TraceIngestToken.parse(await response.json()),
       options,
     );
   }

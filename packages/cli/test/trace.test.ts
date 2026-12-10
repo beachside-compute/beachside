@@ -1,0 +1,449 @@
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
+import { DEFAULT_OTLP_ENDPOINT } from "beachside/reporting";
+import { z } from "zod";
+import type { LoadedConfig } from "../src/config";
+import type { OrgConfigState } from "../src/org-config";
+import { resolveTraceSetting } from "../src/trace";
+
+const providerToken = "local-test-token-12345";
+const orgToken = `bst_${"a".repeat(40)}`;
+const ingestToken = `bsi_${"z".repeat(40)}`;
+const traceparentPattern = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
+const main = join(import.meta.dir, "..", "src", "main.ts");
+const fixture = join(import.meta.dir, "fake-adapter.ts");
+
+let root: string;
+let dir: string;
+let provider: Awaited<ReturnType<typeof startFakeProviderServer>>;
+let cloud: ReturnType<typeof Bun.serve>;
+let mintStatus = 201;
+let orgTraceDefault: boolean | null = null;
+let mintCalls: { path: string; auth: string | null; body: unknown }[] = [];
+const stateRecords = new Map<string, { id: string; record: unknown; version: string }>();
+let stateVersion = 0;
+
+beforeAll(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), "beachside-cli-trace-")));
+  provider = await startFakeProviderServer({
+    hostname: "127.0.0.1",
+    port: 0,
+    statePath: join(root, "fake.json"),
+    token: providerToken,
+    testMode: true,
+  });
+
+  cloud = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      const auth = request.headers.get("authorization");
+      const text = await request.text();
+      const body: unknown = text ? JSON.parse(text) : null;
+
+      if (auth !== `Bearer ${orgToken}`)
+        return Response.json(
+          { error: { code: "unauthenticated", message: "Sign in to continue." } },
+          { status: 401 },
+        );
+
+      if (pathname === "/api/token")
+        return Response.json({
+          org: { id: "org_trace", slug: "trace-org", name: "Trace Org" },
+          role: "developer",
+          name: "ci",
+        });
+
+      if (pathname === "/api/orgs/org_trace/config")
+        return Response.json({
+          orgId: "org_trace",
+          profiles: {},
+          setups: {},
+          env: {},
+          settings: {
+            version: 1,
+            body: { defaultProfile: null, maxSandboxes: null, trace: orgTraceDefault },
+            note: null,
+            createdBy: null,
+            createdAt: null,
+          },
+        });
+
+      if (pathname === "/api/orgs/org_trace/traces/tokens" && request.method === "POST") {
+        mintCalls.push({ path: pathname, auth, body });
+
+        if (mintStatus >= 400)
+          return Response.json(
+            { error: { code: "forbidden", message: "Trace token mint refused." } },
+            { status: mintStatus },
+          );
+
+        return Response.json(
+          {
+            id: `trc_${mintCalls.length}`,
+            token: ingestToken,
+            sandboxId: "sbx_trace",
+            expiresAt: "2030-01-01T00:00:00.000Z",
+          },
+          { status: 201 },
+        );
+      }
+
+      const statePrefix = "/api/orgs/org_trace/state/sandbox/";
+
+      if (pathname === "/api/orgs/org_trace/state/sandbox" && request.method === "GET")
+        return Response.json({ refs: [...stateRecords.keys()] });
+
+      if (pathname.startsWith(statePrefix)) {
+        const ref = decodeURIComponent(pathname.slice(statePrefix.length));
+
+        if (request.method === "GET") {
+          const entry = stateRecords.get(ref);
+
+          return entry
+            ? Response.json(entry)
+            : Response.json(
+                { error: { code: "not_found", message: "Not found." } },
+                { status: 404 },
+              );
+        }
+
+        if (request.method === "PUT") {
+          const version = String(++stateVersion);
+          const id = stateRecords.get(ref)?.id ?? `sbx_${"0".repeat(19)}${stateVersion % 10}`;
+          const parsed = z.object({ record: z.unknown() }).parse(body);
+          stateRecords.set(ref, { id, record: parsed.record, version });
+
+          return Response.json({ id, version });
+        }
+
+        if (request.method === "DELETE") {
+          stateRecords.delete(ref);
+
+          return new Response(null, { status: 204 });
+        }
+      }
+
+      return Response.json(
+        { error: { code: "not_found", message: "Not found." } },
+        { status: 404 },
+      );
+    },
+  });
+});
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(root, "case-"));
+  mintStatus = 201;
+  orgTraceDefault = null;
+  mintCalls = [];
+  stateRecords.clear();
+});
+
+afterAll(async () => {
+  cloud?.stop(true);
+  await provider?.stop();
+
+  if (root) await rm(root, { recursive: true, force: true });
+});
+
+async function writeConfig(
+  extra: { trace?: boolean } = {},
+  profileExtra: { trace?: boolean } = {},
+) {
+  const path = join(dir, "beachside.json");
+  await writeFile(
+    path,
+    JSON.stringify({
+      default: "fake",
+      profiles: {
+        fake: {
+          module: fixture,
+          export: "localShell",
+          ...profileExtra,
+        },
+      },
+      ...extra,
+    }),
+  );
+
+  return path;
+}
+
+async function runCli(
+  args: string[],
+  configPath: string,
+  envOverrides: Record<string, string | undefined> = {},
+) {
+  const baseEnv = {
+    PATH: process.env.PATH ?? "",
+    HOME: dir,
+    XDG_CONFIG_HOME: join(dir, "xdg-config"),
+    XDG_CACHE_HOME: join(dir, "xdg-cache"),
+    BEACHSIDE_CONFIG: configPath,
+    BEACHSIDE_CLOUD_URL: cloud.url.origin,
+    BEACHSIDE_TOKEN: orgToken,
+    BEACHSIDE_FAKE_URL: String(provider.url),
+    BEACHSIDE_FAKE_TOKEN: providerToken,
+    BEACHSIDE_FAKE_HOMES: join(dir, "fake-homes"),
+    BEACHSIDE_TELEMETRY: "0",
+    BEACHSIDE_NO_UPDATE_NOTIFIER: "1",
+  };
+
+  const env = Object.fromEntries(
+    Object.entries({ ...baseEnv, ...envOverrides }).flatMap(([key, value]) =>
+      value === undefined ? [] : [[key, value]],
+    ),
+  );
+
+  const proc = Bun.spawn([process.execPath, main, ...args], {
+    cwd: dir,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+
+  return { stdout, stderr, exitCode };
+}
+
+test("resolveTraceSetting enforces flag > profile > beachside.json > org default > false", () => {
+  const config = (trace?: boolean): LoadedConfig => ({
+    path: "/tmp/beachside.json",
+    dir: "/tmp",
+    exists: true,
+    value: trace === undefined ? {} : { trace },
+  });
+
+  const org = (trace: boolean | null | undefined): OrgConfigState => ({
+    status: "loaded",
+    source: "remote",
+    orgId: "org_1",
+    url: "https://cloud.example.test",
+    fetchedAt: new Date().toISOString(),
+    bundle: {
+      orgId: "org_1",
+      profiles: {},
+      setups: {},
+      env: {},
+      settings: {
+        version: 1,
+        body: { defaultProfile: null, maxSandboxes: null, trace },
+        note: null,
+        createdBy: null,
+        createdAt: null,
+      },
+    },
+  });
+
+  expect(resolveTraceSetting({ config: config(), org: org(null) })).toBe(false);
+  expect(resolveTraceSetting({ config: config(), org: org(true) })).toBe(true);
+  expect(resolveTraceSetting({ config: config(false), org: org(true) })).toBe(false);
+  expect(resolveTraceSetting({ config: config(true), org: org(false) })).toBe(true);
+  expect(
+    resolveTraceSetting({ profile: { trace: false }, config: config(true), org: org(true) }),
+  ).toBe(false);
+  expect(
+    resolveTraceSetting({ profile: { trace: true }, config: config(false), org: org(false) }),
+  ).toBe(true);
+  expect(
+    resolveTraceSetting({
+      flag: false,
+      profile: { trace: true },
+      config: config(true),
+      org: org(true),
+    }),
+  ).toBe(false);
+  expect(
+    resolveTraceSetting({
+      flag: true,
+      profile: { trace: false },
+      config: config(false),
+      org: org(false),
+    }),
+  ).toBe(true);
+});
+
+test("create --trace and exec --trace inject three OTLP env vars and never leak the org token", async () => {
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    ["create", "--name", "traced-box", "--prepared", "fake-starter", "--trace"],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+  expect(created.stderr).not.toContain(ingestToken);
+  expect(created.stdout).not.toContain(ingestToken);
+
+  const inspectCreateEnv = await runCli(
+    [
+      "exec",
+      "traced-box",
+      "--no-trace",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT"',
+    ],
+    configPath,
+  );
+
+  expect(inspectCreateEnv.stderr).toBe("");
+  expect(inspectCreateEnv.exitCode).toBe(0);
+  const [endpoint, headers, traceparent] = inspectCreateEnv.stdout.split("|");
+  expect(endpoint).toBe(DEFAULT_OTLP_ENDPOINT);
+  expect(headers).toBe(`Authorization=Bearer ${ingestToken}`);
+  expect(traceparent).toMatch(traceparentPattern);
+  expect(inspectCreateEnv.stdout).not.toContain(orgToken);
+
+  // Now exec --trace on a sandbox created without tracing.
+  const plain = await runCli(
+    ["create", "--name", "plain-box", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(plain.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+
+  const tracedExec = await runCli(
+    [
+      "exec",
+      "plain-box",
+      "--trace",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT"',
+    ],
+    configPath,
+  );
+
+  expect(tracedExec.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(2);
+  const [execEndpoint, execHeaders, execTraceparent] = tracedExec.stdout.split("|");
+  expect(execEndpoint).toBe(DEFAULT_OTLP_ENDPOINT);
+  expect(execHeaders).toBe(`Authorization=Bearer ${ingestToken}`);
+  expect(execTraceparent).toMatch(traceparentPattern);
+  expect(tracedExec.stdout).not.toContain(orgToken);
+});
+
+test("CLI precedence end-to-end: org default -> beachside.json -> profile -> --no-trace", async () => {
+  // Org default enables tracing when local config has no trace setting.
+  orgTraceDefault = true;
+  const orgOnlyConfig = await writeConfig();
+
+  const resOrg = await runCli(
+    ["create", "--name", "org-default", "--prepared", "fake-starter"],
+    orgOnlyConfig,
+  );
+
+  expect(resOrg.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+
+  // --no-trace overrides org default.
+  const resNoTrace = await runCli(
+    ["create", "--name", "flag-off", "--prepared", "fake-starter", "--no-trace"],
+    orgOnlyConfig,
+  );
+
+  expect(resNoTrace.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+
+  // beachside.json trace: false overrides org default trace: true.
+  const configOff = await writeConfig({ trace: false });
+
+  const resConfigOff = await runCli(
+    ["create", "--name", "cfg-off", "--prepared", "fake-starter"],
+    configOff,
+  );
+
+  expect(resConfigOff.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+
+  // profile trace: true overrides beachside.json trace: false.
+  const profileOn = await writeConfig({ trace: false }, { trace: true });
+
+  const resProfileOn = await runCli(
+    ["create", "--name", "prof-on", "--prepared", "fake-starter"],
+    profileOn,
+  );
+
+  expect(resProfileOn.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(2);
+});
+
+test("mint failure warns and runs untraced without failing create or exec", async () => {
+  mintStatus = 500;
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    ["create", "--name", "fallback-box", "--prepared", "fake-starter", "--trace"],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+  expect(created.stderr).toContain("warning: tracing skipped");
+  expect(created.stderr).toContain("running untraced");
+
+  const executed = await runCli(
+    [
+      "exec",
+      "fallback-box",
+      "--trace",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s" "${OTEL_EXPORTER_OTLP_ENDPOINT:-unset}"',
+    ],
+    configPath,
+  );
+
+  expect(executed.exitCode).toBe(0);
+  expect(executed.stdout).toBe("unset");
+  expect(executed.stderr).toContain("warning: tracing skipped");
+});
+
+test("restricted network warns that agent spans will be lost", async () => {
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    [
+      "create",
+      "--name",
+      "blocked-box",
+      "--prepared",
+      "fake-starter",
+      "--network",
+      "blocked",
+      "--trace",
+    ],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+  expect(created.stderr).toContain("warning:");
+  expect(created.stderr).toContain("otlp.beachside.sh");
+});
+
+test("passing both --trace and --no-trace fails with usage error", async () => {
+  const configPath = await writeConfig();
+
+  const result = await runCli(
+    ["create", "--name", "bad-flags", "--trace", "--no-trace"],
+    configPath,
+  );
+
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr).toContain("Pass either --trace or --no-trace, not both");
+});

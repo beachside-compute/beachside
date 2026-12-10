@@ -144,6 +144,7 @@ import {
   type BoardRequest,
 } from "./board";
 import { parseDuration, parsePairs, parseSize } from "./units";
+import { prepareTraceEnv, shouldTrace, traceFlag } from "./trace";
 
 /** Parsed command-line values for one command. */
 export class Flags {
@@ -219,6 +220,8 @@ type CreateRequest = {
   envSetPins?: NonNullable<SandboxConfigRecord["envSets"]>;
   /** Keys in `request.env` that came from an env-set `ref` (deferred during clean cache builds). */
   secretEnvKeys?: Set<string>;
+  /** `--trace` / `--no-trace`: explicit override for hosted tracing on this sandbox. */
+  trace?: boolean;
 };
 
 /** Create flags a restore cannot honor: the snapshot fixes the image. */
@@ -319,6 +322,7 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
     grant,
     board,
     envSets,
+    trace: traceFlag(flags),
   };
 }
 
@@ -526,6 +530,17 @@ async function liveCount(store: StateStore): Promise<number> {
 const ProfileImage = z.looseObject({
   environment: z.looseObject({ kind: z.literal("oci"), value: z.string().min(1) }),
 });
+
+const ProfileNetwork = z.looseObject({
+  network: z.string().min(1).optional(),
+  networkPolicy: z.string().min(1).optional(),
+});
+
+function profileNetwork(profile: ResolvedProfile): string | undefined {
+  const parsed = ProfileNetwork.safeParse(profile.config);
+
+  return parsed.success ? (parsed.data.network ?? parsed.data.networkPolicy) : undefined;
+}
 
 function profileImage(profile: ResolvedProfile): string | undefined {
   const parsed = ProfileImage.safeParse(profile.config);
@@ -792,6 +807,22 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
 
     input.env = { ...input.env, ...board.env };
     claimed.record.board = board.record;
+  }
+
+  if (await shouldTrace(session, request.trace, profile)) {
+    if (!(await client.capabilities()).createEnv) {
+      session.ctx.out.note(
+        `warning: tracing skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+      );
+    } else {
+      const traceEnv = await prepareTraceEnv(session, {
+        sandboxId: claimed.record.id,
+        ttlSeconds: request.lifetimeSeconds,
+        network: request.network ?? profileNetwork(profile),
+      });
+
+      if (traceEnv) input.env = { ...input.env, ...traceEnv };
+    }
   }
 
   let box: SandboxHandle<true>;
@@ -3259,8 +3290,25 @@ function finishExec(out: Output, result: Executed, sandbox?: RunSandbox): number
 }
 
 export async function execCommand(session: Session, flags: Flags): Promise<number> {
+  const trace = traceFlag(flags);
   const target = await findTarget(session, onePositional(flags, "sandbox"), { cached: true });
   const input = await execInput(session, flags, argvCommand(flags));
+
+  const profile =
+    trace === undefined
+      ? await session
+          .profileNamed(target.record.profile, target.record.provider)
+          .catch(() => undefined)
+      : undefined;
+
+  if (await shouldTrace(session, trace, profile)) {
+    const traceEnv = await prepareTraceEnv(session, {
+      sandboxId: target.record.cloudId ?? target.record.id,
+      network: profile ? profileNetwork(profile) : undefined,
+    });
+
+    if (traceEnv) input.env = { ...input.env, ...traceEnv };
+  }
 
   return finishExec(
     session.ctx.out,
@@ -3315,11 +3363,28 @@ async function stdinScript(session: Session, flags: Flags): Promise<string> {
 }
 
 export async function shCommand(session: Session, flags: Flags): Promise<number> {
+  const trace = traceFlag(flags);
   const parsed = shScript(flags);
   const target = parsed.target;
   const script = parsed.script === "-" ? await stdinScript(session, flags) : parsed.script;
   const found = await findTarget(session, target, { cached: true });
   const input = await execInput(session, flags, { kind: "shell", script });
+
+  const profile =
+    trace === undefined
+      ? await session
+          .profileNamed(found.record.profile, found.record.provider)
+          .catch(() => undefined)
+      : undefined;
+
+  if (await shouldTrace(session, trace, profile)) {
+    const traceEnv = await prepareTraceEnv(session, {
+      sandboxId: found.record.cloudId ?? found.record.id,
+      network: profile ? profileNetwork(profile) : undefined,
+    });
+
+    if (traceEnv) input.env = { ...input.env, ...traceEnv };
+  }
 
   return finishExec(
     session.ctx.out,

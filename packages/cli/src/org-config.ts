@@ -153,6 +153,7 @@ export const OrgProfileSchema = z
       .optional(),
     setup: z.array(OrgConfigName).max(32).optional(),
     envSets: z.array(OrgConfigName).max(32).optional(),
+    trace: z.boolean().optional(),
   })
   .refine((profile) => Boolean(profile.provider || profile.module), {
     message: "A profile needs a provider or a module.",
@@ -313,6 +314,7 @@ export const OrgSettingsSchema = z
   .strictObject({
     defaultProfile: OrgConfigName.nullable().optional(),
     maxSandboxes: z.number().int().min(1).max(100_000).nullable().optional(),
+    trace: z.boolean().nullable().optional(),
   })
   .refine(withinByteLimit, byteLimitMessage);
 

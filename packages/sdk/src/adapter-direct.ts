@@ -74,10 +74,17 @@ import {
   RequestedConfig,
   sandboxLifecycle,
   syncedCreate,
+  trackedSandboxRef,
   untrackSandbox,
   type CloudSync,
   type CloudSyncOptions,
 } from "./cloud-sync";
+import {
+  buildTraceEnv,
+  generateTraceParent,
+  restrictedNetworkWarning,
+  type TraceEnv,
+} from "./trace";
 import {
   startProcess,
   reopenProcess,
@@ -1799,15 +1806,43 @@ export class AdapterSandbox {
       throw new BeachsideError("UNAVAILABLE", "SSH target is unavailable");
     }
   }
+  private async withTraceExec(
+    input: ExecInput | readonly string[],
+    signal?: AbortSignal,
+  ): Promise<ExecInput | readonly string[]> {
+    if (Array.isArray(input) || !("command" in input) || !input.trace) return input;
+    const { trace: _trace, ...rest } = input;
+
+    const traceEnv = await this.client.resolveTraceEnv(
+      { sandboxId: trackedSandboxRef(this) ?? this.id },
+      signal,
+    );
+
+    if (!traceEnv) return rest;
+
+    return { ...rest, env: { ...rest.env, ...traceEnv } };
+  }
   async submitExec(
     input: ExecInput | readonly string[],
     options: { signal?: AbortSignal } = {},
   ): Promise<OperationHandle<ExecOutput, OperationKind>> {
     if (!this.supports("exec")) unsupported("exec");
+    // Validate and snapshot finite stdin synchronously before any async trace token mint.
     const request = validateExec(input);
     const max = this.client.session.supports.exec!.maxOutputBytes;
 
     if (request.maxOutputBytes > max) unsupported("requested output limit");
+
+    let env = request.env;
+
+    if (!Array.isArray(input) && "command" in input && input.trace) {
+      const traceEnv = await this.client.resolveTraceEnv(
+        { sandboxId: trackedSandboxRef(this) ?? this.id },
+        options.signal,
+      );
+
+      if (traceEnv) env = { ...env, ...traceEnv };
+    }
 
     return this.client.submit(
       "exec",
@@ -1815,7 +1850,7 @@ export class AdapterSandbox {
         sandbox: sandboxInput(this.id, this.reference),
         command: request.command,
         cwd: request.cwd,
-        env: commandEnvironment(this.client, this, request.env),
+        env: commandEnvironment(this.client, this, env),
         stdin: request.stdin,
         deadlineSeconds: request.deadlineSeconds,
         maxOutputBytes: request.maxOutputBytes,
@@ -1847,11 +1882,14 @@ export class AdapterSandbox {
       this.client.ensureOpen();
       const control = processControl(this.client, this.id);
 
-      let execution = input;
+      let execution =
+        !Array.isArray(input) && "command" in input && input.trace
+          ? await this.withTraceExec(input, options.signal)
+          : input;
 
       if (hasSandboxCredentials(this.client, this)) {
         const request: ExecInput =
-          "command" in input ? input : { command: { kind: "argv", argv: [...input] } };
+          "command" in execution ? execution : { command: { kind: "argv", argv: [...execution] } };
 
         execution = { ...request, env: commandEnvironment(this.client, this, request.env) };
       }
@@ -2939,12 +2977,41 @@ export class AdapterDirectClient {
           throw new BeachsideError("UNSUPPORTED", "Setup needs exec, which this adapter lacks");
         const resolved = await prepareSetup(setupOptions);
 
-        const box = await syncedCreate(this.cloudSync, request, options.signal, async () =>
-          waitFor(
-            this.telemetry,
-            await internalMethod(this.submitCreate)(request, options),
-            options,
-          ),
+        const box = await syncedCreate(
+          this.cloudSync,
+          request,
+          options.signal,
+          async (registration) => {
+            let createRequest = request;
+
+            if (request?.trace) {
+              if (!this.session.supports.createEnv) {
+                this.cloudSync?.warnTrace(
+                  "Tracing skipped on create: this provider does not support sandbox-wide env; pass trace: true on exec() instead.",
+                );
+              } else {
+                const networkPolicy =
+                  request.network ?? request.networkPolicy ?? this.session.defaultNetworkPolicy;
+
+                const traceEnv = await this.resolveTraceEnv(
+                  {
+                    sandboxId: registration?.ref,
+                    ttlSeconds: request.lifecycle?.lifetimeSeconds,
+                    networkPolicy,
+                  },
+                  options.signal,
+                );
+
+                if (traceEnv) createRequest = { ...request, env: { ...request.env, ...traceEnv } };
+              }
+            }
+
+            return waitFor(
+              this.telemetry,
+              await internalMethod(this.submitCreate)(createRequest, options),
+              options,
+            );
+          },
         );
 
         if (credentials)
@@ -2997,6 +3064,40 @@ export class AdapterDirectClient {
   }
   ensureOpen() {
     if (this.isClosed()) throw new BeachsideError("CLIENT_CLOSED", "Client is closed");
+  }
+  /** Mint an ingest token and build trace env vars, warning and falling back untraced on failure. */
+  async resolveTraceEnv(
+    input: { sandboxId?: string; ttlSeconds?: number; networkPolicy?: string },
+    signal?: AbortSignal,
+  ): Promise<TraceEnv | null> {
+    const networkWarning = restrictedNetworkWarning(input.networkPolicy);
+
+    if (networkWarning) this.cloudSync?.warnTrace(networkWarning);
+
+    if (!this.cloudSync) return null;
+
+    try {
+      const minted = await this.cloudSync.mintTraceToken(
+        { sandboxId: input.sandboxId, ttlSeconds: input.ttlSeconds },
+        signal,
+      );
+
+      if (!minted) {
+        this.cloudSync.warnTrace(
+          "Tracing skipped: Beachside Cloud is not authenticated; running untraced.",
+        );
+
+        return null;
+      }
+
+      return buildTraceEnv(minted.token, generateTraceParent());
+    } catch (cause) {
+      this.cloudSync.warnTrace(
+        `Tracing skipped: could not mint trace ingest token (${cause instanceof Error ? cause.message : String(cause)}); running untraced.`,
+      );
+
+      return null;
+    }
   }
   async capabilities(
     target: { sandbox?: Sandbox; create?: AdapterCreateInput } = {},

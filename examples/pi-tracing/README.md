@@ -52,6 +52,19 @@ The child uses only Pi's `read` and `write` tools, each restricted to the tempor
 
 The parent passes W3C `traceparent` and optional `tracestate` to the child through environment variables. The child extracts the context as a remote parent. The app puts the same UUID in `demo.run.id` on every span and marks spans with `demo.mode` (`scripted` or `live`). A `pi.model` span measures Pi's turn preparation and assistant response through Pi's session events. The spans carry provider, model and token counts where Pi reports them. The bridge exports status codes and omits prompts, assistant text, tool arguments and output, file contents, exception messages and credentials. Both processes await their OpenTelemetry provider shutdown to drain pending spans.
 
+## Hosted Beachside Traces (no collector or tunnel)
+
+With `BEACHSIDE_TOKEN` set, pass `--hosted` to send host, SDK, and Pi agent spans directly to Beachside Cloud (`https://otlp.beachside.sh`) with no Collector, Grafana stack, or tunnel:
+
+```sh
+bun run build:packages
+BEACHSIDE_TOKEN=bst_... BOXD_ORG=your-org \
+  bun --env-file="$HOME/.config/sandbar.env" --env-file="$HOME/.config/openrouter.env" \
+  examples/pi-tracing/boxd.ts --hosted --openrouter
+```
+
+In `--hosted` mode, the host exports its own spans and Beachside SDK spans to `https://otlp.beachside.sh/v1/traces` using `BEACHSIDE_TOKEN`. When running Pi inside the sandbox, `sandbox.exec({ ..., trace: true })` asks Beachside Cloud for a write-only trace ingest token (`POST /api/orgs/:org/traces/tokens`) and injects `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into the guest command. Your org token never enters the sandbox. Boxd's network allowlist automatically includes `otlp.beachside.sh`. Open **Operations → Traces** in Beachside Cloud and find the printed trace ID.
+
 ## Run Pi in a Boxd sandbox
 
 Provide `BOXD_API_KEY` in your Boxd env file and set `BOXD_ORG` to the key's organization. `BOXD_REGION` is optional. Build the workspace packages and load the Boxd, OpenRouter and Grafana configuration when launching the example.

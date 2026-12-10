@@ -11,6 +11,7 @@ import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk
 import type { PushMetricExporter } from "@opentelemetry/sdk-metrics";
 import { Beachside, BeachsideError, SandboxCleanupError } from "beachside";
 import type { SandboxHandle } from "beachside";
+import { DEFAULT_OTLP_ENDPOINT } from "beachside/reporting";
 import { gatewayConfig, selectedGateway } from "./gateway";
 import type { Gateway } from "./gateway";
 import { answer, answerName, endSpan, OtlpExportError, traceContext, tracing } from "./telemetry";
@@ -54,18 +55,23 @@ export function guestEnvironment(
   sandboxId: string,
   host: Record<string, string | undefined>,
   gateway?: Gateway,
+  options: { hosted?: boolean } = {},
 ) {
-  const carrier = { traceparent: "", tracestate: "" };
-  traceContext.inject(parent, carrier, defaultTextMapSetter);
-
   const env = {
-    TRACEPARENT: carrier.traceparent,
-    TRACESTATE: carrier.tracestate,
     PI_TRACING_RUN_ID: runId,
     PI_TRACING_SANDBOX_ID: sandboxId,
     PI_TRACING_SANDBOX_PROVIDER: sandboxProvider,
     PI_TELEMETRY: "0",
   };
+
+  if (!options.hosted) {
+    const carrier = { traceparent: "", tracestate: "" };
+    traceContext.inject(parent, carrier, defaultTextMapSetter);
+    Object.assign(env, {
+      TRACEPARENT: carrier.traceparent,
+      TRACESTATE: carrier.tracestate,
+    });
+  }
 
   if (gateway) {
     const config = gatewayConfig(gateway, host);
@@ -77,10 +83,12 @@ export function guestEnvironment(
     if (gateway === "openrouter") Object.assign(env, { OPENROUTER_BASE_URL: config.baseUrl });
   }
 
-  for (const name of forwarded) {
-    const value = host[name];
+  if (!options.hosted) {
+    for (const name of forwarded) {
+      const value = host[name];
 
-    if (value) Object.assign(env, { [name]: value });
+      if (value) Object.assign(env, { [name]: value });
+    }
   }
 
   return env;
@@ -118,6 +126,7 @@ async function exec(
   stage: string,
   signal: AbortSignal,
   env?: Record<string, string>,
+  trace?: boolean,
 ) {
   const result = await sandbox.exec(
     {
@@ -126,6 +135,7 @@ async function exec(
       env,
       deadlineSeconds: 120,
       maxOutputBytes: 16_384,
+      ...(trace && { trace: true }),
     },
     { signal },
   );
@@ -181,8 +191,25 @@ export function otlpEndpoint(env: Record<string, string | undefined> = process.e
   return endpoint;
 }
 
-export function boxdTelemetry(runId: string, offline: boolean) {
+export function boxdTelemetry(runId: string, offline: boolean, options: { hosted?: boolean } = {}) {
   const service = "beachside-pi-demo";
+
+  if (options.hosted) {
+    const spans = tracing(service, runId, offline, {
+      sandboxProvider,
+      url: `${DEFAULT_OTLP_ENDPOINT}/v1/traces`,
+    });
+
+    return {
+      start: spans.start,
+      options: {
+        tracing: { tracerProvider: spans.provider },
+      },
+      async shutdown() {
+        await spans.shutdown();
+      },
+    };
+  }
 
   const protocol =
     process.env.OTEL_EXPORTER_OTLP_METRICS_PROTOCOL ??
@@ -256,16 +283,26 @@ export function boxdTelemetry(runId: string, offline: boolean) {
 async function main() {
   const apiKey = required("BOXD_API_KEY");
   const org = required("BOXD_ORG");
+  const hosted = process.argv.includes("--hosted");
 
   if (process.argv.includes("--offline")) throw new Error("Boxd requires --kilo or --openrouter.");
 
   const gateway = selectedGateway(process.argv) ?? "kilo";
   const config = gatewayConfig(gateway, process.env);
 
-  const endpoint = otlpEndpoint();
+  let endpoint: URL;
+
+  if (hosted) {
+    const token = required("BEACHSIDE_TOKEN");
+    endpoint = new URL(DEFAULT_OTLP_ENDPOINT);
+    // Host spans authenticate with the org token; the sandbox receives a minted write-only ingest token via `trace: true`.
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = `Authorization=Bearer ${token}`;
+  } else {
+    endpoint = otlpEndpoint();
+  }
 
   const runId = randomUUID();
-  const telemetry = boxdTelemetry(runId, false);
+  const telemetry = boxdTelemetry(runId, false, { hosted });
   const closeContext = openTraceContext();
 
   const run = telemetry.start("sandbox.run", ROOT_CONTEXT);
@@ -320,7 +357,8 @@ async function main() {
               workdir,
               "Pi run",
               signal,
-              guestEnvironment(parent, runId, sandbox.id, process.env, gateway),
+              guestEnvironment(parent, runId, sandbox.id, process.env, gateway, { hosted }),
+              hosted,
             );
 
             console.log("Reading answer.txt through Beachside.");

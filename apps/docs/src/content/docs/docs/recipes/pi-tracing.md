@@ -68,6 +68,18 @@ bun --env-file="$HOME/.config/openrouter.env" examples/pi-tracing/main.ts --open
 
 To keep the OpenRouter key out of the run, use a [credential broker](/docs/credential-broker/model-gateways/) grant instead: set `OPENROUTER_BASE_URL` to the broker's gateway URL, such as `https://broker.example/gateway/openrouter`, and `OPENROUTER_API_KEY` to the grant token. The boxd run forwards both to the guest and allows the broker's hostname.
 
+## Run Pi in a boxd sandbox with Beachside Cloud Traces
+
+With `BEACHSIDE_TOKEN` set, pass `--hosted` to send host, Beachside SDK, and Pi agent spans directly to Beachside Cloud (`https://otlp.beachside.sh`) with no Collector, Grafana stack, or tunnel:
+
+```sh
+BEACHSIDE_TOKEN=bst_... BOXD_ORG=your-org \
+  bun --env-file="$HOME/.config/boxd.env" --env-file="$HOME/.config/openrouter.env" \
+  examples/pi-tracing/boxd.ts --hosted --openrouter
+```
+
+In `--hosted` mode, the host exports its own spans and Beachside SDK spans to `https://otlp.beachside.sh/v1/traces` with `BEACHSIDE_TOKEN`. When running Pi inside the sandbox, `sandbox.exec({ ..., trace: true })` asks Beachside Cloud for a write-only trace ingest token and injects `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into the guest command so your org token never enters the sandbox. Boxd's network allowlist automatically includes `otlp.beachside.sh`. Open **Operations → Traces** in Beachside Cloud and search for the printed trace ID.
+
 ## Run Pi in a boxd sandbox
 
 Put `BOXD_API_KEY` in an env file and set `BOXD_ORG` to the key's organization. `BOXD_REGION` is optional. The sandbox can't reach a receiver on your machine, so set `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) to an HTTPS URL, such as Grafana Cloud or a tunnel to a local viewer (see below).

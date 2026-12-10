@@ -483,6 +483,30 @@ test("Pi registers the OpenRouter broker and serializes Luna with reasoning effo
   expect(result.errorMessage).toContain("Fixture intercepted serialized request before transport.");
 });
 
+test("hosted Boxd Pi guestEnvironment omits host OTLP credentials so SDK trace: true supplies ingest tokens", () => {
+  const env = guestEnvironment(
+    ROOT_CONTEXT,
+    "run-hosted",
+    "sbx-hosted",
+    {
+      BEACHSIDE_TOKEN: "bst_org_secret",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "https://otlp.beachside.sh",
+      OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer bst_org_secret",
+      OPENROUTER_BASE_URL: "https://fixture.example/gateway/openrouter",
+      OPENROUTER_API_KEY: "fixture-openrouter",
+      DEFAULT_MODEL: "openai/gpt-4.1-mini",
+    },
+    "openrouter",
+    { hosted: true },
+  );
+
+  expect(env).not.toHaveProperty("OTEL_EXPORTER_OTLP_ENDPOINT");
+  expect(env).not.toHaveProperty("OTEL_EXPORTER_OTLP_HEADERS");
+  expect(env).not.toHaveProperty("TRACEPARENT");
+  expect(env).not.toHaveProperty("BEACHSIDE_TOKEN");
+  expect(env).toMatchObject({ OPENROUTER_API_KEY: "fixture-openrouter" });
+});
+
 test("the Boxd example names the OTLP variable it cannot use", () => {
   expect(() => otlpEndpoint({})).toThrow("Set OTEL_EXPORTER_OTLP_ENDPOINT before");
 
