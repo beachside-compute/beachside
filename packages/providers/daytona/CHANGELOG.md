@@ -1,5 +1,16 @@
 # @beachside/daytona
 
+## 0.28.0
+
+### Minor Changes
+
+- [#378](https://github.com/beachside-compute/beachside/pull/378) [`c05b2da`](https://github.com/beachside-compute/beachside/commit/c05b2daf659610ee7cb50b2be0a862fcad4582b7) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Brokered secrets: `secret(value, { hosts })` becomes a host-restricted Daytona secret mounted as a `dtn_secret_` placeholder, deleted with the sandbox. Creates with secrets also sweep Beachside secrets left by interrupted creates.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.0
 
 ### Patch Changes

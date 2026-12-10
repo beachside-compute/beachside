@@ -1,5 +1,16 @@
 # @beachside/e2b
 
+## 0.28.0
+
+### Minor Changes
+
+- [#379](https://github.com/beachside-compute/beachside/pull/379) [`56bb0f2`](https://github.com/beachside-compute/beachside/commit/56bb0f247012052ee7c1ae16cccfbcab2cc74026) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Brokered secrets: `secret(value, { hosts })` becomes a write-only E2B secret referenced from the sandbox's network rules, so E2B's egress proxy sets the header and the sandbox only holds a placeholder. Destroy deletes them; creates sweep secrets left by expired sandboxes.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.0
 
 ### Patch Changes

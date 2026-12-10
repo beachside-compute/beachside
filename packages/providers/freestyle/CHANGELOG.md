@@ -1,5 +1,16 @@
 # @beachside/freestyle
 
+## 0.28.0
+
+### Minor Changes
+
+- [#375](https://github.com/beachside-compute/beachside/pull/375) [`de1b252`](https://github.com/beachside-compute/beachside/commit/de1b252d0ae7eff66ea69bc9d635b84b63039aba) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Brokered secrets: `secret(value, { hosts })` becomes an egress TLS rule created with the VM, so Freestyle's edge sets the header and the VM only holds a placeholder. Needs `network: "internet"`.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.0
 
 ### Patch Changes

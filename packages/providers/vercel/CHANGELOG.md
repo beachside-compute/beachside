@@ -1,5 +1,16 @@
 # @beachside/vercel
 
+## 0.28.0
+
+### Minor Changes
+
+- [#381](https://github.com/beachside-compute/beachside/pull/381) [`9249ec2`](https://github.com/beachside-compute/beachside/commit/9249ec258080d56370f864dfdcafd930470820a7) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Brokered secrets: `secret(value, { hosts })` becomes a firewall credentials-brokering rule on an open policy, so Vercel sets the header and the sandbox only holds a placeholder. Needs `network: "internet"`.
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.1
 
 ### Patch Changes

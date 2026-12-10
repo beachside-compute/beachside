@@ -1,5 +1,12 @@
 # @beachside/exe-dev
 
+## 0.27.1
+
+### Patch Changes
+
+- Updated dependencies [[`9b26c93`](https://github.com/beachside-compute/beachside/commit/9b26c93b4ce50a612dbb11ffbcf8db67497781ab)]:
+  - @beachside/adapter@0.28.0
+
 ## 0.27.0
 
 ### Patch Changes
