@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { clampTraceTtlSeconds } from "./trace";
 
+export { runWithBuiltInRootSpan } from "./builtin-tracer";
+
 export {
   DEFAULT_OTLP_ENDPOINT,
   buildTraceEnv,

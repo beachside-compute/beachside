@@ -144,7 +144,13 @@ import {
   type BoardRequest,
 } from "./board";
 import { parseDuration, parsePairs, parseSize } from "./units";
-import { disableTraceEnv, prepareTraceEnv, shouldTrace, traceFlag } from "./trace";
+import {
+  disableTraceEnv,
+  prepareTraceEnv,
+  shouldTrace,
+  traceFlag,
+  withPreparedTrace,
+} from "./trace";
 
 /** Parsed command-line values for one command. */
 export class Flags {
@@ -3359,19 +3365,34 @@ export async function execCommand(session: Session, flags: Flags): Promise<numbe
 
   if (trace === false) {
     input.env = disableTraceEnv(input.env);
-  } else {
-    const profile = await session
-      .profileNamed(target.record.profile, target.record.provider)
-      .catch(() => undefined);
 
-    if (await shouldTrace(session, trace, profile)) {
-      const traceEnv = await prepareTraceEnv(session, {
+    return finishExec(
+      session.ctx.out,
+      await onSandbox(session, target, (box) => execute(session, box, input, flags)),
+    );
+  }
+
+  const profile = await session
+    .profileNamed(target.record.profile, target.record.provider)
+    .catch(() => undefined);
+
+  if (await shouldTrace(session, trace, profile)) {
+    return withPreparedTrace(
+      session,
+      "beachside.cli.exec",
+      {
         sandboxId: target.record.cloudId ?? target.record.id,
         network: profile ? profileNetwork(profile) : undefined,
-      });
+      },
+      async (traceEnv) => {
+        if (traceEnv) input.env = { ...input.env, ...traceEnv };
 
-      if (traceEnv) input.env = { ...input.env, ...traceEnv };
-    }
+        return finishExec(
+          session.ctx.out,
+          await onSandbox(session, target, (box) => execute(session, box, input, flags)),
+        );
+      },
+    );
   }
 
   return finishExec(
@@ -3436,19 +3457,34 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
 
   if (trace === false) {
     input.env = disableTraceEnv(input.env);
-  } else {
-    const profile = await session
-      .profileNamed(found.record.profile, found.record.provider)
-      .catch(() => undefined);
 
-    if (await shouldTrace(session, trace, profile)) {
-      const traceEnv = await prepareTraceEnv(session, {
+    return finishExec(
+      session.ctx.out,
+      await onSandbox(session, found, (box) => execute(session, box, input, flags)),
+    );
+  }
+
+  const profile = await session
+    .profileNamed(found.record.profile, found.record.provider)
+    .catch(() => undefined);
+
+  if (await shouldTrace(session, trace, profile)) {
+    return withPreparedTrace(
+      session,
+      "beachside.cli.sh",
+      {
         sandboxId: found.record.cloudId ?? found.record.id,
         network: profile ? profileNetwork(profile) : undefined,
-      });
+      },
+      async (traceEnv) => {
+        if (traceEnv) input.env = { ...input.env, ...traceEnv };
 
-      if (traceEnv) input.env = { ...input.env, ...traceEnv };
-    }
+        return finishExec(
+          session.ctx.out,
+          await onSandbox(session, found, (box) => execute(session, box, input, flags)),
+        );
+      },
+    );
   }
 
   return finishExec(

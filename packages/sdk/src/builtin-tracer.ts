@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- OTLP JSON encoding inspects primitive attribute values in memory without external serialization dependencies. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  ROOT_CONTEXT,
   SpanKind,
   SpanStatusCode,
   TraceFlags,
@@ -113,10 +114,60 @@ export interface BuiltInTracesConfig {
 }
 
 const builtInContextStorage = new AsyncLocalStorage<Context>();
+const builtInTracerStorage = new AsyncLocalStorage<BuiltInTracer>();
 
 /** Active context for the built-in tracer, isolated from OTel globals. */
 export function activeBuiltInContext(): Context | undefined {
   return builtInContextStorage.getStore();
+}
+
+/** Active built-in tracer for a scoped CLI root trace, isolated from OTel globals. */
+export function activeBuiltInTracer(): BuiltInTracer | undefined {
+  return builtInTracerStorage.getStore();
+}
+
+/**
+ * Run an operation inside a root span recorded by a scoped `BuiltInTracer`, sharing both the
+ * tracer and its span context via `AsyncLocalStorage` so nested SDK operations and guest
+ * `TRACEPARENT` propagation join the same trace. Flushes before returning.
+ */
+export async function runWithBuiltInRootSpan<T>(
+  options: { name: string; token: string; url?: string; fetch?: typeof fetch },
+  fn: (traceparent: string) => Promise<T>,
+): Promise<T> {
+  const env = environment();
+  const url = options.url ?? (env.BEACHSIDE_TRACES_URL || DEFAULT_OTLP_TRACES_URL);
+
+  const tracer = new BuiltInTracer({
+    url,
+    token: options.token,
+    ...(options.fetch && { fetch: options.fetch }),
+  });
+
+  const span = tracer.startSpan(options.name, { kind: SpanKind.CLIENT });
+  const sc = span.spanContext();
+  const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
+  const ctx = trace.setSpan(ROOT_CONTEXT, span);
+
+  try {
+    const result = await builtInTracerStorage.run(tracer, () =>
+      builtInContextStorage.run(ctx, () => fn(traceparent)),
+    );
+
+    span.setStatus({ code: SpanStatusCode.OK });
+
+    return result;
+  } catch (cause) {
+    span.setStatus({
+      code: SpanStatusCode.ERROR,
+      message: cause instanceof Error ? cause.name : "Error",
+    });
+    throw cause;
+  } finally {
+    span.end();
+    await tracer.flush();
+    tracer.dispose();
+  }
 }
 
 /** Run `fn` with `ctx` active in the built-in tracer's private async context. */
