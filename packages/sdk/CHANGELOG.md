@@ -1,5 +1,11 @@
 # beachside
 
+## 0.28.1
+
+### Patch Changes
+
+- [#391](https://github.com/beachside-compute/beachside/pull/391) [`924e89e`](https://github.com/beachside-compute/beachside/commit/924e89e2a73fbd0709636a56e052933901fcfcd2) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Keep public constructor and function names when the published bundle splits shared code into a chunk. A renamed export such as `StateClientError` still reports its public name. `WaitAbortedError` instances still use the name `AbortError`.
+
 ## 0.28.0
 
 ### Minor Changes
