@@ -3018,7 +3018,7 @@ export class AdapterDirectClient {
           request,
           options.signal,
           async (registration) => {
-            this.telemetry.noteSandbox(registration?.ref);
+            this.telemetry.noteSandbox(registration?.id);
             let createRequest = request;
 
             if (request?.trace) {
@@ -3032,7 +3032,7 @@ export class AdapterDirectClient {
 
                 const traceEnv = await this.resolveTraceEnv(
                   {
-                    sandboxId: registration?.ref,
+                    sandboxId: registration?.id,
                     ttlSeconds: request.lifecycle?.lifetimeSeconds,
                     networkPolicy,
                   },

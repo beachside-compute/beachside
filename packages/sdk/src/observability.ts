@@ -156,7 +156,7 @@ export function safeIdentity(value: unknown): string | undefined {
 }
 
 function safeCloudSandboxId(value: unknown): string | undefined {
-  return typeof value === "string" && /^sbx_[0-9a-z]{26}$/.test(value) ? value : undefined;
+  return typeof value === "string" && /^sbx_[0-9a-zA-Z_-]{16,32}$/.test(value) ? value : undefined;
 }
 
 /** Pure correlation data; the original handle/error retains recovery authority. */

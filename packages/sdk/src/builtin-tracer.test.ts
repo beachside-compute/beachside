@@ -704,7 +704,7 @@ test("BuiltInTracer lazily resolves and caches a minted ingest token when no sta
 
 test("sandboxes.with joins create, exec, and cleanup destroy into one trace with beachside.sandbox.id", async () => {
   const otlp = createOtlpStub();
-  let registeredRef: string | undefined;
+  const serverSandboxId = "sbx_abcdefghijklmnopqrst";
 
   const combinedFetch: typeof fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -720,17 +720,10 @@ test("sandboxes.with joins create, exec, and cleanup destroy into one trace with
         });
       }
 
-      const match = url.match(/\/(sbx_[0-9a-z]{26})/);
-
-      if (match && !registeredRef) registeredRef = match[1];
-
       if ((init?.method ?? "GET").toUpperCase() === "DELETE")
         return new Response(null, { status: 204 });
 
-      return Response.json(
-        { id: registeredRef ?? "sbx_00000000000000000000000000", version: "v1" },
-        { status: 201 },
-      );
+      return Response.json({ id: serverSandboxId, version: "v1" }, { status: 201 });
     },
     { preconnect: fetch.preconnect },
   );
@@ -759,7 +752,6 @@ test("sandboxes.with joins create, exec, and cleanup destroy into one trace with
   const root = spans.find((s) => s.name === "beachside.sandbox.with");
   expect(root).toBeDefined();
   expect(root!.parentSpanId).toBeUndefined();
-  expect(registeredRef).toMatch(/^sbx_[0-9a-z]{26}$/);
 
   // Every exported span in the session shares the same traceId and no standalone connect/close or
   // orphaned phase spans leak out as separate root traces.
@@ -775,11 +767,11 @@ test("sandboxes.with joins create, exec, and cleanup destroy into one trace with
   expect(execSpan?.parentSpanId).toBe(root!.spanId);
   expect(destroySpan?.parentSpanId).toBe(root!.spanId);
 
-  // Cloud sandbox ref is stamped on the session and all sandbox operations.
-  expect(attrValue(root!, "beachside.sandbox.id")).toBe(registeredRef);
-  expect(attrValue(createSpan!, "beachside.sandbox.id")).toBe(registeredRef);
-  expect(attrValue(execSpan!, "beachside.sandbox.id")).toBe(registeredRef);
-  expect(attrValue(destroySpan!, "beachside.sandbox.id")).toBe(registeredRef);
+  // Server-assigned Cloud sandbox id (not clientRef) is stamped on the session and all sandbox operations.
+  expect(attrValue(root!, "beachside.sandbox.id")).toBe(serverSandboxId);
+  expect(attrValue(createSpan!, "beachside.sandbox.id")).toBe(serverSandboxId);
+  expect(attrValue(execSpan!, "beachside.sandbox.id")).toBe(serverSandboxId);
+  expect(attrValue(destroySpan!, "beachside.sandbox.id")).toBe(serverSandboxId);
 
   // Destroy's internal phases are nested under beachside.sandbox.destroy, not orphaned.
   const destroyPhases = spans.filter((s) => s.parentSpanId === destroySpan!.spanId);
