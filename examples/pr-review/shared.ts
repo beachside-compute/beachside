@@ -92,7 +92,7 @@ export async function run(box: Box, input: ExecInput, signal: AbortSignal): Prom
 /** Blank out anything shaped like a broker grant, GitHub token or model key before it is logged. */
 export function redact(text: string) {
   return text.replace(
-    /\b(bsg_|github_pat_|gh[pousr]_|sk-)[A-Za-z0-9_-]{8,}/g,
+    /\b(bsg_|bsi_|github_pat_|gh[pousr]_|sk-)[A-Za-z0-9_-]{8,}/g,
     (_, prefix: string) => `${prefix}[redacted]`,
   );
 }

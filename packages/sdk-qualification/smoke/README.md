@@ -42,7 +42,7 @@ with `date`, and an HTTPS request to beachside.run with whichever client the ima
 `ls --remote` (state, expiry, labels); create-time env from a second CLI process; the file round
 trip with `cp`; the installed CLI's version against npm; exit codes and stderr; `--cwd`; binary
 `--stdin`; streaming before exit; `--timeout`; `cp -r` of a tree with a 5 MiB file both ways;
-`push`; a one-shot `run`; `rm`; and that `gc` finds nothing left.
+`push`; a one-shot `run`; a plain env-set secret (in the sandbox, labelled `plain` in `inspect`, never shown); a provider-brokered one in its own short sandbox (the sandbox holds a placeholder, and an HTTPS request to postman-echo.com arrives with the real value); `rm`; and that `gc` finds nothing left. A provider that can't broker is reported `unsupported`.
 
 An adapter that refuses create-time env is reported `unsupported`, not `pass`. A failure a provider
 is known to have goes in `exceptions` in [providers.json](providers.json) with its reason, and is

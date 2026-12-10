@@ -68,6 +68,10 @@
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
             }
+          },
+          "trace": {
+            "description": "Enable hosted tracing (--trace) by default for this profile",
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
@@ -648,6 +652,26 @@
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 512
+                    },
+                    "for": {
+                      "type": "string",
+                      "enum": [
+                        "anthropic",
+                        "openai",
+                        "github",
+                        "github-api",
+                        "npm"
+                      ]
+                    },
+                    "hosts": {
+                      "minItems": 1,
+                      "maxItems": 32,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 253,
+                        "pattern": "^(\\*\\.)?[a-z0-9.-]+$"
+                      }
                     }
                   },
                   "required": [
@@ -867,6 +891,10 @@
     },
     "projectSetups": {
       "description": "Also read setups from a checkout's .beachside/setup.json",
+      "type": "boolean"
+    },
+    "trace": {
+      "description": "Enable hosted tracing (--trace) by default for create and exec",
       "type": "boolean"
     }
   },

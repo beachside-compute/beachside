@@ -96,6 +96,12 @@ export type CreateInput = {
    * An adapter that cannot apply it exactly (or by rounding up) rejects before any effect.
    */
   lifecycle?: { lifetimeSeconds?: number };
+  /**
+   * Mint a short-lived trace ingest token from Beachside Cloud and inject OTLP trace environment
+   * variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `TRACEPARENT`) into
+   * the sandbox. The org token never enters the sandbox.
+   */
+  trace?: boolean;
 } & SetupCreateOptions;
 
 export type ExecInput = {
@@ -111,6 +117,12 @@ export type ExecInput = {
   /** Provider-specific execution/observation limit (default 300), not a total wait budget. Use the call signal to bound local waiting. */
   deadlineSeconds?: number;
   maxOutputBytes?: number;
+  /**
+   * Mint a short-lived trace ingest token from Beachside Cloud and inject OTLP trace environment
+   * variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `TRACEPARENT`) into
+   * this command. The org token never enters the sandbox.
+   */
+  trace?: boolean;
 };
 
 /** Streamed command input: any async iterable or web stream of byte chunks. */
@@ -595,6 +607,7 @@ function validateCreateRequest(
       lifecycle: z
         .strictObject({ lifetimeSeconds: z.number().int().positive().safe().optional() })
         .optional(),
+      trace: z.boolean().optional(),
     })
     .safeParse(input === undefined ? {} : input);
 
@@ -632,7 +645,7 @@ function validateCreateRequest(
     );
   }
 
-  const { network, env: _env, ...request } = parsed.data;
+  const { network, env: _env, trace: _trace, ...request } = parsed.data;
 
   const networkPolicy = resolveNetworkPolicy(
     network,

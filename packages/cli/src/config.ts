@@ -51,6 +51,11 @@ export const ProfileConfig = z
       .array(SetupName)
       .optional()
       .describe("Named env sets every create with this profile attaches"),
+    /** Enable hosted tracing (`--trace`) by default for this profile. */
+    trace: z
+      .boolean()
+      .optional()
+      .describe("Enable hosted tracing (--trace) by default for this profile"),
   })
   .refine((profile) => profile.provider || profile.module, {
     message: "A profile needs a provider or a module",
@@ -66,6 +71,24 @@ export const EnvValueConfig = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("ref"),
     ref: z.string().min(1).max(512),
+    /**
+     * Provider-brokered: the sandbox gets a placeholder and the provider adds the value to HTTPS
+     * requests for these hosts (a service preset in `for`, or `hosts`). Absent: a plain secret.
+     */
+    for: z.enum(["anthropic", "openai", "github", "github-api", "npm"]).optional(),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(
+            /^(\*\.)?[a-z0-9.-]+$/i,
+            "Use a host name such as api.example.com or *.example.com.",
+          ),
+      )
+      .min(1)
+      .max(32)
+      .optional(),
   }),
 ]);
 
@@ -305,6 +328,11 @@ export const CliConfig = z.strictObject({
     .boolean()
     .optional()
     .describe("Also read setups from a checkout's .beachside/setup.json"),
+  /** Enable hosted tracing (`--trace`) by default for create and exec. */
+  trace: z
+    .boolean()
+    .optional()
+    .describe("Enable hosted tracing (--trace) by default for create and exec"),
 });
 
 export type CliConfig = z.infer<typeof CliConfig>;

@@ -52,6 +52,8 @@ The package also exports `vercel()`, which takes credentials and config in one o
 
 Create-time image, region and network must match this setup. `create({ env })` sets Vercel session variables that every command inherits unless it overrides them; values are not saved in references and are redacted from Vercel error text. `labels` accepts up to four entries, and keys starting with `beachside` are rejected. Mounts are rejected with `UNSUPPORTED`. See [environment variables](/docs/guides/images-and-networking/#set-environment-variables).
 
+[Brokered secrets](/docs/guides/secrets/) (`secret(value, { hosts })`) become credentials-brokering rules in the sandbox firewall: the create sends an open policy (`*`) with a header transform for each host, so Vercel's firewall sets the header on HTTPS requests and the sandbox's variable holds `beachside:<NAME>`. Vercel adds a per-sandbox CA to the system certificates. They need `network: "internet"`; other networks report no brokering, because a rule also allows its host.
+
 ## What works
 
 | Feature                      | Support                                                                                              | Live tested |

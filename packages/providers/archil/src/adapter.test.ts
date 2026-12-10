@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { adapterSuite } from "@beachside/adapter/testing";
-import { Image, NonzeroExitError, OutcomeUnknownError } from "beachside";
+import { Image, NonzeroExitError, OutcomeUnknownError, secret } from "beachside";
 import { z } from "zod";
 import { setup, type ArchilFixture } from "./fixture.test-support";
 
@@ -77,6 +77,47 @@ test("create sends an explicit image, exact size, session budget, blocked egress
     expect(fixture.sandboxes.size).toBe(0);
   } finally {
     await client.close();
+  }
+});
+
+test("brokered secrets become header rules on open egress; the sandbox holds a placeholder", async () => {
+  const { fixture, connect } = setup();
+  const client = await connect({ network: "internet" });
+  const KEY = "CANARY-archil-model-key";
+
+  try {
+    const box = await client.sandboxes.create({
+      env: { MODE: "x", OPENAI_API_KEY: secret(KEY, { for: "openai" }) },
+    });
+
+    expect(creates(fixture)[0]?.body).toMatchObject({
+      env: { MODE: "x", OPENAI_API_KEY: "beachside:OPENAI_API_KEY" },
+      network: {
+        egress: {
+          default: "allow",
+          allow: [
+            {
+              target: "api.openai.com",
+              transform: { headers: { authorization: `Bearer ${KEY}` } },
+            },
+          ],
+        },
+      },
+    });
+    expect((await box.inspect()).state).toBe("running");
+    await box.destroy();
+  } finally {
+    await client.close();
+  }
+
+  const blocked = await setup().connect({ network: "blocked" });
+
+  try {
+    await expect(
+      blocked.sandboxes.create({ env: { OPENAI_API_KEY: secret(KEY, { for: "openai" }) } }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+  } finally {
+    await blocked.close();
   }
 });
 

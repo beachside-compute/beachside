@@ -281,12 +281,12 @@ test("a saved image id is used only when it looks like a Freestyle snapshot", as
   }
 });
 
-test("logged text has grant, GitHub and model key shapes blanked out", () => {
+test("logged text has grant, ingest, GitHub and model key shapes blanked out", () => {
   const text = redact(
-    "BEACHSIDE_GRANT=bsg_abcdef123456 GH_ENTERPRISE_TOKEN=github_pat_11AAAA_bbbbCCCC ghp_0123456789ab sk-or-v1-deadbeefcafe keep me",
+    "BEACHSIDE_GRANT=bsg_abcdef123456 OTEL=bsi_ingest12345678 GH_ENTERPRISE_TOKEN=github_pat_11AAAA_bbbbCCCC ghp_0123456789ab sk-or-v1-deadbeefcafe keep me",
   );
 
   expect(text).toBe(
-    "BEACHSIDE_GRANT=bsg_[redacted] GH_ENTERPRISE_TOKEN=github_pat_[redacted] ghp_[redacted] sk-[redacted] keep me",
+    "BEACHSIDE_GRANT=bsg_[redacted] OTEL=bsi_[redacted] GH_ENTERPRISE_TOKEN=github_pat_[redacted] ghp_[redacted] sk-[redacted] keep me",
   );
 });

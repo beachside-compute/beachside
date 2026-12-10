@@ -1,12 +1,15 @@
 {
-  "$comment": "What each supported provider runs in the smoke matrix. `env` names the variables its profile reads and `secrets` the ones that are keys (scrubbed from every log); `create` adds create and run flags; `labels: false` marks providers whose sandboxes carry no labels (gc cannot see them); `exceptions` maps a check to the written reason it may fail, reported as restricted instead of fail.",
+  "$comment": "What each supported provider runs in the smoke matrix. `env` names the variables its profile reads and `secrets` the ones that are keys (scrubbed from every log); `create` adds create and run flags; `secretCreate` replaces them for the brokered-secret sandbox; `labels: false` marks providers whose sandboxes carry no labels (gc cannot see them); `exceptions` maps a check to the written reason it may fail, reported as restricted instead of fail.",
   "providers": {
     "boxd": {
       "env": ["BOXD_API_KEY", "BOXD_ORG"],
       "secrets": ["BOXD_API_KEY"],
       "create": ["--image", "node:22-bookworm"],
+      "secretCreate": [],
       "labels": true,
-      "exceptions": {}
+      "exceptions": {
+        "secret-brokered": "boxd swaps a brokered value into requests and back out of responses, so the echo shows the placeholder and cannot confirm the swap (https://docs.boxd.sh/guides/env-secrets.md)"
+      }
     },
     "freestyle": {
       "env": ["FREESTYLE_API_KEY"],
@@ -21,7 +24,8 @@
       "create": ["--prepared", "daytona-small"],
       "labels": true,
       "exceptions": {
-        "network": "Daytona tier 1 and 2 orgs have restricted egress that a sandbox cannot override; only essential services such as package registries and git hosts are reachable (https://www.daytona.io/docs/en/network-limits/)"
+        "network": "Daytona tier 1 and 2 orgs have restricted egress that a sandbox cannot override; only essential services such as package registries and git hosts are reachable (https://www.daytona.io/docs/en/network-limits/)",
+        "secret-brokered": "Daytona tier 1 and 2 orgs cannot reach postman-echo.com, the echo host this check uses (https://www.daytona.io/docs/en/network-limits/)"
       }
     },
     "e2b": {

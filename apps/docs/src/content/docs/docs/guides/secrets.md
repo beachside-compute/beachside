@@ -71,21 +71,47 @@ Beachside has two ways to keep a key out of a sandbox. The call you write decide
 
 Use the credential broker for model providers and GitHub when you want central revocation and limits. Use provider-brokered secrets for any other HTTPS API, for tools that can't change their base URL, or when you don't run a broker.
 
+## From the CLI: env sets
+
+In an env set (in `beachside.json` under `env`, or on your org's Config page), a `ref` value is a plain secret: the CLI resolves the reference and puts the value in the sandbox environment. Add `for` (a preset) or `hosts` to have the provider broker it instead:
+
+```json
+{
+  "env": {
+    "agent-keys": {
+      "values": {
+        "OPENAI_API_KEY": { "kind": "ref", "ref": "op://Dev/openai/key", "for": "openai" },
+        "INTERNAL_TOKEN": {
+          "kind": "ref",
+          "ref": "env:INTERNAL_TOKEN",
+          "hosts": ["api.internal.example.com"]
+        },
+        "DATABASE_URL": { "kind": "ref", "ref": "op://Dev/db/url" }
+      }
+    }
+  }
+}
+```
+
+`beachside create --env-set agent-keys` then fails before anything is created if the provider cannot broker, and `beachside inspect` shows how each variable arrives: `plain`, `brokered by <provider>`, or for a `--grant`, `brokered by Beachside`. A setup that builds a cache cannot carry brokered secrets, because the cached sandbox is a restore; pass `--no-cache` for those creates. Beachside Cloud stores only the reference and the hosts, never the value.
+
 ## Provider support
 
-| Provider    | Brokered secrets |
-| ----------- | ---------------- |
-| boxd        | Not yet          |
-| Freestyle   | Not yet          |
-| Archil      | Not yet          |
-| Daytona     | Not yet          |
-| E2B         | Not yet          |
-| Upstash Box | Not yet          |
-| Vercel      | Not yet          |
-| Modal       | Not yet          |
-| exe.dev     | No               |
-| Boat        | No               |
-| Render      | No               |
+This follows each provider's documentation; brokered secrets are not yet checked against the live services.
+
+| Provider    | Brokered secrets                                                                                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| boxd        | Yes, with the default image. A host-bound boxd secret: the machine holds a `bxds_` placeholder and your program sends the header itself. Names are shared across your sandboxes. No Basic auth.                                                      |
+| Freestyle   | Yes, with `network: "internet"`. Egress TLS rules set the header per host; the VM holds `beachside:<NAME>`. Beachside points `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and `SSL_CERT_FILE` at the system CA bundle, which trusts Freestyle's edge. |
+| Archil      | Yes, on paid plans with `network: "internet"`. Egress rules set the header per host; the sandbox holds `beachside:<NAME>` and trusts Archil's egress CA.                                                                                             |
+| Daytona     | Yes. One Daytona secret per variable: the sandbox holds a `dtn_secret_` placeholder and your program sends the header itself. Basic auth works.                                                                                                      |
+| E2B         | Yes, when the sandbox can reach the hosts. Write-only E2B secrets referenced from network rules; the sandbox holds `beachside:<NAME>`. Basic auth works.                                                                                             |
+| Upstash Box | Yes, when the box can reach the hosts. Per-box attach headers, fixed at create; the box holds `beachside:<NAME>`.                                                                                                                                    |
+| Vercel      | Yes, with `network: "internet"`. Firewall credentials-brokering rules; the sandbox holds `beachside:<NAME>`.                                                                                                                                         |
+| Modal       | Not yet                                                                                                                                                                                                                                              |
+| exe.dev     | No                                                                                                                                                                                                                                                   |
+| Boat        | No                                                                                                                                                                                                                                                   |
+| Render      | No                                                                                                                                                                                                                                                   |
 
 ## What Beachside records
 

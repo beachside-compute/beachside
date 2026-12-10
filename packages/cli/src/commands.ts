@@ -19,6 +19,7 @@ import {
   type ProcessHandle,
   type BeachsideClient,
   type SandboxHandle,
+  type Secret,
   type SandboxList,
   type SandboxListEntry,
   type SetupStep,
@@ -143,6 +144,13 @@ import {
   type BoardRequest,
 } from "./board";
 import { parseDuration, parsePairs, parseSize } from "./units";
+import {
+  disableTraceEnv,
+  prepareTraceEnv,
+  shouldTrace,
+  traceFlag,
+  withPreparedTrace,
+} from "./trace";
 
 /** Parsed command-line values for one command. */
 export class Flags {
@@ -182,6 +190,8 @@ type CreateRequest = {
   labels: Record<string, string>;
   /** Sandbox-wide environment; values never reach the store, output or messages. */
   env: Record<string, string>;
+  /** Env-set values the provider brokers: the sandbox gets a placeholder, never the value. */
+  brokered?: Record<string, Secret>;
   /** Build --image now when the provider needs a build and none is recorded. */
   build: boolean;
   /** `--ttl`: this sandbox's lifetime in seconds, replacing the profile's. */
@@ -216,6 +226,8 @@ type CreateRequest = {
   envSetPins?: NonNullable<SandboxConfigRecord["envSets"]>;
   /** Keys in `request.env` that came from an env-set `ref` (deferred during clean cache builds). */
   secretEnvKeys?: Set<string>;
+  /** `--trace` / `--no-trace`: explicit override for hosted tracing on this sandbox. */
+  trace?: boolean;
 };
 
 /** Create flags a restore cannot honor: the snapshot fixes the image. */
@@ -316,6 +328,7 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
     grant,
     board,
     envSets,
+    trace: traceFlag(flags),
   };
 }
 
@@ -353,6 +366,17 @@ async function prepareSetup(
 
   request.grant = resolvedEnvSets.grant;
   request.envSetPins = resolvedEnvSets.pins;
+
+  // An --env value of the same name replaces a brokered one, as it does any env-set value.
+  const brokered = Object.entries(resolvedEnvSets.brokered).filter(([key]) => !(key in cliEnv));
+
+  if (brokered.length) request.brokered = Object.fromEntries(brokered);
+
+  if (request.brokered && request.snapshot)
+    throw usage(
+      `a snapshot restore cannot carry brokered secrets (${Object.keys(request.brokered).join(", ")})`,
+      "create without --snapshot, or make those env-set values plain refs without hosts",
+    );
 
   const secretKeys = new Set<string>();
 
@@ -451,7 +475,10 @@ function createInput(request: CreateRequest): CreateInput {
     environment: request.prepared ? Image.prepared(request.prepared) : undefined,
     network: request.network,
     labels: Object.keys(request.labels).length ? request.labels : undefined,
-    env: Object.keys(request.env).length ? request.env : undefined,
+    env:
+      Object.keys(request.env).length || request.brokered
+        ? { ...request.env, ...request.brokered }
+        : undefined,
     lifecycle:
       request.lifetimeSeconds === undefined
         ? undefined
@@ -509,6 +536,36 @@ async function liveCount(store: StateStore): Promise<number> {
 const ProfileImage = z.looseObject({
   environment: z.looseObject({ kind: z.literal("oci"), value: z.string().min(1) }),
 });
+
+const ProfileNetwork = z.looseObject({
+  network: z.union([z.string().min(1), z.looseObject({ allow: z.array(z.string()) })]).optional(),
+  networkPolicy: z.string().min(1).optional(),
+});
+
+function allowlistReachesOtlp(hosts: readonly string[]): boolean {
+  return hosts.some((host) => {
+    const normalized = host.trim().toLowerCase();
+
+    return normalized === "otlp.beachside.sh" || normalized === "*.beachside.sh";
+  });
+}
+
+function profileNetwork(profile: ResolvedProfile): string | undefined {
+  const parsed = ProfileNetwork.safeParse(profile.config);
+
+  if (!parsed.success) return undefined;
+
+  if (parsed.data.network !== undefined) {
+    if (z.string().safeParse(parsed.data.network).success)
+      return z.string().parse(parsed.data.network);
+
+    const allow = z.object({ allow: z.array(z.string()) }).parse(parsed.data.network).allow;
+
+    return allowlistReachesOtlp(allow) ? "internet" : "allow";
+  }
+
+  return parsed.data.networkPolicy;
+}
 
 function profileImage(profile: ResolvedProfile): string | undefined {
   const parsed = ProfileImage.safeParse(profile.config);
@@ -677,6 +734,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       image: source ? `snapshot:${source.name}` : (image ?? request.prepared),
       reference: null,
       ...(configPin && { config: configPin }),
+      ...(secretRecords(request).length && { secrets: secretRecords(request) }),
     },
     request.name,
     request.ifNotExists,
@@ -774,6 +832,22 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
 
     input.env = { ...input.env, ...board.env };
     claimed.record.board = board.record;
+  }
+
+  if (await shouldTrace(session, request.trace, profile)) {
+    if (!(await client.capabilities()).createEnv) {
+      session.ctx.out.note(
+        `warning: tracing skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+      );
+    } else {
+      const traceEnv = await prepareTraceEnv(session, {
+        sandboxId: claimed.record.id,
+        ttlSeconds: request.lifetimeSeconds,
+        network: request.network ?? profileNetwork(profile),
+      });
+
+      if (traceEnv) input.env = { ...input.env, ...traceEnv };
+    }
   }
 
   let box: SandboxHandle<true>;
@@ -1088,6 +1162,11 @@ type Caching = {
    * are withheld from the scratch build sandbox and injected on post-capture restore before startup.
    */
   deferred?: { fullEnv: Record<string, string>; grant: GrantRequest | null };
+  /**
+   * When building a cache with tracing enabled, trace env is withheld from the scratch build
+   * sandbox so the shared snapshot never keeps an ingest token, and minted on post-capture restore.
+   */
+  deferredTrace?: boolean;
 };
 
 /**
@@ -1133,6 +1212,14 @@ async function prepareCaching(
 
   if (!plan) return null;
 
+  // A cached sandbox is a restore, and a restore cannot apply brokered secrets. Refuse before
+  // the lookup claims a cache build.
+  if (request.brokered)
+    throw usage(
+      `setup ${plan.setup} uses a cache, which cannot carry brokered secrets (${Object.keys(request.brokered).join(", ")})`,
+      "pass --no-cache, or make those env-set values plain refs without hosts",
+    );
+
   if (request.grant && !(await client.capabilities()).createEnv)
     throw new CliError(
       "UNSUPPORTED",
@@ -1155,13 +1242,20 @@ async function prepareCaching(
     lookup: await lookupCache(session, client, profile, plan, request.name ?? "sandbox"),
   };
 
-  useLookup(session, request, caching);
+  const traceEnabled = await shouldTrace(session, request.trace, profile);
+
+  useLookup(session, request, caching, traceEnabled);
 
   return caching;
 }
 
 /** Point the create at a hit's snapshot, or say why it builds or skips. */
-function useLookup(session: Session, request: CreateRequest, caching: Caching): void {
+function useLookup(
+  session: Session,
+  request: CreateRequest,
+  caching: Caching,
+  traceEnabled: boolean,
+): void {
   const { lookup, plan } = caching;
 
   if (lookup.kind === "hit") {
@@ -1211,8 +1305,13 @@ function useLookup(session: Session, request: CreateRequest, caching: Caching): 
     }
   }
 
+  if (traceEnabled) {
+    caching.deferredTrace = true;
+    request.trace = false;
+  }
+
   session.ctx.out.note(
-    `setup ${plan.setup}: ${lookup.previous ? "rebuilding" : "building"} the cache${caching.deferred ? " in a clean scratch sandbox (secrets and grants will be injected on restore)" : ""}`,
+    `setup ${plan.setup}: ${lookup.previous ? "rebuilding" : "building"} the cache${caching.deferred || caching.deferredTrace ? " in a clean scratch sandbox (secrets, grants and trace tokens will be injected on restore)" : ""}`,
   );
 }
 
@@ -1244,7 +1343,12 @@ async function createCached(
       caching.plan,
       request.name ?? "sandbox",
     );
-    useLookup(session, request, caching);
+    useLookup(
+      session,
+      request,
+      caching,
+      await shouldTrace(session, request.trace, caching.profile),
+    );
 
     return createSandbox(session, request);
   }
@@ -1883,13 +1987,16 @@ function cacheCapture(
       `setup ${plan.setup}: cache saved as ${captured.record.name} in ${shortDuration(captured.seconds)} (setup took ${shortDuration(buildSeconds)})`,
     );
 
-    const mustRestore = Boolean(caching.deferred) || captured.result.source.state !== "running";
+    const mustRestore =
+      Boolean(caching.deferred) ||
+      Boolean(caching.deferredTrace) ||
+      captured.result.source.state !== "running";
 
     if (!mustRestore) return;
 
-    if (caching.deferred)
+    if (caching.deferred || caching.deferredTrace)
       out.note(
-        `setup ${plan.setup}: restoring sandbox from new cache with full env and broker grants`,
+        `setup ${plan.setup}: restoring sandbox from new cache with full env, grants and trace settings`,
       );
     else
       out.note(
@@ -1935,6 +2042,25 @@ function cacheCapture(
       }
 
       restoreInput.env = { ...restoreInput.env, ...acquired.grant.env };
+    }
+
+    if (
+      caching.deferredTrace ||
+      (await shouldTrace(session, restoreRequest.trace, caching.profile))
+    ) {
+      if (!(await created.client.capabilities()).createEnv) {
+        out.note(
+          `warning: tracing skipped on create — ${caching.profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+        );
+      } else {
+        const traceEnv = await prepareTraceEnv(session, {
+          sandboxId: created.record.id,
+          ttlSeconds: restoreRequest.lifetimeSeconds,
+          network: restoreRequest.network ?? profileNetwork(caching.profile),
+        });
+
+        if (traceEnv) restoreInput.env = { ...restoreInput.env, ...traceEnv };
+      }
     }
 
     let fresh: SandboxHandle<true>;
@@ -2390,6 +2516,7 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
     `observed  ${info.observedAt}`,
     ...setupLines(record.setup),
     ...addonLines(record.addons ?? []),
+    ...secretLines(record),
     ...grantLines(record),
     ...boardLines(record),
   ];
@@ -2490,6 +2617,30 @@ export function lifecycleCommand(action: "suspend" | "resume") {
   };
 }
 
+/** Env-set secrets for the record: names and how each is delivered, never values. */
+function secretRecords(request: CreateRequest): NonNullable<SandboxRecord["secrets"]> {
+  return [
+    ...[...(request.secretEnvKeys ?? [])].map((env) => ({ env, delivery: "plain" as const })),
+    ...Object.entries(request.brokered ?? {}).map(([env, value]) => ({
+      env,
+      delivery: "provider" as const,
+      hosts: [...new Set(value.rules.map((rule) => rule.host))],
+    })),
+  ];
+}
+
+/** How each env-set secret reaches the sandbox: plain in env, or brokered by the provider. */
+function secretLines(record: SandboxRecord): string[] {
+  return (record.secrets ?? []).map(
+    (item, index) =>
+      `${index ? "          " : "secrets   "}${item.env} ${
+        item.delivery === "provider"
+          ? `brokered by ${record.provider} for ${item.hosts?.join(", ")}`
+          : "plain (value in the sandbox env)"
+      }`,
+  );
+}
+
 /** The recorded grant: what it reaches, its variables and when it lapses. Never the token. */
 function grantLines(record: SandboxRecord): string[] {
   const grant = record.grant;
@@ -2498,7 +2649,7 @@ function grantLines(record: SandboxRecord): string[] {
   const expired = Date.parse(grant.expiresAt) <= Date.now();
 
   return [
-    `grant     ${grant.integrations.join(", ")} via ${grant.broker ?? grant.url}, ${expired ? "expired" : "expires"} ${grant.expiresAt}`,
+    `grant     ${grant.integrations.join(", ")} brokered by Beachside via ${grant.broker ?? grant.url}, ${expired ? "expired" : "expires"} ${grant.expiresAt}`,
     `          env ${grant.env.join(" ")}`,
     expired
       ? "          an expired grant cannot be renewed; recreate the sandbox for a new one"
@@ -3208,8 +3359,41 @@ function finishExec(out: Output, result: Executed, sandbox?: RunSandbox): number
 }
 
 export async function execCommand(session: Session, flags: Flags): Promise<number> {
+  const trace = traceFlag(flags);
   const target = await findTarget(session, onePositional(flags, "sandbox"), { cached: true });
   const input = await execInput(session, flags, argvCommand(flags));
+
+  if (trace === false) {
+    input.env = disableTraceEnv(input.env);
+
+    return finishExec(
+      session.ctx.out,
+      await onSandbox(session, target, (box) => execute(session, box, input, flags)),
+    );
+  }
+
+  const profile = await session
+    .profileNamed(target.record.profile, target.record.provider)
+    .catch(() => undefined);
+
+  if (await shouldTrace(session, trace, profile)) {
+    return withPreparedTrace(
+      session,
+      "beachside.cli.exec",
+      {
+        sandboxId: target.record.cloudId ?? target.record.id,
+        network: profile ? profileNetwork(profile) : undefined,
+      },
+      async (traceEnv) => {
+        if (traceEnv) input.env = { ...input.env, ...traceEnv };
+
+        return finishExec(
+          session.ctx.out,
+          await onSandbox(session, target, (box) => execute(session, box, input, flags)),
+        );
+      },
+    );
+  }
 
   return finishExec(
     session.ctx.out,
@@ -3264,11 +3448,44 @@ async function stdinScript(session: Session, flags: Flags): Promise<string> {
 }
 
 export async function shCommand(session: Session, flags: Flags): Promise<number> {
+  const trace = traceFlag(flags);
   const parsed = shScript(flags);
   const target = parsed.target;
   const script = parsed.script === "-" ? await stdinScript(session, flags) : parsed.script;
   const found = await findTarget(session, target, { cached: true });
   const input = await execInput(session, flags, { kind: "shell", script });
+
+  if (trace === false) {
+    input.env = disableTraceEnv(input.env);
+
+    return finishExec(
+      session.ctx.out,
+      await onSandbox(session, found, (box) => execute(session, box, input, flags)),
+    );
+  }
+
+  const profile = await session
+    .profileNamed(found.record.profile, found.record.provider)
+    .catch(() => undefined);
+
+  if (await shouldTrace(session, trace, profile)) {
+    return withPreparedTrace(
+      session,
+      "beachside.cli.sh",
+      {
+        sandboxId: found.record.cloudId ?? found.record.id,
+        network: profile ? profileNetwork(profile) : undefined,
+      },
+      async (traceEnv) => {
+        if (traceEnv) input.env = { ...input.env, ...traceEnv };
+
+        return finishExec(
+          session.ctx.out,
+          await onSandbox(session, found, (box) => execute(session, box, input, flags)),
+        );
+      },
+    );
+  }
 
   return finishExec(
     session.ctx.out,

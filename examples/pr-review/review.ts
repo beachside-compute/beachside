@@ -195,6 +195,10 @@ async function main() {
     signal,
   );
 
+  const traceEnabled = ["1", "true", "on", "yes", "y"].includes(
+    process.env.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "",
+  );
+
   try {
     await client.sandboxes.with(
       {
@@ -204,6 +208,7 @@ async function main() {
           label: `pr-review ${target.repository}#${target.pr}`,
         }),
         labels: { [LABEL]: target.runId },
+        ...(traceEnabled && { trace: true }),
       },
       async (box) => {
         console.log(`Created Freestyle sandbox ${box.id}.`);

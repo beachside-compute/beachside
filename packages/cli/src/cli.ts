@@ -288,6 +288,15 @@ const createFlags = {
     description:
       "Create the --board first if it does not exist (at a terminal, create asks instead)",
   },
+  trace: {
+    type: "boolean",
+    description:
+      "Mint a trace ingest token and inject OTLP trace environment variables into the sandbox",
+  },
+  "no-trace": {
+    type: "boolean",
+    description: "Disable tracing for this command, overriding profile, config and org defaults",
+  },
 } satisfies Record<string, FlagSpec>;
 
 const execFlags = {
@@ -323,6 +332,15 @@ const execFlags = {
   "no-stream": {
     type: "boolean",
     description: "Print the output when the command ends instead of as it arrives",
+  },
+  trace: {
+    type: "boolean",
+    description:
+      "Mint a trace ingest token and inject OTLP trace environment variables into this command",
+  },
+  "no-trace": {
+    type: "boolean",
+    description: "Disable tracing for this command, overriding profile, config and org defaults",
   },
 } satisfies Record<string, FlagSpec>;
 

@@ -349,6 +349,7 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
       .map((item) => `  ${"needs".padEnd(24)} ${item.label}`),
     ...(profile.setup?.length ? [`setup     ${profile.setup.join(", ")}`] : []),
     ...(profile.envSets?.length ? [`envSets   ${profile.envSets.join(", ")}`] : []),
+    ...(profile.trace !== undefined ? [`trace     ${profile.trace ? "yes" : "no"}`] : []),
     `ready     ${ready === null ? "unknown" : ready ? "yes" : "no"}`,
     ...(setup?.docs ? [`docs      ${setup.docs}`] : []),
   ];
@@ -368,6 +369,7 @@ async function showProfile(session: Session, names: string[]): Promise<number> {
       needs: unmet?.map((item) => item.label) ?? null,
       setup: profile.setup ?? [],
       envSets: profile.envSets ?? [],
+      ...(profile.trace !== undefined && { trace: profile.trace }),
       ready,
       docs: setup?.docs ?? null,
     },

@@ -153,6 +153,7 @@ export const OrgProfileSchema = z
       .optional(),
     setup: z.array(OrgConfigName).max(32).optional(),
     envSets: z.array(OrgConfigName).max(32).optional(),
+    trace: z.boolean().optional(),
   })
   .refine((profile) => Boolean(profile.provider || profile.module), {
     message: "A profile needs a provider or a module.",
@@ -256,6 +257,24 @@ export const OrgEnvValueSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("ref"),
     ref: OrgSecretRef,
+    /**
+     * Provider-brokered: the sandbox gets a placeholder and the provider adds the value to HTTPS
+     * requests for these hosts (a service preset in `for`, or `hosts`). Absent: a plain secret.
+     */
+    for: z.enum(["anthropic", "openai", "github", "github-api", "npm"]).optional(),
+    hosts: z
+      .array(
+        z
+          .string()
+          .max(253)
+          .regex(
+            /^(\*\.)?[a-z0-9.-]+$/i,
+            "Use a host name such as api.example.com or *.example.com.",
+          ),
+      )
+      .min(1)
+      .max(32)
+      .optional(),
   }),
 ]);
 
@@ -295,6 +314,7 @@ export const OrgSettingsSchema = z
   .strictObject({
     defaultProfile: OrgConfigName.nullable().optional(),
     maxSandboxes: z.number().int().min(1).max(100_000).nullable().optional(),
+    trace: z.boolean().nullable().optional(),
   })
   .refine(withinByteLimit, byteLimitMessage);
 

@@ -113,6 +113,7 @@ Import from `beachside`.
 | `RestoreRequest`                   | re-export |
 | `ResumeResult`                     | type      |
 | `RunSetupOptions`                  | type      |
+| `runWithBuiltInRootSpan`           | re-export |
 | `SandboxCleanupError`              | re-export |
 | `SandboxCredentialRevocationError` | re-export |
 | `SandboxCredentials`               | type      |

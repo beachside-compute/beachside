@@ -1,0 +1,172 @@
+import { runWithBuiltInRootSpan } from "beachside";
+import {
+  buildTraceEnv,
+  cloudCause,
+  generateTraceParent,
+  restrictedNetworkWarning,
+  StateClientError,
+  type TraceEnv,
+} from "beachside/reporting";
+import { cloudStateClient } from "./cloud-state";
+import type { LoadedConfig } from "./config";
+import type { OrgConfigState } from "./org-config";
+import { describeError, registerSecret, usage } from "./output";
+import type { Session } from "./session";
+
+type TraceFlagReader = { bool(name: string): boolean };
+
+/**
+ * Environment overrides that suppress OpenTelemetry trace export for a single command when
+ * `--no-trace` is passed on a sandbox whose sandbox-wide env already carries OTLP variables.
+ */
+export function disableTraceEnv(existing: Record<string, string> | undefined) {
+  return {
+    OTEL_SDK_DISABLED: "true",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_HEADERS: "",
+    TRACEPARENT: "",
+    ...existing,
+  };
+}
+
+/** Parse `--trace` / `--no-trace`; `undefined` when neither was passed. */
+export function traceFlag(flags: TraceFlagReader): boolean | undefined {
+  const on = flags.bool("trace");
+  const off = flags.bool("no-trace");
+
+  if (on && off) throw usage("Pass either --trace or --no-trace, not both");
+
+  if (on) return true;
+
+  if (off) return false;
+
+  return undefined;
+}
+
+/**
+ * Pure precedence resolver for hosted tracing:
+ * CLI flag (`--trace` / `--no-trace`) > profile `trace` > `beachside.json` `trace` > org Defaults `trace` > false.
+ */
+export function resolveTraceSetting(input: {
+  flag?: boolean;
+  profile?: { trace?: boolean } | null;
+  config: LoadedConfig;
+  org?: OrgConfigState;
+}): boolean {
+  if (input.flag !== undefined) return input.flag;
+
+  if (input.profile?.trace !== undefined) return input.profile.trace;
+
+  if (input.config.value.trace !== undefined) return input.config.value.trace;
+
+  if (input.org?.status === "loaded" && input.org.bundle.settings.body.trace != null)
+    return input.org.bundle.settings.body.trace;
+
+  return false;
+}
+
+/**
+ * Resolve whether tracing is enabled for this command, avoiding unnecessary org-config fetches
+ * when a higher-precedence setting already decides the answer.
+ */
+export async function shouldTrace(
+  session: Session,
+  flag: boolean | undefined,
+  profile?: { trace?: boolean } | null,
+): Promise<boolean> {
+  if (flag !== undefined) return flag;
+
+  if (profile?.trace !== undefined) return profile.trace;
+
+  const config = await session.config();
+
+  if (config.value.trace !== undefined) return config.value.trace;
+
+  const org = await session.orgConfig();
+
+  return resolveTraceSetting({ flag, profile, config, org });
+}
+
+/**
+ * Mint a short-lived trace ingest token from Beachside Cloud and return the three OTLP environment
+ * variables for the sandbox or command. The org token never enters the sandbox.
+ *
+ * On mint failure or missing cloud auth, prints a warning and returns `null` so the command still
+ * runs untraced.
+ */
+export async function prepareTraceEnv(
+  session: Session,
+  options: { sandboxId?: string; ttlSeconds?: number; network?: string } = {},
+): Promise<TraceEnv | null> {
+  const { out, signal } = session.ctx;
+  const networkWarning = restrictedNetworkWarning(options.network);
+
+  if (networkWarning) out.note(`warning: ${networkWarning}`);
+
+  let client;
+
+  try {
+    client = await cloudStateClient(session);
+  } catch (cause) {
+    out.note(
+      `warning: tracing skipped — could not authenticate with Beachside Cloud (${describeError(cause).message}); running untraced`,
+    );
+
+    return null;
+  }
+
+  if (!client) {
+    out.note(
+      "warning: tracing skipped — not signed in to Beachside Cloud (run `beachside login` or set BEACHSIDE_TOKEN); running untraced",
+    );
+
+    return null;
+  }
+
+  try {
+    const minted = await client.mintTraceToken(
+      {
+        ...(options.sandboxId && { sandboxId: options.sandboxId }),
+        ...(options.ttlSeconds !== undefined && { ttlSeconds: options.ttlSeconds }),
+      },
+      { signal },
+    );
+
+    registerSecret(minted.token);
+
+    const traceparent = generateTraceParent();
+
+    return buildTraceEnv(minted.token, traceparent);
+  } catch (cause) {
+    const reason =
+      cause instanceof StateClientError ? cloudCause(cause) : describeError(cause).message;
+
+    out.note(
+      `warning: tracing skipped — could not mint trace ingest token (${reason}); running untraced`,
+    );
+
+    return null;
+  }
+}
+
+/**
+ * Mint a short-lived trace ingest token and run `fn` inside a CLI root span recorded by the
+ * built-in tracer so CLI/SDK operations, SDK phases, and guest spans share one joined trace.
+ * Falls back to running `fn(null)` untraced with a warning when minting fails.
+ */
+export async function withPreparedTrace<T>(
+  session: Session,
+  spanName: string,
+  options: { sandboxId?: string; ttlSeconds?: number; network?: string },
+  fn: (traceEnv: TraceEnv | null) => Promise<T>,
+): Promise<T> {
+  const prepared = await prepareTraceEnv(session, options);
+
+  if (!prepared) return fn(null);
+
+  const token = prepared.OTEL_EXPORTER_OTLP_HEADERS.replace(/^Authorization=Bearer\s+/, "");
+
+  return runWithBuiltInRootSpan({ name: spanName, token }, (traceparent) =>
+    fn(buildTraceEnv(token, traceparent)),
+  );
+}
