@@ -6,6 +6,7 @@ import packageMetadata from "../package.json";
 import {
   context,
   trace,
+  ProxyTracerProvider,
   ROOT_CONTEXT,
   SpanStatusCode,
   SpanKind,
@@ -20,6 +21,7 @@ import {
   type MeterProvider,
   type UpDownCounter,
 } from "@opentelemetry/api";
+import { type BuiltInTracer, activeBuiltInContext, withBuiltInContext } from "./builtin-tracer";
 import { BeachsideError, NonzeroExitError, NoExitCodeError } from "./resource";
 import { providerLabel } from "./provider-labels";
 
@@ -247,12 +249,33 @@ function attempt<T>(work: () => T): T | undefined {
 
 export function activeTraceParent(): string | undefined {
   return attempt(() => {
-    const sc = trace.getSpanContext(context.active());
+    const sc =
+      trace.getSpanContext(context.active()) ??
+      trace.getSpanContext(activeBuiltInContext() ?? ROOT_CONTEXT);
 
     if (!sc || !trace.isSpanContextValid(sc)) return;
 
     return `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
   });
+}
+
+function hasRegisteredGlobalTracerProvider(): boolean {
+  const globalProvider = trace.getTracerProvider();
+
+  if (globalProvider instanceof ProxyTracerProvider) {
+    return globalProvider.getDelegateTracer("beachside", packageMetadata.version) !== undefined;
+  }
+
+  // SAFETY: Cross-instance ProxyTracerProvider exposes getDelegateTracer as an optional method.
+  const maybeProxy = globalProvider as {
+    getDelegateTracer?: (name: string, version?: string) => unknown;
+  };
+
+  if (typeof maybeProxy.getDelegateTracer === "function") {
+    return maybeProxy.getDelegateTracer("beachside", packageMetadata.version) !== undefined;
+  }
+
+  return globalProvider.constructor?.name !== "NoopTracerProvider";
 }
 
 const operationKinds = new Set([
@@ -349,6 +372,7 @@ export class Telemetry {
     options: ObservabilityOptions = {},
     private readonly mode: "direct" = "direct",
     private readonly provider = "custom",
+    private readonly builtInTracer: BuiltInTracer | null = null,
   ) {
     this.options = { tracing: options.tracing, metrics: options.metrics };
   }
@@ -356,6 +380,11 @@ export class Telemetry {
   /** Tracing (spans and trace propagation); metrics are controlled separately. */
   get enabled(): boolean {
     return this.options.tracing !== false;
+  }
+  private currentCall(): CallState | undefined {
+    // SAFETY: This private context key is set only by this Telemetry instance with a CallState.
+    return (activeBuiltInContext()?.getValue(this.owner) ??
+      context.active().getValue(this.owner)) as CallState | undefined;
   }
   private instruments(): Instruments | undefined {
     const option = this.options.metrics;
@@ -367,8 +396,7 @@ export class Telemetry {
   correlate(value: unknown): void {
     if (!this.enabled) return;
     attempt(() => {
-      // SAFETY: This private context key is set only by this Telemetry instance with a CallState.
-      const call = context.active().getValue(this.owner) as CallState | undefined;
+      const call = this.currentCall();
 
       if (call && call.span.isRecording()) call.span.setAttributes(diagnosticAttributes(value));
     });
@@ -376,8 +404,7 @@ export class Telemetry {
   submitted(): void {
     if (!this.enabled) return;
     attempt(() => {
-      // SAFETY: This private context key is set only by this Telemetry instance with a CallState.
-      const call = context.active().getValue(this.owner) as CallState | undefined;
+      const call = this.currentCall();
 
       if (call) call.effect = "possible";
     });
@@ -385,8 +412,7 @@ export class Telemetry {
   poll(state: "pending" | "completed" | "rejected" | "unknown"): void {
     if (!this.enabled) return;
     attempt(() => {
-      // SAFETY: This private context key is set only by this Telemetry instance with a CallState.
-      const call = context.active().getValue(this.owner) as CallState | undefined;
+      const call = this.currentCall();
 
       if (!call) return;
       call.polls++;
@@ -471,7 +497,29 @@ export class Telemetry {
     const meters = this.instruments();
 
     if (!this.enabled && !meters) return work();
-    const parent = options.parent ?? attempt(() => context.active()) ?? ROOT_CONTEXT;
+    const builtInActive = attempt(() => activeBuiltInContext());
+
+    // SAFETY: Only this instance writes the owner key with a CallState.
+    const builtInEnclosing = attempt(() => builtInActive?.getValue(this.owner)) as
+      | CallState
+      | undefined;
+
+    const otelActive = attempt(() => context.active()) ?? ROOT_CONTEXT;
+
+    // SAFETY: Only this instance writes the owner key with a CallState.
+    const otelEnclosing = attempt(() => otelActive.getValue(this.owner)) as CallState | undefined;
+
+    const provider = this.options.tracing && this.options.tracing.tracerProvider;
+
+    const useBuiltIn =
+      this.enabled &&
+      this.builtInTracer !== null &&
+      !provider &&
+      (builtInEnclosing !== undefined ||
+        (otelEnclosing === undefined &&
+          !(attempt(() => hasRegisteredGlobalTracerProvider()) ?? false)));
+
+    const parent = options.parent ?? (useBuiltIn ? (builtInActive ?? otelActive) : otelActive);
 
     // SAFETY: Only this instance writes the owner key with a CallState.
     const enclosing = attempt(() => parent.getValue(this.owner)) as CallState | undefined;
@@ -482,7 +530,6 @@ export class Telemetry {
       callType(name) ??
       enclosing?.operationType;
 
-    const provider = this.options.tracing && this.options.tracing.tracerProvider;
     const scope = "beachside";
     const label = providerLabel(this.provider);
     const started = performance.now();
@@ -513,10 +560,6 @@ export class Telemetry {
     const span = !this.enabled
       ? undefined
       : attempt(() => {
-          const tracer = provider
-            ? provider.getTracer(scope, packageMetadata.version)
-            : trace.getTracer(scope, packageMetadata.version);
-
           const origin = parseTraceParent(options.origin);
 
           const attributes: Attributes = {
@@ -529,15 +572,21 @@ export class Telemetry {
 
           if (options.identity) Object.assign(attributes, diagnosticAttributes(options.identity));
 
-          return tracer.startSpan(
-            name,
-            {
-              kind: options.kind ?? SpanKind.INTERNAL,
-              attributes,
-              links: origin ? [{ context: origin }] : [],
-            },
-            parent,
-          );
+          const spanOptions = {
+            kind: options.kind ?? SpanKind.INTERNAL,
+            attributes,
+            links: origin ? [{ context: origin }] : [],
+          };
+
+          if (useBuiltIn && this.builtInTracer) {
+            return this.builtInTracer.startSpan(name, spanOptions, parent);
+          }
+
+          const tracer = provider
+            ? provider.getTracer(scope, packageMetadata.version)
+            : trace.getTracer(scope, packageMetadata.version);
+
+          return tracer.startSpan(name, spanOptions, parent);
         });
 
     const noteBytes = (result: unknown) => {
@@ -638,7 +687,8 @@ export class Telemetry {
     };
 
     try {
-      attempt(() => context.with(active, invoke));
+      if (useBuiltIn) attempt(() => withBuiltInContext(active, invoke));
+      else attempt(() => context.with(active, invoke));
       const result = await (promise ?? invoke());
       noteBytes(result);
 
@@ -781,6 +831,9 @@ export class Telemetry {
           }),
         );
       attempt(() => span.end());
+
+      if (name === "beachside.close" && this.builtInTracer)
+        attempt(() => this.builtInTracer!.dispose());
       finish();
     }
   }

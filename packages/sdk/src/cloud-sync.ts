@@ -47,6 +47,13 @@ export type CloudSyncOptions = {
   onPending?: (event: CloudPendingEvent) => void;
   /** Called when `trace: true` cannot mint an ingest token or runs on a restricted network. */
   onTraceWarning?: (message: string) => void;
+  /**
+   * Send Beachside SDK operation and phase spans to Beachside Cloud (`otlp.beachside.sh`) when
+   * no application OpenTelemetry tracer provider is registered. Defaults to `BEACHSIDE_TRACES=1`.
+   */
+  traces?: boolean;
+  /** OTLP traces endpoint override; defaults to `BEACHSIDE_TRACES_URL`, then `https://otlp.beachside.sh/v1/traces`. */
+  tracesUrl?: string;
   fetch?: typeof fetch;
 };
 

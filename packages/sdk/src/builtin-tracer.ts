@@ -1,0 +1,675 @@
+/* oxlint-disable anti-slop/no-runtime-typeof -- OTLP JSON encoding inspects primitive attribute values in memory without external serialization dependencies. */
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  SpanKind,
+  SpanStatusCode,
+  TraceFlags,
+  trace,
+  type AttributeValue,
+  type Attributes,
+  type Context,
+  type Exception,
+  type Link,
+  type Span,
+  type SpanContext,
+  type SpanOptions,
+  type SpanStatus,
+  type TimeInput,
+} from "@opentelemetry/api";
+import packageMetadata from "../package.json";
+import { BeachsideError } from "./resource";
+
+export const DEFAULT_OTLP_TRACES_URL = "https://otlp.beachside.sh/v1/traces";
+
+const MAX_ATTRIBUTES = 128;
+const MAX_EVENTS = 128;
+const MAX_LINKS = 128;
+const MAX_QUEUE_SIZE = 2048;
+const DEFAULT_BATCH_SIZE = 100;
+const DEFAULT_FLUSH_INTERVAL_MS = 5000;
+const DEFAULT_EXPORT_TIMEOUT_MS = 5000;
+
+const onValues = ["1", "true", "on", "yes", "y"];
+
+export type OtlpAnyValue =
+  | { stringValue: string }
+  | { boolValue: boolean }
+  | { intValue: string }
+  | { doubleValue: number }
+  | { arrayValue: { values: OtlpAnyValue[] } };
+
+export interface OtlpKeyValue {
+  key: string;
+  value: OtlpAnyValue;
+}
+
+export interface OtlpSpanEvent {
+  timeUnixNano: string;
+  name: string;
+  attributes: OtlpKeyValue[];
+  droppedAttributesCount?: number;
+}
+
+export interface OtlpSpanLink {
+  traceId: string;
+  spanId: string;
+  attributes?: OtlpKeyValue[];
+}
+
+export interface OtlpSpanStatus {
+  code: number;
+  message?: string;
+}
+
+export interface OtlpSpan {
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  name: string;
+  kind: number;
+  startTimeUnixNano: string;
+  endTimeUnixNano: string;
+  attributes: OtlpKeyValue[];
+  droppedAttributesCount?: number;
+  events?: OtlpSpanEvent[];
+  droppedEventsCount?: number;
+  links?: OtlpSpanLink[];
+  droppedLinksCount?: number;
+  status: OtlpSpanStatus;
+}
+
+export interface OtlpExportTraceServiceRequest {
+  resourceSpans: Array<{
+    resource: {
+      attributes: OtlpKeyValue[];
+    };
+    scopeSpans: Array<{
+      scope: {
+        name: string;
+        version: string;
+      };
+      spans: OtlpSpan[];
+    }>;
+  }>;
+}
+
+export interface BuiltInTracerOptions {
+  url?: string;
+  token: string;
+  fetch?: typeof fetch;
+  batchSize?: number;
+  flushIntervalMs?: number;
+  timeoutMs?: number;
+}
+
+export interface BuiltInTracesConfig {
+  traces?: boolean;
+  tracesUrl?: string;
+  token?: string;
+  fetch?: typeof fetch;
+}
+
+const builtInContextStorage = new AsyncLocalStorage<Context>();
+
+/** Active context for the built-in tracer, isolated from OTel globals. */
+export function activeBuiltInContext(): Context | undefined {
+  return builtInContextStorage.getStore();
+}
+
+/** Run `fn` with `ctx` active in the built-in tracer's private async context. */
+export function withBuiltInContext<T>(ctx: Context, fn: () => T): T {
+  return builtInContextStorage.run(ctx, fn);
+}
+
+function environment(): Record<string, string | undefined> {
+  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+  return (
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {}
+  );
+}
+
+function tracesEndpoint(value: string): string {
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    throw new BeachsideError("INVALID_ARGUMENT", `Beachside traces URL is not a URL: ${value}`);
+  }
+
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+
+  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) {
+    throw new BeachsideError(
+      "INVALID_ARGUMENT",
+      `Beachside traces URL must use https (http is allowed only for localhost): ${value}`,
+    );
+  }
+
+  return url.href;
+}
+
+function randomHex(byteLength: number): string {
+  const bytes = new Uint8Array(byteLength);
+
+  // Guard against the vanishingly unlikely all-zero trace/span ID forbidden by W3C Trace Context.
+  do {
+    globalThis.crypto.getRandomValues(bytes);
+  } while (bytes.every((b) => b === 0));
+
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function otlpSpanKind(kind: SpanKind | undefined): number {
+  switch (kind) {
+    case SpanKind.SERVER:
+      return 2;
+    case SpanKind.CLIENT:
+      return 3;
+    case SpanKind.PRODUCER:
+      return 4;
+    case SpanKind.CONSUMER:
+      return 5;
+    case SpanKind.INTERNAL:
+    default:
+      return 1;
+  }
+}
+
+function encodeAnyValue(value: AttributeValue | undefined): OtlpAnyValue | undefined {
+  if (typeof value === "string") return { stringValue: value };
+
+  if (typeof value === "boolean") return { boolValue: value };
+
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return undefined;
+
+    return Number.isSafeInteger(value) ? { intValue: String(value) } : { doubleValue: value };
+  }
+
+  if (Array.isArray(value)) {
+    const values: OtlpAnyValue[] = [];
+
+    for (const item of value) {
+      const encoded = encodeAnyValue(item);
+
+      if (encoded) values.push(encoded);
+    }
+
+    return { arrayValue: { values } };
+  }
+
+  return undefined;
+}
+
+function encodeAttributes(input: Attributes | undefined) {
+  const attributes: OtlpKeyValue[] = [];
+  let dropped = 0;
+
+  if (!input) return { attributes, dropped };
+
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) continue;
+    const encoded = encodeAnyValue(value);
+
+    if (!encoded) continue;
+
+    if (attributes.length >= MAX_ATTRIBUTES) {
+      dropped++;
+      continue;
+    }
+
+    attributes.push({ key, value: encoded });
+  }
+
+  return { attributes, dropped };
+}
+
+function nowUnixNano(): bigint {
+  return BigInt(Date.now()) * 1_000_000n;
+}
+
+function timeInputToUnixNano(time: TimeInput | undefined, fallback: () => bigint): bigint {
+  if (time === undefined) return fallback();
+
+  if (typeof time === "number") return BigInt(Math.round(time * 1_000_000));
+
+  if (time instanceof Date) return BigInt(time.getTime()) * 1_000_000n;
+
+  if (Array.isArray(time)) {
+    const [sec, nano] = time;
+
+    return BigInt(Math.trunc(sec)) * 1_000_000_000n + BigInt(Math.trunc(nano));
+  }
+
+  return fallback();
+}
+
+class BuiltInSpan implements Span {
+  private readonly context: SpanContext;
+  private readonly parentSpanId?: string;
+  private readonly kind: number;
+  private readonly startUnixNano: bigint;
+  private readonly startPerf: number;
+  private readonly attributes = new Map<string, OtlpAnyValue>();
+  private readonly events: OtlpSpanEvent[] = [];
+  private readonly links: OtlpSpanLink[] = [];
+  private droppedAttributes = 0;
+  private droppedEvents = 0;
+  private droppedLinks = 0;
+  private status: OtlpSpanStatus = { code: SpanStatusCode.UNSET };
+  private name: string;
+  private ended = false;
+
+  constructor(
+    name: string,
+    options: SpanOptions,
+    parentSpanContext: SpanContext | undefined,
+    private readonly onEnd: (span: OtlpSpan) => void,
+  ) {
+    this.name = name;
+    this.kind = otlpSpanKind(options.kind);
+    const hasParent = Boolean(parentSpanContext && trace.isSpanContextValid(parentSpanContext));
+
+    this.context = {
+      traceId: hasParent ? parentSpanContext!.traceId : randomHex(16),
+      spanId: randomHex(8),
+      traceFlags: TraceFlags.SAMPLED,
+    };
+
+    if (hasParent) this.parentSpanId = parentSpanContext!.spanId;
+
+    this.startPerf = performance.now();
+    this.startUnixNano = timeInputToUnixNano(options.startTime, nowUnixNano);
+
+    if (options.attributes) this.setAttributes(options.attributes);
+
+    if (options.links) this.addLinks(options.links);
+  }
+
+  spanContext(): SpanContext {
+    return this.context;
+  }
+
+  setAttribute(key: string, value: AttributeValue): this {
+    if (this.ended) return this;
+    const encoded = encodeAnyValue(value);
+
+    if (!encoded) return this;
+
+    if (!this.attributes.has(key) && this.attributes.size >= MAX_ATTRIBUTES) {
+      this.droppedAttributes++;
+
+      return this;
+    }
+
+    this.attributes.set(key, encoded);
+
+    return this;
+  }
+
+  setAttributes(attributes: Attributes): this {
+    if (this.ended) return this;
+
+    for (const [key, value] of Object.entries(attributes)) {
+      if (value !== undefined) this.setAttribute(key, value);
+    }
+
+    return this;
+  }
+
+  addEvent(
+    name: string,
+    attributesOrStartTime?: Attributes | TimeInput,
+    startTime?: TimeInput,
+  ): this {
+    if (this.ended) return this;
+
+    if (this.events.length >= MAX_EVENTS) {
+      this.droppedEvents++;
+
+      return this;
+    }
+
+    let rawAttributes: Attributes | undefined;
+    let rawTime: TimeInput | undefined = startTime;
+
+    if (
+      attributesOrStartTime !== undefined &&
+      typeof attributesOrStartTime === "object" &&
+      !(attributesOrStartTime instanceof Date) &&
+      !Array.isArray(attributesOrStartTime)
+    ) {
+      rawAttributes = attributesOrStartTime;
+    } else if (attributesOrStartTime !== undefined && startTime === undefined) {
+      rawTime = attributesOrStartTime;
+    }
+
+    const { attributes, dropped } = encodeAttributes(rawAttributes);
+
+    const timeUnixNano = timeInputToUnixNano(rawTime, () => this.monotonicNowUnixNano());
+
+    const event: OtlpSpanEvent = {
+      timeUnixNano: timeUnixNano.toString(),
+      name,
+      attributes,
+    };
+
+    if (dropped > 0) event.droppedAttributesCount = dropped;
+    this.events.push(event);
+
+    return this;
+  }
+
+  addLink(link: Link): this {
+    if (this.ended) return this;
+
+    if (!trace.isSpanContextValid(link.context)) return this;
+
+    if (this.links.length >= MAX_LINKS) {
+      this.droppedLinks++;
+
+      return this;
+    }
+
+    const { attributes } = encodeAttributes(link.attributes);
+
+    const entry: OtlpSpanLink = {
+      traceId: link.context.traceId,
+      spanId: link.context.spanId,
+    };
+
+    if (attributes.length > 0) entry.attributes = attributes;
+    this.links.push(entry);
+
+    return this;
+  }
+
+  addLinks(links: Link[]): this {
+    for (const link of links) this.addLink(link);
+
+    return this;
+  }
+
+  setStatus(status: SpanStatus): this {
+    if (this.ended) return this;
+
+    this.status =
+      status.message !== undefined
+        ? { code: status.code, message: status.message }
+        : { code: status.code };
+
+    return this;
+  }
+
+  updateName(name: string): this {
+    if (!this.ended) this.name = name;
+
+    return this;
+  }
+
+  end(endTime?: TimeInput): void {
+    if (this.ended) return;
+    this.ended = true;
+
+    const endUnixNano = timeInputToUnixNano(endTime, () => this.monotonicNowUnixNano());
+
+    const safeEnd = endUnixNano < this.startUnixNano ? this.startUnixNano : endUnixNano;
+
+    const attributes: OtlpKeyValue[] = [];
+
+    for (const [key, value] of this.attributes) attributes.push({ key, value });
+
+    const record: OtlpSpan = {
+      traceId: this.context.traceId,
+      spanId: this.context.spanId,
+      ...(this.parentSpanId && { parentSpanId: this.parentSpanId }),
+      name: this.name,
+      kind: this.kind,
+      startTimeUnixNano: this.startUnixNano.toString(),
+      endTimeUnixNano: safeEnd.toString(),
+      attributes,
+      ...(this.droppedAttributes > 0 && { droppedAttributesCount: this.droppedAttributes }),
+      ...(this.events.length > 0 && { events: this.events }),
+      ...(this.droppedEvents > 0 && { droppedEventsCount: this.droppedEvents }),
+      ...(this.links.length > 0 && { links: this.links }),
+      ...(this.droppedLinks > 0 && { droppedLinksCount: this.droppedLinks }),
+      status: this.status,
+    };
+
+    this.onEnd(record);
+  }
+
+  isRecording(): boolean {
+    return !this.ended;
+  }
+
+  recordException(exception: Exception, time?: TimeInput): void {
+    if (this.ended) return;
+    const attributes: Attributes = {};
+
+    if (typeof exception === "string") {
+      attributes["exception.message"] = exception;
+    } else {
+      if (exception.name) attributes["exception.type"] = exception.name;
+
+      if (exception.message) attributes["exception.message"] = exception.message;
+    }
+
+    this.addEvent("exception", attributes, time);
+  }
+
+  private monotonicNowUnixNano(): bigint {
+    const elapsedNs = BigInt(
+      Math.max(0, Math.round((performance.now() - this.startPerf) * 1_000_000)),
+    );
+
+    return this.startUnixNano + elapsedNs;
+  }
+}
+
+type NodeProcessHooks = {
+  on?: (event: string, listener: () => void) => void;
+  off?: (event: string, listener: () => void) => void;
+};
+
+function processHooks(): NodeProcessHooks | undefined {
+  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+  return (globalThis as { process?: NodeProcessHooks }).process;
+}
+
+/**
+ * Minimal span recorder, batcher, and fire-and-forget OTLP/HTTP JSON sender for Beachside SDK
+ * spans. Never registered as a global OpenTelemetry provider.
+ */
+export class BuiltInTracer {
+  private readonly url: string;
+  private readonly token: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly batchSize: number;
+  private readonly flushIntervalMs: number;
+  private readonly timeoutMs: number;
+  private readonly queue: OtlpSpan[] = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private inFlight: Promise<void> | undefined;
+  private pendingFlush = false;
+  private disposed = false;
+  private readonly onBeforeExit: () => void;
+
+  constructor(options: BuiltInTracerOptions) {
+    this.url = tracesEndpoint(options.url ?? DEFAULT_OTLP_TRACES_URL);
+    this.token = options.token;
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
+    this.flushIntervalMs = Math.max(10, options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
+    this.timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_EXPORT_TIMEOUT_MS);
+
+    this.onBeforeExit = () => {
+      if (this.queue.length > 0 && !this.inFlight) void this.flush();
+    };
+
+    processHooks()?.on?.("beforeExit", this.onBeforeExit);
+  }
+
+  startSpan(name: string, options: SpanOptions = {}, parent?: Context): Span {
+    const parentSpanContext = parent ? trace.getSpanContext(parent) : undefined;
+
+    return new BuiltInSpan(name, options, parentSpanContext, (span) => {
+      this.enqueue(span);
+    });
+  }
+
+  /** Build an OTLP/HTTP JSON ExportTraceServiceRequest payload for the given spans. */
+  buildPayload(spans: OtlpSpan[]): OtlpExportTraceServiceRequest {
+    return {
+      resourceSpans: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "beachside" } },
+              { key: "telemetry.sdk.name", value: { stringValue: "beachside" } },
+              { key: "telemetry.sdk.version", value: { stringValue: packageMetadata.version } },
+              { key: "telemetry.sdk.language", value: { stringValue: "nodejs" } },
+            ],
+          },
+          scopeSpans: [
+            {
+              scope: {
+                name: "beachside",
+                version: packageMetadata.version,
+              },
+              spans,
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  /** Flush all queued spans; never throws. */
+  flush(): Promise<void> {
+    this.clearTimer();
+
+    if (this.queue.length === 0) return this.inFlight ?? Promise.resolve();
+
+    if (this.inFlight) {
+      this.pendingFlush = true;
+
+      return this.inFlight;
+    }
+
+    const work = this.drain().finally(() => {
+      this.inFlight = undefined;
+
+      if (this.pendingFlush || this.queue.length >= this.batchSize) {
+        this.pendingFlush = false;
+
+        if (this.queue.length > 0) void this.flush();
+      } else if (this.queue.length > 0 && !this.disposed) {
+        this.armTimer();
+      }
+    });
+
+    this.inFlight = work;
+
+    return work;
+  }
+
+  /** Detach exit hooks, stop timers, and trigger a fire-and-forget flush of remaining spans. */
+  dispose(): void {
+    if (!this.disposed) {
+      this.disposed = true;
+      this.clearTimer();
+      processHooks()?.off?.("beforeExit", this.onBeforeExit);
+    }
+
+    if (this.queue.length > 0) void this.flush();
+  }
+
+  private enqueue(span: OtlpSpan): void {
+    if (this.queue.length >= MAX_QUEUE_SIZE) this.queue.shift();
+    this.queue.push(span);
+
+    if (this.queue.length >= this.batchSize) {
+      void this.flush();
+
+      return;
+    }
+
+    if (!this.disposed) this.armTimer();
+  }
+
+  private armTimer(): void {
+    if (this.timer !== undefined) return;
+
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      void this.flush();
+    }, this.flushIntervalMs);
+
+    // Never keep the Node/Bun event loop alive waiting on a periodic flush timer.
+    if (typeof this.timer === "object" && "unref" in this.timer) this.timer.unref();
+  }
+
+  private clearTimer(): void {
+    if (this.timer === undefined) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private async drain(): Promise<void> {
+    while (this.queue.length > 0) {
+      const batch = this.queue.splice(0, this.batchSize);
+
+      try {
+        const body = JSON.stringify(this.buildPayload(batch));
+
+        const response = await this.fetchImpl(this.url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${this.token}`,
+          },
+          body,
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+
+        await response.body?.cancel?.().catch(() => undefined);
+      } catch {
+        // Fire-and-forget: export failures never throw, log, or slow operations.
+      }
+    }
+  }
+}
+
+/**
+ * Create a built-in tracer when `cloud.traces: true` or `BEACHSIDE_TRACES=1` is active and a
+ * token is available, unless tracing is explicitly disabled or an explicit provider is supplied.
+ */
+export function resolveBuiltInTracer(
+  cloud: false | BuiltInTracesConfig | undefined,
+  tracing: false | { tracerProvider?: unknown } | undefined,
+): BuiltInTracer | null {
+  if (tracing === false || (tracing && tracing.tracerProvider)) return null;
+
+  const config = cloud === false ? undefined : cloud;
+
+  if (config?.traces === false) return null;
+
+  const env = environment();
+
+  const enabled =
+    config?.traces === true || onValues.includes(env.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "");
+
+  if (!enabled) return null;
+
+  const token = config?.token ?? env.BEACHSIDE_TOKEN;
+
+  if (!token) return null;
+
+  return new BuiltInTracer({
+    url: config?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || DEFAULT_OTLP_TRACES_URL),
+    token,
+    ...(config?.fetch && { fetch: config.fetch }),
+  });
+}

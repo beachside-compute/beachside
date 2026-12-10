@@ -173,6 +173,30 @@ await client.close();
 
 To supply a provider directly, use `tracing: { tracerProvider }`. You must still configure a compatible async context manager to connect spans across asynchronous calls. A shared client reads the active context separately for each call. `client.close()` releases SDK resources; your application must flush and shut down its tracing provider. Disabling SDK tracing does not disable other instrumentation.
 
+## Beachside Cloud traces
+
+To send Beachside SDK and CLI operation and phase spans (`prepare`, `submit`, `wait`, `observe`) to Beachside Cloud without installing an OpenTelemetry SDK or exporter, set `BEACHSIDE_TRACES=1` alongside `BEACHSIDE_TOKEN`, or pass `cloud: { traces: true }` when connecting:
+
+```ts
+import { Beachside } from "beachside";
+import { daytonaAdapter } from "@beachside/daytona";
+
+const client = await Beachside.connect({
+  adapter: daytonaAdapter,
+  credentials: { apiKey: process.env.DAYTONA_API_KEY! },
+  config: { target: process.env.DAYTONA_TARGET ?? "us" },
+  cloud: { traces: true },
+});
+```
+
+```sh
+BEACHSIDE_TRACES=1 BEACHSIDE_TOKEN=bst_... node app.js
+```
+
+The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>`. Export is fire-and-forget: unreachable or failing endpoints never fail or slow an operation, and pending spans flush on `client.close()` or clean process exit.
+
+The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing, regardless of initialization order. Set `tracing: false` or `cloud: { traces: false }` to disable built-in traces even when `BEACHSIDE_TRACES=1` is set. Beachside's own spans follow the same privacy rules: no commands, file paths, output, prompts, or credentials are recorded.
+
 ## Metrics
 
 Beachside also records OpenTelemetry metrics. They use the application's meter provider in the same way spans use its tracer provider, and they are independent of tracing: you can turn on either one without the other. Metrics come from each measured call, not from spans, so trace sampling does not change them. With no meter provider registered, recording does nothing.
