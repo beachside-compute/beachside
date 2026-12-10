@@ -16,11 +16,6 @@ Pull requests opened with `GITHUB_TOKEN` do not start other workflows, so push t
 
 ## Setup
 
-It uses the review bot's secrets and variables (`FREESTYLE_API_KEY`, `BEACHSIDE_BROKER_URL`, `BEACHSIDE_BROKER_AUDIENCE`, `PR_REVIEW_GATEWAY`, `PR_REVIEW_MODEL`, `PR_REVIEW_GATEWAY_INTEGRATION`, `PR_REVIEW_DEBUG`) and skips itself while `BEACHSIDE_BROKER_URL` is empty. The broker policy has to trust this workflow for the gateway integration:
+It uses the review bot's secrets and variables (`FREESTYLE_API_KEY`, `BEACHSIDE_BROKER_URL`, `BEACHSIDE_BROKER_AUDIENCE`, `PR_REVIEW_GATEWAY`, `PR_REVIEW_MODEL`, `PR_REVIEW_GATEWAY_INTEGRATION`, `PR_REVIEW_DEBUG`) and skips itself while `BEACHSIDE_BROKER_URL` is empty.
 
-```sh
-beachside-broker workflow add beachside-compute/beachside changelog.yml kilo openrouter \
-  --event schedule --audience "$BEACHSIDE_BROKER_AUDIENCE"
-beachside-broker workflow add beachside-compute/beachside changelog.yml kilo openrouter \
-  --event workflow_dispatch --audience "$BEACHSIDE_BROKER_AUDIENCE"
-```
+The broker has to trust `changelog.yml` on the default branch for the `schedule` and `workflow_dispatch` events, with only the model gateway integration. On Beachside Cloud, add it under Credentials, GitHub Actions. On a self-hosted broker, add it to `githubActions` the same way as the [pull request review](../pr-review/README.md#2-trust-this-workflow).
