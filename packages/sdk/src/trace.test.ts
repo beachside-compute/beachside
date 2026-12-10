@@ -2,7 +2,12 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { defineAdapter, sandboxReference } from "@beachside/adapter";
 import { Beachside, Image } from "./index";
-import { DEFAULT_OTLP_ENDPOINT, generateTraceParent, restrictedNetworkWarning } from "./trace";
+import {
+  DEFAULT_CLOUD_URL,
+  DEFAULT_OTLP_ENDPOINT,
+  generateTraceParent,
+  restrictedNetworkWarning,
+} from "./trace";
 
 const orgToken = `bst_${"a".repeat(40)}`;
 const ingestToken = `bsi_${"t".repeat(40)}`;
@@ -163,7 +168,7 @@ test("create({ trace: true }) mints ingest token and injects three OTLP env vars
     config: {},
     credentials: {},
     cloud: {
-      url: "https://cloud.example.test",
+      url: DEFAULT_CLOUD_URL,
       token: orgToken,
       fetch: cloud.fetch,
       retries: 0,
@@ -202,7 +207,7 @@ test("exec({ trace: true }) injects three OTLP env vars once on buffered and str
     config: {},
     credentials: {},
     cloud: {
-      url: "https://cloud.example.test",
+      url: DEFAULT_CLOUD_URL,
       token: orgToken,
       fetch: cloud.fetch,
       retries: 0,
@@ -247,7 +252,7 @@ test("mint failure falls back untraced with a warning on create and exec", async
     config: {},
     credentials: {},
     cloud: {
-      url: "https://cloud.example.test",
+      url: DEFAULT_CLOUD_URL,
       token: orgToken,
       fetch: cloud.fetch,
       retries: 0,
@@ -280,7 +285,7 @@ test("create({ trace: true, network: 'blocked' }) warns that agent spans will be
     config: {},
     credentials: {},
     cloud: {
-      url: "https://cloud.example.test",
+      url: DEFAULT_CLOUD_URL,
       token: orgToken,
       fetch: cloud.fetch,
       retries: 0,
