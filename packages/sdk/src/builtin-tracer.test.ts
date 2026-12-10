@@ -1120,3 +1120,23 @@ test("BuiltInTracer handles epoch-ms and non-finite start/end times safely", asy
   expect(epochSpan?.endTimeUnixNano).toBe("1770000000173000000");
   expect(nonFiniteSpan?.startTimeUnixNano).toMatch(/^\d+$/);
 });
+
+test("BuiltInTracer normalizes base tracesUrl without /v1/traces", async () => {
+  const otlp = createOtlpStub();
+
+  const tracer = new BuiltInTracer({
+    url: "https://otlp.custom.example/",
+    token: "bst_custom_token",
+    fetch: otlp.fetchStub,
+    flushIntervalMs: 60_000,
+    batchSize: 100,
+  });
+
+  const span = tracer.startSpan("beachside.sandbox.create");
+  span.end();
+  await tracer.flush();
+  tracer.dispose();
+
+  expect(otlp.requests).toHaveLength(1);
+  expect(otlp.requests[0]!.url).toBe("https://otlp.custom.example/v1/traces");
+});

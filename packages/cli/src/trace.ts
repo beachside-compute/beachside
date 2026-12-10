@@ -192,13 +192,20 @@ export async function prepareTraceEnv(
   }
 }
 
-const activePreparedTrace = new AsyncLocalStorage<{ token: string; baseEndpoint: string }>();
+const DEFAULT_TRACE_TOKEN_TTL_SECONDS = 3600;
+
+const activePreparedTrace = new AsyncLocalStorage<{
+  token: string;
+  baseEndpoint: string;
+  ttlSeconds: number;
+}>();
 
 /**
  * Mint a short-lived trace ingest token and run `fn` inside a CLI root span recorded by the
  * built-in tracer so CLI/SDK operations, SDK phases, and guest spans share one joined trace.
- * When already inside an active `withPreparedTrace`, reuses the active token and nests a child
- * span on the same trace instead of minting a duplicate token.
+ * When already inside an active `withPreparedTrace`, reuses the active token (unless the inner
+ * call needs a longer TTL) and nests a child span on the same trace instead of minting a
+ * duplicate token.
  * Falls back to running `fn(null)` untraced with a warning when minting fails.
  */
 export async function withPreparedTrace<T>(
@@ -210,14 +217,30 @@ export async function withPreparedTrace<T>(
   const existing = activePreparedTrace.getStore();
 
   if (existing) {
+    let token = existing.token;
+    let baseEndpoint = existing.baseEndpoint;
+
+    if (options.ttlSeconds !== undefined && options.ttlSeconds > existing.ttlSeconds) {
+      const minted = await prepareTraceEnv(session, options);
+
+      if (minted) {
+        token = minted.OTEL_EXPORTER_OTLP_HEADERS.replace(/^Authorization=Bearer\s+/, "");
+        baseEndpoint = minted.OTEL_EXPORTER_OTLP_ENDPOINT;
+      }
+    } else {
+      const networkWarning = restrictedNetworkWarning(options.network);
+
+      if (networkWarning) session.ctx.out.note(`warning: ${networkWarning}`);
+    }
+
     return runWithBuiltInRootSpan(
       {
         name: spanName,
-        token: existing.token,
+        token,
         serviceName: "beachside-cli",
         ...(options.sandboxId && { sandboxId: options.sandboxId }),
       },
-      (traceparent) => fn(buildTraceEnv(existing.token, traceparent, existing.baseEndpoint)),
+      (traceparent) => fn(buildTraceEnv(token, traceparent, baseEndpoint)),
     );
   }
 
@@ -228,8 +251,9 @@ export async function withPreparedTrace<T>(
   const token = prepared.OTEL_EXPORTER_OTLP_HEADERS.replace(/^Authorization=Bearer\s+/, "");
   const baseEndpoint = prepared.OTEL_EXPORTER_OTLP_ENDPOINT;
   const url = `${baseEndpoint.replace(/\/+$/, "")}/v1/traces`;
+  const ttlSeconds = options.ttlSeconds ?? DEFAULT_TRACE_TOKEN_TTL_SECONDS;
 
-  return activePreparedTrace.run({ token, baseEndpoint }, () =>
+  return activePreparedTrace.run({ token, baseEndpoint, ttlSeconds }, () =>
     runWithBuiltInRootSpan(
       {
         name: spanName,

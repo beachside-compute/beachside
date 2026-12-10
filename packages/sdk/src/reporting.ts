@@ -506,6 +506,11 @@ export class StateClient {
 
   /** The org's id; a failed lookup is asked again by the next call. */
   orgId(signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted)
+      return Promise.reject(
+        new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"),
+      );
+
     const { org, findOrg } = this.options;
 
     // Run shared org lookup with the client-level signal so one caller's abort never cancels others.
@@ -536,6 +541,9 @@ export class StateClient {
   }
 
   private async bearer(signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted)
+      throw new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted");
+
     if (this.options.cacheToken === false) return this.options.token(signal);
 
     this.token ??= Promise.resolve()

@@ -18,6 +18,7 @@ import { BeachsideError } from "./resource";
 import type { SandboxReference } from "@beachside/adapter";
 import { z } from "zod";
 import type { AdapterSandbox } from "./adapter-direct";
+import { internalMethod } from "./observability";
 
 /**
  * Beachside Cloud sync for SDK sandboxes. On with an org API token (`token`, else
@@ -558,8 +559,7 @@ async function observeUsage(
   sync: CloudSync,
   region: string | undefined,
 ): Promise<SandboxUsage> {
-  const observed = await box
-    .inspect({ signal: AbortSignal.timeout(5000) })
+  const observed = await internalMethod(box.inspect)({ signal: AbortSignal.timeout(5000) })
     .then((info) => info.resources)
     .catch(() => null);
 

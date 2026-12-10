@@ -190,7 +190,8 @@ export async function runWithBuiltInRootSpan<T>(
   }
 
   const env = environment();
-  const url = options.url ?? (env.BEACHSIDE_TRACES_URL || DEFAULT_OTLP_TRACES_URL);
+  const envTracesUrl = env.BEACHSIDE_TRACES_URL?.trim() || undefined;
+  const url = options.url ?? envTracesUrl ?? DEFAULT_OTLP_TRACES_URL;
 
   const tracer = new BuiltInTracer({
     url,
@@ -253,10 +254,11 @@ function environment(): Record<string, string | undefined> {
 }
 
 function tracesEndpoint(value: string): string {
+  const trimmed = value.trim();
   let url: URL;
 
   try {
-    url = new URL(value);
+    url = new URL(trimmed);
   } catch {
     throw new BeachsideError("INVALID_ARGUMENT", `Beachside traces URL is not a URL: ${value}`);
   }
@@ -270,7 +272,9 @@ function tracesEndpoint(value: string): string {
     );
   }
 
-  return url.href;
+  const normalized = url.href.replace(/\/+$/, "");
+
+  return normalized.endsWith("/v1/traces") ? normalized : `${normalized}/v1/traces`;
 }
 
 function randomHex(byteLength: number): string {
@@ -921,7 +925,8 @@ export function resolveBuiltInTracer(
 
   if (!token && !resolveToken) return null;
 
-  const explicitTracesUrl = config?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
+  const explicitTracesUrl =
+    config?.tracesUrl?.trim() || env.BEACHSIDE_TRACES_URL?.trim() || undefined;
 
   if (!explicitTracesUrl) {
     // Never send a self-hosted control plane's org token to hosted otlp.beachside.sh implicitly.
