@@ -161,6 +161,34 @@ For large matrices, also cap parallel jobs with `strategy.max-parallel` below yo
 
 `run` and `exec` exit with the remote command's own code, so a failing test fails the step. When the CLI itself fails they exit 125, and a create refused for capacity exits 7. Other commands use the codes in the [command reference](/docs/cli/reference/). Add `--json` to any command for one machine-readable result on stdout.
 
+## See CI runs in Beachside Cloud
+
+To see CI sandboxes and traces in Beachside Cloud without storing a `BEACHSIDE_TOKEN` secret, grant the job OIDC permissions and trust the workflow in your org:
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: beachside-compute/beachside/actions/setup-beachside@main
+        with:
+          adapters: e2b
+          provider: e2b
+      - run: beachside run --push . --network internet -- sh -c 'npm ci && npm test'
+```
+
+1. **Trust the workflow in Beachside Cloud.** Add the repository and workflow under **GitHub Actions** on your org's **Credentials** page (see [GitHub Actions OIDC](/docs/cli/cloud/#github-actions-oidc-no-stored-secret)).
+2. **Run the workflow.** The CLI automatically exchanges the job's GitHub OIDC token for a short-lived Beachside Cloud workflow token (`bsw_…`) — no `BEACHSIDE_TOKEN` secret or `beachside login` step is required.
+3. **Inspect traces.** Every traced CLI command and sandbox run appears under **Operations → Traces** in [Beachside Cloud](https://cloud.beachsidecompute.com), with workflow and run provenance alongside your org's fleet.
+
+If you prefer to opt out of traces in CI while keeping OIDC fleet reporting, set `BEACHSIDE_TRACES=0` or pass `--no-trace` (see [Hosted tracing](/docs/cli/configuration/#hosted-tracing) and [Beachside Cloud traces](/docs/observability/#beachside-cloud-traces-nothing-to-install)).
+
 ## Other CI systems
 
 The action is a convenience; the CLI needs only Node.js, npm and credentials in the environment. On GitLab CI, for example:

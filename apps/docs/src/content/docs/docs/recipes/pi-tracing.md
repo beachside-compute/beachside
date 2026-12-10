@@ -70,7 +70,9 @@ To keep the OpenRouter key out of the run, use a [credential broker](/docs/crede
 
 ## Run Pi in a boxd sandbox with Beachside Cloud Traces
 
-With `BEACHSIDE_TOKEN` set, pass `--hosted` to send host, Beachside SDK, and Pi agent spans directly to Beachside Cloud (`https://otlp.beachside.sh`) with no Collector, Grafana stack, or tunnel:
+With `BEACHSIDE_TOKEN` set, Beachside Cloud tracing is **on by default**: in your own application, Beachside automatically exports SDK spans to `https://otlp.beachside.sh/v1/traces` and injects short-lived, write-only guest OTLP credentials (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT`) into sandboxes and commands — no Collector, Grafana stack, tunnel, or per-call `trace: true` flag required. Your org token never enters the sandbox.
+
+Because this example script registers its own OpenTelemetry provider on the host to record custom `sandbox.run` and `demo.verify` spans (and a host-registered OTel provider overrides Beachside's built-in Cloud tracer by default), pass `--hosted` to tell the script to export those host spans to `https://otlp.beachside.sh/v1/traces` and forward Cloud ingest credentials to Pi:
 
 ```sh
 BEACHSIDE_TOKEN=bst_... BOXD_ORG=your-org \
@@ -78,7 +80,7 @@ BEACHSIDE_TOKEN=bst_... BOXD_ORG=your-org \
   examples/pi-tracing/boxd.ts --hosted --openrouter
 ```
 
-In `--hosted` mode, the host exports its own spans and Beachside SDK spans to `https://otlp.beachside.sh/v1/traces` with `BEACHSIDE_TOKEN`. When running Pi inside the sandbox, `sandbox.exec({ ..., trace: true })` asks Beachside Cloud for a write-only trace ingest token and injects `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into the guest command so your org token never enters the sandbox. Boxd's network allowlist automatically includes `otlp.beachside.sh`. Open **Operations → Traces** in Beachside Cloud and search for the printed trace ID.
+Boxd's network allowlist automatically includes `otlp.beachside.sh`. Open **Operations → Traces** in Beachside Cloud and search for the printed trace ID. See [Beachside Cloud traces](/docs/observability/#beachside-cloud-traces-nothing-to-install) for using default-on Cloud traces in your own app.
 
 ## Run Pi in a boxd sandbox
 

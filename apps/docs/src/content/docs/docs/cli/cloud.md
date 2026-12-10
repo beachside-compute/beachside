@@ -132,7 +132,7 @@ To require Beachside Cloud state (and fail rather than falling back to local fil
 
 ## Traces
 
-When signed in to Beachside Cloud, tracing is enabled by default for sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `inspect`, `suspend`, `resume`, `cp`, `push`, `cat`, `setup`, `snapshot create`, `gc`): the CLI records CLI/SDK traces and injects short-lived OTLP ingest credentials into sandboxes and commands. Pass `--no-trace`, set `BEACHSIDE_TRACES=0`, or set **Defaults → Trace sandboxes by default** to **Off** in Beachside Cloud to opt out. See [Hosted tracing](/docs/cli/configuration/#hosted-tracing) and [Observability](/docs/observability/#beachside-cloud-traces) for precedence and agent span correlation.
+When signed in to Beachside Cloud, tracing is enabled by default for sandbox commands: the CLI records CLI/SDK traces to **Operations → Traces** and injects short-lived OTLP ingest credentials into sandboxes and commands. Pass `--no-trace`, set `BEACHSIDE_TRACES=0`, or set **Defaults → Trace sandboxes by default** to **Off** in Beachside Cloud to opt out. See [Hosted tracing](/docs/cli/configuration/#hosted-tracing) for the full list of traced commands and precedence rules, and [Observability](/docs/observability/#beachside-cloud-traces-nothing-to-install) for SDK setup and agent span correlation.
 
 ## Sign out
 
