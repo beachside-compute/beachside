@@ -839,7 +839,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
 
   if (traceOnCreate && !supportsCreateEnv) {
     session.ctx.out.note(
-      `warning: tracing skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+      `warning: sandbox-wide trace env skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
     );
   }
 
@@ -1091,7 +1091,9 @@ export async function onSandbox<T>(
     }
   };
 
-  return traceSpan ? withSandboxTrace(session, traceSpan, target.record, run) : run();
+  return traceSpan
+    ? withSandboxTrace(session, traceSpan, target.record, run, { remoteOrgConfig: !target.cached })
+    : run();
 }
 
 function providerNotFound(cause: unknown): boolean {
@@ -2078,7 +2080,7 @@ function cacheCapture(
 
     if (traceOnRestore && !supportsCreateEnv) {
       out.note(
-        `warning: tracing skipped on create — ${caching.profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+        `warning: sandbox-wide trace env skipped on create — ${caching.profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
       );
     }
 
@@ -3569,6 +3571,8 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
   const tree = pushPath ? await pushTree(session, flags, pushPath) : undefined;
 
   request.ifNotExists = false;
+  // Capture the caller's trace flag before prepareCaching/createCached may defer it on a cache build.
+  const runTraceFlag = request.trace;
 
   const caching = await prepareCaching(session, request, setup);
   const created = await createCached(session, request, caching);
@@ -3587,7 +3591,7 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
     .profileNamed(created.record.profile, created.record.provider)
     .catch(() => undefined);
 
-  const traceRun = await shouldTrace(session, request.trace, runProfile);
+  const traceRun = await shouldTrace(session, runTraceFlag, runProfile);
 
   const runBody = async (traceEnv: TraceEnv | null) => {
     const execInputWithTrace = traceEnv ? { ...input, env: { ...input.env, ...traceEnv } } : input;

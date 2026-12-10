@@ -893,7 +893,7 @@ test("processes.start instruments handle.wait as beachside.process.wait under th
   expect(waitSpans[0]!.parentSpanId).toBe(root!.spanId);
 });
 
-test("BuiltInTracer.flush waits for spans queued while an earlier flush is in flight", async () => {
+test("BuiltInTracer.flush waits for follow-up drain when an earlier flush is in flight", async () => {
   let markFirstEntered!: () => void;
 
   const firstEntered = new Promise<void>((resolve) => {
@@ -901,25 +901,30 @@ test("BuiltInTracer.flush waits for spans queued while an earlier flush is in fl
   });
 
   let releaseFirst: (() => void) | undefined;
-  let blockNext = true;
+  let calls = 0;
   const exported: string[] = [];
 
   const fetchStub: typeof fetch = Object.assign(
     async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      calls++;
+
+      // First export fails after blocking so its drain() exits with progressed=false; only the
+      // chained follow-up flush() can export the queued spans on the second call.
+      if (calls === 1) {
+        markFirstEntered();
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+
+        return new Response("error", { status: 500 });
+      }
+
       // SAFETY: The stub only receives OTLP/HTTP JSON payloads produced by BuiltInTracer.
       const payload = JSON.parse(String(init?.body ?? "{}")) as OtlpExportTraceServiceRequest;
 
       const names = payload.resourceSpans.flatMap((rs) =>
         rs.scopeSpans.flatMap((ss) => ss.spans.map((s) => s.name)),
       );
-
-      if (blockNext) {
-        blockNext = false;
-        markFirstEntered();
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        });
-      }
 
       exported.push(...names);
 
@@ -947,8 +952,10 @@ test("BuiltInTracer.flush waits for spans queued while an earlier flush is in fl
   const secondFlush = tracer.flush();
 
   releaseFirst!();
-  await Promise.all([firstFlush, secondFlush]);
+  await secondFlush;
+  await firstFlush;
 
-  expect(exported).toEqual(["beachside.first", "beachside.second"]);
+  expect(calls).toBe(2);
+  expect(exported).toEqual(["beachside.second"]);
   tracer.dispose();
 });
