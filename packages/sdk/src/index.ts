@@ -19,7 +19,7 @@ export type {
   ExecOptions,
 } from "./processes";
 
-export { runWithBuiltInRootSpan } from "./builtin-tracer";
+export { noteBuiltInRootSandboxId, runWithBuiltInRootSpan } from "./builtin-tracer";
 
 export {
   AdapterDirectClient,

@@ -139,21 +139,21 @@ References also work in a provider's environment variable, for example `E2B_API_
 
 ## Hosted tracing
 
-Pass `--trace` (or set `BEACHSIDE_TRACES=1`) on sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `inspect`, `suspend`, `resume`, `cp`, `push`, `cat`, `setup`) to record CLI and SDK operation spans to Beachside Cloud (`snapshot create` and `gc` also emit traces when enabled via `BEACHSIDE_TRACES=1`, config, or org defaults). On `create`, `exec`, `sh`, and `run`, the CLI also mints a short-lived, write-only trace ingest token and injects three OpenTelemetry environment variables into the sandbox or command so guest agent spans join the same trace:
+When signed in to Beachside Cloud, tracing is **on by default** for sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `inspect`, `suspend`, `resume`, `cp`, `push`, `cat`, `setup`, `snapshot create`, `gc`). On `create`, `exec`, `sh`, and `run`, the CLI also mints a short-lived, write-only trace ingest token and injects three OpenTelemetry environment variables into the sandbox or command so guest agent spans join the same trace:
 
 - `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.beachside.sh` (or the base endpoint from `BEACHSIDE_TRACES_URL`)
 - `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>`
 - `TRACEPARENT=<w3c traceparent>`
 
-Your org token never enters the sandbox. To turn tracing on by default, set `BEACHSIDE_TRACES=1` or set `"trace": true` in `beachside.json`, on a profile, or in your org's Defaults in Beachside Cloud. Precedence from highest to lowest is:
+Your org token never enters the sandbox. When signed out, tracing defaults to off. To opt out (or override an org default), precedence from highest to lowest is:
 
 1. `--trace` or `--no-trace` on the command line (`--no-trace` turns tracing off for one command)
 2. `BEACHSIDE_TRACES` (`1`/`true`/`on`/`yes` or `0`/`false`/`off`/`no`)
 3. The selected profile's `trace` setting
 4. Top-level `trace` in `beachside.json`
-5. Your org's Defaults `trace` setting
+5. Your org's Defaults `trace` setting in Beachside Cloud (`On` by default when signed in; set to `Off` to disable org-wide)
 
-If Beachside Cloud cannot mint an ingest token (or you are not signed in), the command prints a warning and still runs untraced. If the sandbox uses a restricted network (such as `--network blocked`), the CLI warns that agent spans will be lost unless `otlp.beachside.sh` is allowed.
+When `--trace` or `BEACHSIDE_TRACES=1` is passed explicitly and Beachside Cloud cannot mint an ingest token (or you are not signed in), the command prints a warning and still runs untraced; on restricted networks (such as `--network blocked`), it also warns that agent spans will be lost unless `otlp.beachside.sh` is allowed.
 
 ## Image builds
 

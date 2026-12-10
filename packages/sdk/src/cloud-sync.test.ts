@@ -252,6 +252,7 @@ function connect(
     config,
     credentials: {},
     cloud: cloud && {
+      traces: false,
       ...cloud,
       timeoutMs: 200,
       fetch: cloudFetch,

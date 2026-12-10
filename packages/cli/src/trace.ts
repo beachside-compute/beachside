@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { runWithBuiltInRootSpan } from "beachside";
+import { noteBuiltInRootSandboxId, runWithBuiltInRootSpan } from "beachside";
 import {
   buildTraceEnv,
   cloudCause,
@@ -62,7 +62,7 @@ function envTraceSetting(env: Record<string, string | undefined>): boolean | und
 
 /**
  * Pure precedence resolver for hosted tracing:
- * CLI flag (`--trace` / `--no-trace`) > `BEACHSIDE_TRACES` env > profile `trace` > `beachside.json` `trace` > org Defaults `trace` > false.
+ * CLI flag (`--trace` / `--no-trace`) > `BEACHSIDE_TRACES` env > profile `trace` > `beachside.json` `trace` > org Defaults `trace` (defaults to `true` when signed in) > false.
  */
 export function resolveTraceSetting(input: {
   flag?: boolean;
@@ -81,10 +81,30 @@ export function resolveTraceSetting(input: {
 
   if (input.config.value.trace !== undefined) return input.config.value.trace;
 
-  if (input.org?.status === "loaded" && input.org.bundle.settings.body.trace != null)
-    return input.org.bundle.settings.body.trace;
+  if (input.org?.status === "loaded") return input.org.bundle.settings.body.trace !== false;
 
   return false;
+}
+
+/** Whether tracing was explicitly requested locally (flag, env, profile, or `beachside.json`). */
+export async function isExplicitTrace(
+  session: Session,
+  flag: boolean | undefined,
+  profile?: { trace?: boolean } | null,
+): Promise<boolean> {
+  if (flag === true) return true;
+
+  if (flag === false) return false;
+
+  const fromEnv = envTraceSetting(session.ctx.env);
+
+  if (fromEnv !== undefined) return fromEnv;
+
+  if (profile?.trace !== undefined) return profile.trace;
+
+  const config = await session.config();
+
+  return config.value.trace === true;
 }
 
 /**
@@ -125,9 +145,10 @@ export async function shouldTrace(
  */
 export async function prepareTraceEnv(
   session: Session,
-  options: { sandboxId?: string; ttlSeconds?: number; network?: string } = {},
+  options: { sandboxId?: string; ttlSeconds?: number; network?: string; explicit?: boolean } = {},
 ): Promise<TraceEnv | null> {
   const { out, signal } = session.ctx;
+  const explicit = options.explicit ?? true;
 
   const endpoints = resolveTraceEndpoints({
     tracesUrl: session.ctx.env.BEACHSIDE_TRACES_URL,
@@ -135,33 +156,39 @@ export async function prepareTraceEnv(
   });
 
   if (!endpoints) {
-    out.note(
-      "warning: tracing skipped — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; running untraced",
-    );
+    if (explicit) {
+      out.note(
+        "warning: tracing skipped — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; running untraced",
+      );
+    }
 
     return null;
   }
 
   const networkWarning = restrictedNetworkWarning(options.network);
 
-  if (networkWarning) out.note(`warning: ${networkWarning}`);
+  if (networkWarning && explicit) out.note(`warning: ${networkWarning}`);
 
   let client;
 
   try {
     client = await cloudStateClient(session);
   } catch (cause) {
-    out.note(
-      `warning: tracing skipped — could not authenticate with Beachside Cloud (${describeError(cause).message}); running untraced`,
-    );
+    if (explicit) {
+      out.note(
+        `warning: tracing skipped — could not authenticate with Beachside Cloud (${describeError(cause).message}); running untraced`,
+      );
+    }
 
     return null;
   }
 
   if (!client) {
-    out.note(
-      "warning: tracing skipped — not signed in to Beachside Cloud (run `beachside login` or set BEACHSIDE_TOKEN); running untraced",
-    );
+    if (explicit) {
+      out.note(
+        "warning: tracing skipped — not signed in to Beachside Cloud (run `beachside login` or set BEACHSIDE_TOKEN); running untraced",
+      );
+    }
 
     return null;
   }
@@ -181,12 +208,14 @@ export async function prepareTraceEnv(
 
     return buildTraceEnv(minted.token, traceparent, endpoints.baseEndpoint);
   } catch (cause) {
-    const reason =
-      cause instanceof StateClientError ? cloudCause(cause) : describeError(cause).message;
+    if (explicit) {
+      const reason =
+        cause instanceof StateClientError ? cloudCause(cause) : describeError(cause).message;
 
-    out.note(
-      `warning: tracing skipped — could not mint trace ingest token (${reason}); running untraced`,
-    );
+      out.note(
+        `warning: tracing skipped — could not mint trace ingest token (${reason}); running untraced`,
+      );
+    }
 
     return null;
   }
@@ -195,10 +224,17 @@ export async function prepareTraceEnv(
 const DEFAULT_TRACE_TOKEN_TTL_SECONDS = 3600;
 
 const activePreparedTrace = new AsyncLocalStorage<{
+  spanName: string;
   token: string;
   baseEndpoint: string;
   ttlSeconds: number;
+  traceparent: string;
 }>();
+
+/** Stamp `beachside.sandbox.id` onto the active CLI root span once the sandbox id is known. */
+export function notePreparedTraceSandboxId(sandboxId: string | undefined): void {
+  noteBuiltInRootSandboxId(sandboxId);
+}
 
 /**
  * Mint a short-lived trace ingest token and run `fn` inside a CLI root span recorded by the
@@ -211,10 +247,11 @@ const activePreparedTrace = new AsyncLocalStorage<{
 export async function withPreparedTrace<T>(
   session: Session,
   spanName: string,
-  options: { sandboxId?: string; ttlSeconds?: number; network?: string },
+  options: { sandboxId?: string; ttlSeconds?: number; network?: string; explicit?: boolean },
   fn: (traceEnv: TraceEnv | null) => Promise<T>,
 ): Promise<T> {
   const existing = activePreparedTrace.getStore();
+  const explicit = options.explicit ?? true;
 
   if (existing) {
     let token = existing.token;
@@ -227,10 +264,16 @@ export async function withPreparedTrace<T>(
         token = minted.OTEL_EXPORTER_OTLP_HEADERS.replace(/^Authorization=Bearer\s+/, "");
         baseEndpoint = minted.OTEL_EXPORTER_OTLP_ENDPOINT;
       }
-    } else {
+    } else if (explicit) {
       const networkWarning = restrictedNetworkWarning(options.network);
 
       if (networkWarning) session.ctx.out.note(`warning: ${networkWarning}`);
+    }
+
+    if (existing.spanName === spanName) {
+      if (options.sandboxId) noteBuiltInRootSandboxId(options.sandboxId);
+
+      return fn(buildTraceEnv(token, existing.traceparent, baseEndpoint));
     }
 
     return runWithBuiltInRootSpan(
@@ -253,17 +296,18 @@ export async function withPreparedTrace<T>(
   const url = `${baseEndpoint.replace(/\/+$/, "")}/v1/traces`;
   const ttlSeconds = options.ttlSeconds ?? DEFAULT_TRACE_TOKEN_TTL_SECONDS;
 
-  return activePreparedTrace.run({ token, baseEndpoint, ttlSeconds }, () =>
-    runWithBuiltInRootSpan(
-      {
-        name: spanName,
-        token,
-        url,
-        serviceName: "beachside-cli",
-        ...(options.sandboxId && { sandboxId: options.sandboxId }),
-      },
-      (traceparent) => fn(buildTraceEnv(token, traceparent, baseEndpoint)),
-    ),
+  return runWithBuiltInRootSpan(
+    {
+      name: spanName,
+      token,
+      url,
+      serviceName: "beachside-cli",
+      ...(options.sandboxId && { sandboxId: options.sandboxId }),
+    },
+    (traceparent) =>
+      activePreparedTrace.run({ spanName, token, baseEndpoint, ttlSeconds, traceparent }, () =>
+        fn(buildTraceEnv(token, traceparent, baseEndpoint)),
+      ),
   );
 }
 
@@ -284,7 +328,12 @@ export async function withSandboxTrace<T>(
 
   if (!(await shouldTrace(session, options.flag, profile, options))) return fn();
 
-  return withPreparedTrace(session, spanName, { sandboxId: record.cloudId ?? record.id }, () =>
-    fn(),
+  const explicit = await isExplicitTrace(session, options.flag, profile);
+
+  return withPreparedTrace(
+    session,
+    spanName,
+    { sandboxId: record.cloudId ?? record.id, explicit },
+    () => fn(),
   );
 }

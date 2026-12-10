@@ -1140,3 +1140,98 @@ test("BuiltInTracer normalizes base tracesUrl without /v1/traces", async () => {
   expect(otlp.requests).toHaveLength(1);
   expect(otlp.requests[0]!.url).toBe("https://otlp.custom.example/v1/traces");
 });
+
+test("default-on Cloud tracing exports spans on client.close() without BEACHSIDE_TRACES=1 and honors opt-outs", async () => {
+  const otlp = createOtlpStub();
+
+  const makeCloudFetch = (traceDefault?: boolean): typeof fetch =>
+    Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+
+        if (url.includes("/v1/traces")) return otlp.fetchStub(input, init);
+
+        if (url.endsWith("/api/token")) {
+          return Response.json({
+            org: { id: "org_default_on", slug: "default-on", name: "Default On" },
+            role: "developer",
+            name: "ci",
+            ...(traceDefault !== undefined && { traceDefault }),
+          });
+        }
+
+        if (url.includes("/traces/tokens")) {
+          return Response.json(
+            {
+              id: "trc_1",
+              token: "bsi_default_on_token",
+              sandboxId: "sbx_00000000000000000001",
+              expiresAt: "2030-01-01T00:00:00.000Z",
+            },
+            { status: 201 },
+          );
+        }
+
+        if ((init?.method ?? "GET").toUpperCase() === "DELETE")
+          return new Response(null, { status: 204 });
+
+        return Response.json({ id: "sbx_00000000000000000001", version: "v1" }, { status: 201 });
+      },
+      { preconnect: () => {} },
+    );
+
+  // 1. Default-on: BEACHSIDE_TOKEN alone (no BEACHSIDE_TRACES=1) exports spans and flushes before close() resolves.
+  const client = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      token: "bst_default_on",
+      fetch: makeCloudFetch(true),
+    },
+  });
+
+  const box = await client.sandboxes.create({ environment: Image.prepared("alpine") });
+  await box.destroy();
+  await client.close();
+
+  // No waitForSpans() needed — await client.close() flushes queued spans before resolving.
+  expect(otlp.allSpans().some((s) => s.name === "beachside.sandbox.create")).toBe(true);
+  expect(otlp.allSpans().some((s) => s.name === "beachside.sandbox.destroy")).toBe(true);
+
+  const countAfterDefaultOn = otlp.requests.length;
+
+  // 2. Org Defaults.trace = false suppresses default-on export.
+  const orgOffClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      token: "bst_org_off",
+      fetch: makeCloudFetch(false),
+    },
+  });
+
+  const box2 = await orgOffClient.sandboxes.create({ environment: Image.prepared("alpine") });
+  await box2.destroy();
+  await orgOffClient.close();
+  expect(otlp.requests.length).toBe(countAfterDefaultOn);
+
+  // 3. BEACHSIDE_TRACES=0 suppresses default-on export.
+  process.env.BEACHSIDE_TRACES = "0";
+
+  const envOffClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      token: "bst_env_off",
+      fetch: makeCloudFetch(true),
+    },
+  });
+
+  const box3 = await envOffClient.sandboxes.create({ environment: Image.prepared("alpine") });
+  await box3.destroy();
+  await envOffClient.close();
+  expect(otlp.requests.length).toBe(countAfterDefaultOn);
+});

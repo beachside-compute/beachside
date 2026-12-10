@@ -324,6 +324,7 @@ export type TokenInfo = {
   role: string;
   name: string;
   workflow?: z.infer<typeof WorkflowTokenInfo>;
+  traceDefault?: boolean;
 };
 
 const TokenInfo = z.object({
@@ -331,6 +332,7 @@ const TokenInfo = z.object({
   role: z.string(),
   name: z.string(),
   workflow: WorkflowTokenInfo.optional(),
+  traceDefault: z.boolean().optional(),
 });
 
 export const TraceIngestToken = z.object({
@@ -912,6 +914,7 @@ const GitHubOidcExchangeResponse = z.object({
     event: z.string(),
     runId: z.string(),
   }),
+  traceDefault: z.boolean().optional(),
 });
 
 export type GitHubOidcExchangeResult = z.infer<typeof GitHubOidcExchangeResponse>;

@@ -50,7 +50,9 @@ export type CloudSyncOptions = {
   onTraceWarning?: (message: string) => void;
   /**
    * Send Beachside SDK operation and phase spans to Beachside Cloud (`otlp.beachside.sh`) when
-   * no application OpenTelemetry tracer provider is registered. Defaults to `BEACHSIDE_TRACES=1`.
+   * no application OpenTelemetry tracer provider is registered. Defaults to `true` when Beachside
+   * Cloud is enabled (subject to the org's default trace setting); set `false` or
+   * `BEACHSIDE_TRACES=0` to turn off.
    */
   traces?: boolean;
   /** OTLP traces endpoint override; defaults to `BEACHSIDE_TRACES_URL`, then `https://otlp.beachside.sh/v1/traces`. */
@@ -125,11 +127,21 @@ export const RequestedConfig = z.looseObject({
   region: z.string().optional().catch(undefined),
 });
 
+type CachedTraceToken = {
+  id: string;
+  token: string;
+  sandboxId: string | null;
+  expiresAt: string;
+  expiresAtMs: number;
+};
+
 /** Register-first creates, confirms and deletes after destroy, with updates kept in memory. */
 export class CloudSync {
   private readonly pending = new Map<string, Pending>();
   readonly tracked = new Map<string, Tracked>();
+  private readonly traceTokens = new Map<string, CachedTraceToken>();
   private oidcState: "pending" | "active" | "disabled";
+  private orgTraceDefault: boolean | undefined;
   /** The size and region the connection's config asks for; reported when the sandbox's own are unknown. */
   requested?: Requested;
 
@@ -141,13 +153,70 @@ export class CloudSync {
     private readonly onTraceWarning?: (message: string) => void,
     readonly cloudUrl?: string,
     readonly tracesUrl?: string,
+    private readonly loadTokenTraceDefault?: (signal?: AbortSignal) => Promise<boolean>,
   ) {
     this.oidcState = oidc && !oidc.explicit ? "pending" : "active";
   }
 
-  /** Drop in-memory tracked sandbox references when the owning client closes. */
+  /** Drop in-memory tracked sandbox references and cached trace tokens when the owning client closes. */
   clearTracked(): void {
     this.tracked.clear();
+    this.traceTokens.clear();
+  }
+
+  /** Evict a cached sandbox-scoped trace ingest token after the sandbox is destroyed. */
+  evictTraceToken(sandboxId: string | undefined): void {
+    if (sandboxId) this.traceTokens.delete(sandboxId);
+  }
+
+  /**
+   * Whether the org's default trace setting allows default-on tracing. Returns `false` when the
+   * org explicitly disabled tracing (`Defaults.trace = false`) or implicit GitHub Actions OIDC
+   * auto-detection found the workflow untrusted.
+   */
+  async isOrgTracingEnabled(signal?: AbortSignal): Promise<boolean> {
+    if (this.oidcState === "disabled") return false;
+
+    if (this.orgTraceDefault !== undefined) return this.orgTraceDefault;
+
+    if (this.oidc) {
+      const peeked = this.oidc.provider.peek();
+
+      if (peeked) {
+        this.orgTraceDefault = peeked.traceDefault !== false;
+
+        return this.orgTraceDefault;
+      }
+
+      try {
+        const exchanged = await this.oidc.provider.exchange(signal);
+
+        if (this.oidcState === "pending") this.oidcState = "active";
+        this.orgTraceDefault = exchanged.traceDefault !== false;
+
+        return this.orgTraceDefault;
+      } catch (cause) {
+        if (isGitHubOidcNotTrustedError(cause)) {
+          this.oidcState = "disabled";
+
+          return false;
+        }
+
+        return true;
+      }
+    }
+
+    if (this.loadTokenTraceDefault) {
+      try {
+        this.orgTraceDefault = await this.loadTokenTraceDefault(signal);
+
+        return this.orgTraceDefault;
+      } catch {
+        return true;
+      }
+    }
+
+    return true;
   }
 
   /** Report a trace warning without failing the sandbox operation. */
@@ -160,8 +229,9 @@ export class CloudSync {
   }
 
   /**
-   * Mints a write-only trace ingest token for a sandbox or command. Returns `null` when implicit
-   * GitHub Actions OIDC auto-detection finds that the workflow is not trusted by Beachside Cloud.
+   * Mints a write-only trace ingest token for a sandbox or command, caching valid tokens per
+   * sandbox for the lifetime of this connection. Returns `null` when implicit GitHub Actions OIDC
+   * auto-detection finds that the workflow is not trusted by Beachside Cloud.
    */
   async mintTraceToken(
     input: { sandboxId?: string; ttlSeconds?: number } = {},
@@ -169,10 +239,29 @@ export class CloudSync {
   ) {
     if (this.oidcState === "disabled") return null;
 
+    const cacheKey = input.sandboxId ?? "__org__";
+    const cached = this.traceTokens.get(cacheKey);
+    const now = Date.now();
+
+    if (
+      cached &&
+      now < cached.expiresAtMs - 60_000 &&
+      (input.ttlSeconds === undefined ||
+        cached.expiresAtMs - now >= input.ttlSeconds * 1000 - 60_000)
+    ) {
+      return {
+        id: cached.id,
+        token: cached.token,
+        sandboxId: cached.sandboxId,
+        expiresAt: cached.expiresAt,
+      };
+    }
+
     if (this.oidc && this.oidcState === "pending") {
       try {
-        await this.oidc.provider.exchange(signal);
+        const exchanged = await this.oidc.provider.exchange(signal);
         this.oidcState = "active";
+        this.orgTraceDefault = exchanged.traceDefault !== false;
       } catch (cause) {
         if (isGitHubOidcNotTrustedError(cause)) {
           this.oidcState = "disabled";
@@ -184,7 +273,20 @@ export class CloudSync {
       }
     }
 
-    return this.client.mintTraceToken(input, signal ? { signal } : undefined);
+    const minted = await this.client.mintTraceToken(input, signal ? { signal } : undefined);
+    const expiresAtMs = Date.parse(minted.expiresAt);
+
+    if (Number.isFinite(expiresAtMs)) {
+      this.traceTokens.set(cacheKey, {
+        id: minted.id,
+        token: minted.token,
+        sandboxId: minted.sandboxId,
+        expiresAt: minted.expiresAt,
+        expiresAtMs,
+      });
+    }
+
+    return minted;
   }
 
   /** Held updates, by ref; resent with this connection's next cloud call. */
@@ -410,9 +512,24 @@ export function cloudSync(
     const { retries, timeoutMs } = validateRetryOptions();
     const url = cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
 
+    let tokenInfoPromise: Promise<Awaited<ReturnType<StateClient["tokenInfo"]>>> | undefined;
+
+    const loadTokenInfo = (callSignal?: AbortSignal) => {
+      if (!tokenInfoPromise) {
+        tokenInfoPromise = client
+          .tokenInfo(callSignal ? { signal: callSignal } : undefined)
+          .catch((cause) => {
+            tokenInfoPromise = undefined;
+            throw cause;
+          });
+      }
+
+      return tokenInfoPromise;
+    };
+
     const client: StateClient = new StateClient({
       url,
-      findOrg: async () => (await client.tokenInfo()).org.id,
+      findOrg: async (callSignal) => (await loadTokenInfo(callSignal)).org.id,
       token: () => token,
       retry: { attempts: retries + 1, timeoutMs },
       ...(option?.onRetry && { onRetry: option.onRetry }),
@@ -428,6 +545,7 @@ export function cloudSync(
       option?.onTraceWarning,
       url,
       configuredTracesUrl,
+      async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
     );
   }
 
@@ -583,6 +701,7 @@ export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
 
   if (key) sync.tracked.delete(key);
   else trackedHandles.delete(box);
+  entry.sync.evictTraceToken(entry.id);
   await entry.sync.removed(entry.ref, entry.name);
 }
 

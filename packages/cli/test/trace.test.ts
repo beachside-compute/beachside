@@ -235,7 +235,7 @@ async function runCli(
   return { stdout, stderr, exitCode };
 }
 
-test("resolveTraceSetting enforces flag > profile > beachside.json > org default > false", () => {
+test("resolveTraceSetting enforces flag > env > profile > beachside.json > org default (default-on when signed in) > false", () => {
   const config = (trace?: boolean): LoadedConfig => ({
     path: "/tmp/beachside.json",
     dir: "/tmp",
@@ -264,7 +264,10 @@ test("resolveTraceSetting enforces flag > profile > beachside.json > org default
     },
   });
 
-  expect(resolveTraceSetting({ config: config(), org: org(null) })).toBe(false);
+  // Signed-out defaults to false; signed-in with unset org default defaults to true; org false opts out.
+  expect(resolveTraceSetting({ config: config() })).toBe(false);
+  expect(resolveTraceSetting({ config: config(), org: org(null) })).toBe(true);
+  expect(resolveTraceSetting({ config: config(), org: org(false) })).toBe(false);
   expect(resolveTraceSetting({ config: config(), org: org(true) })).toBe(true);
   expect(resolveTraceSetting({ config: config(false), org: org(true) })).toBe(false);
   expect(resolveTraceSetting({ config: config(true), org: org(false) })).toBe(true);
@@ -318,6 +321,7 @@ test("resolveTraceSetting enforces flag > profile > beachside.json > org default
 });
 
 test("create --trace and exec --trace inject three OTLP env vars and never leak the org token", async () => {
+  orgTraceDefault = false;
   const configPath = await writeConfig();
 
   const created = await runCli(
@@ -367,7 +371,7 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
   expect(suppressedExec.exitCode).toBe(0);
   expect(suppressedExec.stdout).toBe("true|||");
 
-  // Now exec --trace on a sandbox created without tracing.
+  // Now exec --trace on a sandbox created without tracing (orgTraceDefault is false).
   const plain = await runCli(
     ["create", "--name", "plain-box", "--prepared", "fake-starter"],
     configPath,
@@ -680,6 +684,10 @@ test("create, exec, and rm export CLI root spans with process.wait and sandbox l
 
     const runRoot = spans.find((s) => s.name === "beachside.cli.run");
 
+    const runCreate = spans.find(
+      (s) => s.name === "beachside.cli.create" && s.parentSpanId === runRoot?.spanId,
+    );
+
     const runExec = spans.find(
       (s) => s.name === "beachside.exec" && s.parentSpanId === runRoot?.spanId,
     );
@@ -701,6 +709,8 @@ test("create, exec, and rm export CLI root spans with process.wait and sandbox l
     expect(rmDestroy).toBeDefined();
 
     expect(runRoot).toBeDefined();
+    expect(runCreate).toBeDefined();
+    expect(runCreate!.traceId).toBe(runRoot!.traceId);
     expect(runExec).toBeDefined();
     expect(runDestroy).toBeDefined();
   } finally {

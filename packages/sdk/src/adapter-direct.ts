@@ -408,6 +408,16 @@ function sshTargetMatches(target: SshTarget, supports: SshCapabilities): boolean
   );
 }
 
+function disableGuestTraceEnv(existing: Record<string, string> | undefined) {
+  return {
+    OTEL_SDK_DISABLED: "true",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_HEADERS: "",
+    TRACEPARENT: "",
+    ...existing,
+  };
+}
+
 function unsupported(feature: string): never {
   throw new BeachsideError("UNSUPPORTED", `${feature} is unsupported`);
 }
@@ -1943,17 +1953,41 @@ export class AdapterSandbox {
     input: ExecInput | readonly string[],
     signal?: AbortSignal,
   ): Promise<ExecInput | readonly string[]> {
-    if (Array.isArray(input) || !("command" in input) || !input.trace) return input;
-    const { trace: _trace, ...rest } = input;
+    if (!Array.isArray(input) && "command" in input && input.trace === false) {
+      const { trace: _trace, ...rest } = input;
+
+      return { ...rest, env: disableGuestTraceEnv(rest.env) };
+    }
+
+    const explicit = !Array.isArray(input) && "command" in input && input.trace === true;
+
+    if (!explicit && !this.client.shouldAutoTraceGuest()) return input;
 
     const traceEnv = await this.client.resolveTraceEnv(
-      { sandboxId: trackedSandboxRef(this) },
+      { sandboxId: trackedSandboxRef(this), explicit },
       signal,
     );
 
-    if (!traceEnv) return rest;
+    if (!traceEnv) {
+      if (!Array.isArray(input) && "command" in input && "trace" in input) {
+        const { trace: _trace, ...rest } = input;
 
-    return { ...rest, env: { ...rest.env, ...traceEnv } };
+        return rest;
+      }
+
+      return input;
+    }
+
+    if (Array.isArray(input) || !("command" in input)) {
+      return { command: { kind: "argv", argv: [...input] }, env: { ...traceEnv } };
+    }
+
+    const { trace: _trace, ...rest } = input;
+
+    return {
+      ...rest,
+      env: explicit ? { ...rest.env, ...traceEnv } : { ...traceEnv, ...rest.env },
+    };
   }
   async submitExec(
     input: ExecInput | readonly string[],
@@ -1967,14 +2001,19 @@ export class AdapterSandbox {
     if (request.maxOutputBytes > max) unsupported("requested output limit");
 
     let env = request.env;
+    const traceOption = !Array.isArray(input) && "command" in input ? input.trace : undefined;
 
-    if (!Array.isArray(input) && "command" in input && input.trace) {
+    if (traceOption === false) {
+      env = disableGuestTraceEnv(env);
+    } else if (traceOption === true || this.client.shouldAutoTraceGuest()) {
+      const explicit = traceOption === true;
+
       const traceEnv = await this.client.resolveTraceEnv(
-        { sandboxId: trackedSandboxRef(this) },
+        { sandboxId: trackedSandboxRef(this), explicit },
         options.signal,
       );
 
-      if (traceEnv) env = { ...env, ...traceEnv };
+      if (traceEnv) env = explicit ? { ...env, ...traceEnv } : { ...traceEnv, ...env };
     }
 
     return this.client.submit(
@@ -2016,7 +2055,8 @@ export class AdapterSandbox {
       const control = processControl(this.client, this.id);
 
       let execution =
-        !Array.isArray(input) && "command" in input && input.trace
+        (!Array.isArray(input) && "command" in input && input.trace !== undefined) ||
+        this.client.shouldAutoTraceGuest()
           ? await this.withTraceExec(input, options.signal)
           : input;
 
@@ -3120,25 +3160,40 @@ export class AdapterDirectClient {
             this.telemetry.noteSandbox(registration?.id);
             let createRequest = request;
 
-            if (request?.trace) {
+            const explicitTrace = request?.trace === true;
+
+            const wantTrace =
+              explicitTrace || (request?.trace !== false && this.shouldAutoTraceGuest());
+
+            if (wantTrace) {
               if (!this.session.supports.createEnv) {
-                this.cloudSync?.warnTrace(
-                  "Tracing skipped on create: this provider does not support sandbox-wide env; pass trace: true on exec() instead.",
-                );
+                if (explicitTrace) {
+                  this.cloudSync?.warnTrace(
+                    "Tracing skipped on create: this provider does not support sandbox-wide env; pass trace: true on exec() instead.",
+                  );
+                }
               } else {
                 const networkPolicy =
-                  request.network ?? request.networkPolicy ?? this.session.defaultNetworkPolicy;
+                  request?.network ?? request?.networkPolicy ?? this.session.defaultNetworkPolicy;
 
                 const traceEnv = await this.resolveTraceEnv(
                   {
                     sandboxId: registration?.id,
-                    ttlSeconds: request.lifecycle?.lifetimeSeconds,
+                    ttlSeconds: request?.lifecycle?.lifetimeSeconds,
                     networkPolicy,
+                    explicit: explicitTrace,
                   },
                   options.signal,
                 );
 
-                if (traceEnv) createRequest = { ...request, env: { ...request.env, ...traceEnv } };
+                if (traceEnv) {
+                  createRequest = {
+                    ...request,
+                    env: explicitTrace
+                      ? { ...request?.env, ...traceEnv }
+                      : { ...traceEnv, ...request?.env },
+                  };
+                }
               }
             }
 
@@ -3207,16 +3262,26 @@ export class AdapterDirectClient {
   ensureOpen() {
     if (this.isClosed()) throw new BeachsideError("CLIENT_CLOSED", "Client is closed");
   }
+  /** Whether default-on Beachside Cloud tracing should automatically inject guest trace env. */
+  shouldAutoTraceGuest(): boolean {
+    return Boolean(this.cloudSync && this.telemetry.usesBuiltInTracer);
+  }
   /** Mint an ingest token and build trace env vars, warning and falling back untraced on failure. */
   async resolveTraceEnv(
-    input: { sandboxId?: string; ttlSeconds?: number; networkPolicy?: string },
+    input: { sandboxId?: string; ttlSeconds?: number; networkPolicy?: string; explicit?: boolean },
     signal?: AbortSignal,
   ): Promise<TraceEnv | null> {
+    const explicit = input.explicit ?? true;
     const networkWarning = restrictedNetworkWarning(input.networkPolicy);
 
-    if (networkWarning) this.cloudSync?.warnTrace(networkWarning);
+    if (networkWarning) {
+      if (!explicit) return null;
+      this.cloudSync?.warnTrace(networkWarning);
+    }
 
     if (!this.cloudSync) return null;
+
+    if (!explicit && !(await this.cloudSync.isOrgTracingEnabled(signal))) return null;
 
     const endpoints = resolveTraceEndpoints({
       tracesUrl: this.cloudSync.tracesUrl,
@@ -3224,9 +3289,11 @@ export class AdapterDirectClient {
     });
 
     if (!endpoints) {
-      this.cloudSync.warnTrace(
-        "Tracing skipped: set cloud.tracesUrl or BEACHSIDE_TRACES_URL when using a custom cloud.url; running untraced.",
-      );
+      if (explicit) {
+        this.cloudSync.warnTrace(
+          "Tracing skipped: set cloud.tracesUrl or BEACHSIDE_TRACES_URL when using a custom cloud.url; running untraced.",
+        );
+      }
 
       return null;
     }
@@ -3238,9 +3305,11 @@ export class AdapterDirectClient {
       );
 
       if (!minted) {
-        this.cloudSync.warnTrace(
-          "Tracing skipped: Beachside Cloud is not authenticated; running untraced.",
-        );
+        if (explicit) {
+          this.cloudSync.warnTrace(
+            "Tracing skipped: Beachside Cloud is not authenticated; running untraced.",
+          );
+        }
 
         return null;
       }
@@ -3251,9 +3320,11 @@ export class AdapterDirectClient {
         endpoints.baseEndpoint,
       );
     } catch (cause) {
-      this.cloudSync.warnTrace(
-        `Tracing skipped: could not mint trace ingest token (${cause instanceof Error ? cause.message : String(cause)}); running untraced.`,
-      );
+      if (explicit) {
+        this.cloudSync.warnTrace(
+          `Tracing skipped: could not mint trace ingest token (${cause instanceof Error ? cause.message : String(cause)}); running untraced.`,
+        );
+      }
 
       return null;
     }
@@ -4204,6 +4275,7 @@ export class AdapterDirectClient {
       await raceAbort(this.closePromise, budget.signal);
     } finally {
       budget.dispose();
+      await this.telemetry.flush(500);
     }
   }
 }
@@ -4301,6 +4373,7 @@ export async function connectDirect<
               minted ? { token: minted.token, expiresAt: minted.expiresAt } : undefined,
             )
       : undefined,
+    sync ? { isEnabled: () => sync.isOrgTracingEnabled() } : undefined,
   );
 
   const telemetry = new Telemetry(
