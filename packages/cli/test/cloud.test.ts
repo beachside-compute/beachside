@@ -123,6 +123,8 @@ beforeAll(async () => {
         const body = TokenRequest.parse(await request.json());
         tokenRequests.push(body);
 
+        if (body.name === "lost") return Response.json({ error: {} }, { status: 502 });
+
         return Response.json(
           {
             token: {
@@ -565,6 +567,13 @@ test("token create shows a new org API token once, in the current org; ls and re
 
   expect(revoked.code).toBe(0);
   expect(revoked.stdout).toContain(`revoked ${apiToken.id}`);
+
+  const lost = await cli(["token", "create", "lost", "--json"]);
+
+  expect(JSON.parse(lost.stdout).error).toMatchObject({
+    code: "OUTCOME_UNKNOWN",
+    outcome: "unknown",
+  });
 
   const withToken = await cli(["token", "ls"], { BEACHSIDE_TOKEN: apiSecret });
 

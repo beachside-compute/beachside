@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { currentOrg } from "./cloud-account";
-import { fetchMe, signedIn, signInHint, type Org } from "./cloud-auth";
+import { currentOrg, fetchMe, signedIn, signInHint, type Org } from "./cloud-auth";
 import { callCloud } from "./cloud-http";
 import type { Flags } from "./commands";
 import { CliError, usage } from "./output";
@@ -148,21 +147,31 @@ async function createToken(session: Session, flags: Flags, args: string[]): Prom
       throw new CliError(
         "OUTCOME_UNKNOWN",
         `${what}: no answer came back, so the token may exist without anyone holding it`,
-        `check with \`beachside token ls\` and revoke it with \`beachside token revoke <id>\``,
+        "check with `beachside token ls` and revoke it with `beachside token revoke <id>`",
       );
     throw cause;
   }
 
+  const mayBeLive = new CliError(
+    "OUTCOME_UNKNOWN",
+    `${what}: no usable answer came back, so the token may exist without anyone holding it`,
+    "check with `beachside token ls` and revoke it with `beachside token revoke <id>`",
+  );
+
+  if (response.status >= 500) throw mayBeLive;
+
   if (!response.ok) throw await failure(response, what);
-  const created = await parse(response, Created, what);
-  const summary = created.token;
+  const created = Created.safeParse(await response.json().catch(() => undefined));
+
+  if (!created.success) throw mayBeLive;
+  const summary = created.data.token;
 
   // Shown once, on purpose: this is the command that hands a token out.
   session.ctx.out.success(
-    { org: orgData(org), ...summary, token: created.secret },
+    { org: orgData(org), ...summary, token: created.data.secret },
     [
       `# ${summary.name} (${summary.role}) in ${org.slug}, token ${summary.id}, expires ${day(summary.expiresAt, "never")}. Shown once; it acts as you in this org.`,
-      `export BEACHSIDE_TOKEN=${created.secret}`,
+      `export BEACHSIDE_TOKEN=${created.data.secret}`,
     ].join("\n"),
   );
 

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { chmod } from "node:fs/promises";
 import { z } from "zod";
 import {
+  currentOrg,
   fetchMe,
   readToken,
   reportingOff,
@@ -94,15 +95,6 @@ function describeLocalRecords(counts: {
 }
 
 /** The org commands act in: the chosen one while still a member, else the personal org. */
-export function currentOrg(me: Me, chosen: string | undefined): Org | null {
-  return (
-    me.orgs.find((org) => org.id === chosen) ??
-    me.orgs.find((org) => org.personal) ??
-    me.orgs[0] ??
-    null
-  );
-}
-
 function orgData(org: Org | null) {
   return org && { id: org.id, slug: org.slug, name: org.name, role: org.role };
 }
