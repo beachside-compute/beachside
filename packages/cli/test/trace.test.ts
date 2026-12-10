@@ -60,6 +60,21 @@ beforeAll(async () => {
           { status: 401 },
         );
 
+      if (pathname === "/api/me")
+        return Response.json({
+          user: { id: "user_trace", email: "trace@example.com", name: "Trace User" },
+          orgs: [
+            {
+              id: "org_trace",
+              slug: "trace-org",
+              name: "Trace Org",
+              personal: true,
+              role: "owner",
+              previousSlugs: [],
+            },
+          ],
+        });
+
       if (pathname === "/api/token")
         return Response.json({
           org: { id: "org_trace", slug: "trace-org", name: "Trace Org" },
@@ -1301,5 +1316,219 @@ test("run stamps beachside.sandbox.id on root span, uses re-minted token, and ex
     expect(guestTp).toBe(`00-${execSpan!.traceId}-${execSpan!.spanId}-01`);
   } finally {
     collector.stop(true);
+  }
+});
+
+test("traced CLI commands surface trace URL on stderr and traceId/traceUrl in --json", async () => {
+  const spans: Array<{ name: string; traceId: string }> = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (req.method === "HEAD") return new Response(null, { status: 200 });
+
+      // SAFETY: Test collector parses OTLP/HTTP JSON emitted by BuiltInTracer.
+      const body = (await req.json()) as {
+        resourceSpans?: Array<{
+          scopeSpans?: Array<{ spans?: Array<{ name: string; traceId: string }> }>;
+        }>;
+      };
+
+      for (const rs of body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const s of ss.spans ?? []) spans.push({ name: s.name, traceId: s.traceId });
+        }
+      }
+
+      return Response.json({});
+    },
+  });
+
+  try {
+    const configPath = await writeConfig();
+
+    // Human mode prints `trace: <cloudUrl>/<orgSlug>/operations/traces/<traceId>` on stderr.
+    const created = await runCli(
+      ["create", "--name", "surf-box", "--prepared", "fake-starter"],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(created.exitCode).toBe(0);
+    const rootSpan = spans.find((s) => s.name === "beachside.cli.create");
+    expect(rootSpan).toBeDefined();
+    expect(created.stderr).toContain(
+      `trace: ${cloud.url.origin}/trace-org/operations/traces/${rootSpan!.traceId}`,
+    );
+
+    // JSON mode attaches traceId and traceUrl to stdout JSON and keeps stderr clean.
+    spans.length = 0;
+
+    const jsonExec = await runCli(
+      ["exec", "surf-box", "--json", "--", "sh", "-c", "printf ok"],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(jsonExec.exitCode).toBe(0);
+    expect(jsonExec.stderr).toBe("");
+    const parsed = JSON.parse(jsonExec.stdout);
+    const execRoot = spans.find((s) => s.name === "beachside.cli.exec");
+    expect(execRoot).toBeDefined();
+    expect(parsed.traceId).toBe(execRoot!.traceId);
+    expect(parsed.traceUrl).toBe(
+      `${cloud.url.origin}/trace-org/operations/traces/${execRoot!.traceId}`,
+    );
+
+    // Untraced command (--no-trace) omits trace line and JSON trace fields.
+    const untraced = await runCli(
+      ["exec", "surf-box", "--no-trace", "--json", "--", "sh", "-c", "printf ok"],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(untraced.exitCode).toBe(0);
+    expect(untraced.stderr).toBe("");
+    const untracedJson = JSON.parse(untraced.stdout);
+    expect(untracedJson.traceId).toBeUndefined();
+    expect(untracedJson.traceUrl).toBeUndefined();
+
+    // Legacy beachside.json login without orgSlug falls back to `trace: <traceId>`.
+    const legacyConfig = join(dir, "legacy-beachside.json");
+
+    await writeFile(
+      legacyConfig,
+      JSON.stringify({
+        default: "fake",
+        profiles: {
+          fake: {
+            module: fixture,
+            export: "localShell",
+          },
+        },
+        cloud: {
+          url: cloud.url.origin,
+          token: orgToken,
+          org: "org_trace",
+        },
+      }),
+    );
+
+    spans.length = 0;
+
+    const legacyCreate = await runCli(
+      ["create", "--name", "legacy-box", "--prepared", "fake-starter"],
+      legacyConfig,
+      {
+        BEACHSIDE_TOKEN: "",
+        BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+      },
+    );
+
+    expect(legacyCreate.exitCode).toBe(0);
+    const legacyRoot = spans.find((s) => s.name === "beachside.cli.create");
+    expect(legacyRoot).toBeDefined();
+    expect(legacyCreate.stderr).toContain(`trace: ${legacyRoot!.traceId}`);
+    expect(legacyCreate.stderr).not.toContain("/operations/traces/");
+  } finally {
+    collector.stop(true);
+  }
+});
+
+test("whoami and doctor report tracing status, reason, and OTLP reachability", async () => {
+  const otlpServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      return new Response(null, { status: 405 });
+    },
+  });
+
+  try {
+    const configPath = await writeConfig();
+    const otlpHost = otlpServer.url.host;
+
+    // whoami: on by org default with OTLP host.
+    const whoOn = await runCli(["whoami"], configPath, {
+      BEACHSIDE_TRACES_URL: `${otlpServer.url.origin}/v1/traces`,
+    });
+
+    expect(whoOn.exitCode).toBe(0);
+    expect(whoOn.stdout).toContain(`traces: on (org default) · ${otlpHost}`);
+
+    // whoami: off via BEACHSIDE_TRACES=0.
+    const whoOffEnv = await runCli(["whoami", "--json"], configPath, {
+      BEACHSIDE_TRACES: "0",
+      BEACHSIDE_TRACES_URL: `${otlpServer.url.origin}/v1/traces`,
+    });
+
+    expect(whoOffEnv.exitCode).toBe(0);
+    expect(JSON.parse(whoOffEnv.stdout).data.traces).toMatchObject({
+      enabled: false,
+      source: "env",
+      reason: "BEACHSIDE_TRACES=0",
+    });
+
+    // whoami: off via org Defaults.
+    orgTraceDefault = false;
+
+    const whoOffOrg = await runCli(["whoami"], configPath, {
+      XDG_CACHE_HOME: join(dir, "cache-org-off"),
+      BEACHSIDE_TRACES_URL: `${otlpServer.url.origin}/v1/traces`,
+    });
+
+    expect(whoOffOrg.exitCode).toBe(0);
+    expect(whoOffOrg.stdout).toContain("traces: off (org Defaults)");
+    orgTraceDefault = null;
+
+    // doctor: on + reachable probe against local OTLP server.
+    const docOn = await runCli(["doctor"], configPath, {
+      BEACHSIDE_TRACES_URL: `${otlpServer.url.origin}/v1/traces`,
+    });
+
+    expect(docOn.exitCode).toBe(0);
+    expect(docOn.stdout).toContain(`traces       on (org default) · ${otlpHost} (reachable)`);
+
+    const docOnJson = await runCli(["doctor", "--json"], configPath, {
+      BEACHSIDE_TRACES_URL: `${otlpServer.url.origin}/v1/traces`,
+    });
+
+    expect(docOnJson.exitCode).toBe(0);
+    expect(JSON.parse(docOnJson.stdout).data.traces).toMatchObject({
+      enabled: true,
+      source: "org_default",
+      host: otlpHost,
+      reachable: true,
+    });
+
+    // doctor: off when signed out.
+    const docSignedOut = await runCli(["doctor"], configPath, {
+      BEACHSIDE_TOKEN: "",
+    });
+
+    expect(docSignedOut.exitCode).toBe(0);
+    expect(docSignedOut.stdout).toContain("traces       off (signed out)");
+
+    // doctor: off when local state store is selected.
+    const docLocal = await runCli(["doctor", "--state-dir", join(dir, "local-state")], configPath, {
+      BEACHSIDE_TRACES_URL: `${otlpServer.url.origin}/v1/traces`,
+    });
+
+    expect(docLocal.exitCode).toBe(0);
+    expect(docLocal.stdout).toContain("traces       off (local state store)");
+  } finally {
+    otlpServer.stop(true);
+  }
+});
+
+test("--trace help text documents default-on behavior when signed in", async () => {
+  const configPath = await writeConfig();
+
+  for (const cmd of ["create", "exec", "rm"]) {
+    const help = await runCli([cmd, "--help"], configPath);
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout).toContain("on by default when signed in");
+    expect(help.stdout).toContain("--no-trace");
   }
 });

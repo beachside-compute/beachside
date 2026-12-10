@@ -6,7 +6,7 @@ import {
   TracerProvider,
 } from "@opentelemetry/sdk-trace";
 import * as publicSdk from "./index";
-import { Beachside, Image } from "./index";
+import { Beachside, Image, diagnosticContext } from "./index";
 import {
   noteBuiltInRootSandboxId,
   runWithBuiltInRootSpan,
@@ -15,9 +15,12 @@ import {
 import {
   BuiltInTracer,
   DEFAULT_OTLP_TRACES_URL,
+  resolveBuiltInTracer,
   type OtlpExportTraceServiceRequest,
   type OtlpSpan,
 } from "./builtin-tracer";
+import { AdapterError, defineAdapter } from "@beachside/adapter";
+import { z } from "zod";
 import { resolveTraceEndpoints } from "./trace";
 import { fixtureAdapter } from "../../sdk-qualification/observability/adapter";
 
@@ -1571,4 +1574,179 @@ test("CLI root-span helpers live on beachside/reporting, not the main public bea
   expect("runWithBuiltInRootSpan" in publicSdk).toBe(false);
   expect("noteBuiltInRootSandboxId" in publicSdk).toBe(false);
   expect("updateBuiltInRootToken" in publicSdk).toBe(false);
+});
+
+test("sandboxes.with exposes box.traceId and diagnosticContext() surfaces active and error traceId", async () => {
+  const otlp = createOtlpStub();
+  const baseFetch = otlp.fetchStub;
+
+  const cloudAndOtlpFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : String(input);
+
+      if (url.includes("/v1/traces")) return baseFetch(input, init);
+
+      if (url.endsWith("/api/token")) {
+        return Response.json({
+          org: { id: "org_dx", slug: "dx-org", name: "DX Org" },
+          role: "developer",
+          name: "sdk",
+          traceDefault: true,
+        });
+      }
+
+      if (url.includes("/traces/tokens")) {
+        return Response.json(
+          {
+            id: "trc_dx",
+            token: "bsi_dx_token",
+            sandboxId: null,
+            expiresAt: "2030-01-01T00:00:00.000Z",
+          },
+          { status: 201 },
+        );
+      }
+
+      return Response.json({ id: "sbx_00000000000000000099", version: "v1" }, { status: 201 });
+    },
+    { preconnect: () => {} },
+  );
+
+  const client = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      token: "bst_dx_token",
+      tracesUrl: "http://127.0.0.1:4318/v1/traces",
+      fetch: cloudAndOtlpFetch,
+    },
+  });
+
+  let insideBoxTraceId: string | undefined;
+  let insideDiagTraceId: string | undefined;
+
+  await client.sandboxes.with({ environment: Image.prepared("base") }, async (box) => {
+    insideBoxTraceId = box.traceId;
+    insideDiagTraceId = diagnosticContext().traceId;
+  });
+
+  await client.close();
+
+  const withSpan = otlp.allSpans().find((s) => s.name === "beachside.sandbox.with");
+  expect(withSpan).toBeDefined();
+  expect(insideBoxTraceId).toBe(withSpan!.traceId);
+  expect(insideDiagTraceId).toBe(withSpan!.traceId);
+
+  // Error thrown by an SDK call retains its span's traceId in diagnosticContext(error) after unwinding.
+  const failingAdapter = defineAdapter({
+    name: "fake-fail",
+    config: z.strictObject({}),
+    credentials: z.strictObject({}),
+    async connect() {
+      return {
+        scope: { authority: { kind: "account", id: "acct" }, partition: {} },
+        supports: { images: ["prepared"], network: ["internet"] },
+        async prepare() {
+          throw new AdapterError("UNAVAILABLE", "provider down");
+        },
+        async submit() {
+          throw new AdapterError("UNAVAILABLE", "provider down");
+        },
+        async observe() {
+          throw new AdapterError("UNAVAILABLE", "provider down");
+        },
+      };
+    },
+  });
+
+  const failOtlp = createOtlpStub();
+
+  const failFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : String(input);
+
+      if (url.includes("/v1/traces")) return failOtlp.fetchStub(input, init);
+
+      if (url.endsWith("/api/token")) {
+        return Response.json({
+          org: { id: "org_dx", slug: "dx-org", name: "DX Org" },
+          role: "developer",
+          name: "sdk",
+          traceDefault: true,
+        });
+      }
+
+      if (url.includes("/traces/tokens")) {
+        return Response.json(
+          {
+            id: "trc_dx_fail",
+            token: "bsi_dx_fail",
+            sandboxId: null,
+            expiresAt: "2030-01-01T00:00:00.000Z",
+          },
+          { status: 201 },
+        );
+      }
+
+      return Response.json({ id: "sbx_00000000000000000098", version: "v1" }, { status: 201 });
+    },
+    { preconnect: () => {} },
+  );
+
+  const failClient = await Beachside.connect({
+    adapter: failingAdapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      token: "bst_dx_token",
+      tracesUrl: "http://127.0.0.1:4318/v1/traces",
+      fetch: failFetch,
+    },
+  });
+
+  let caught: unknown;
+
+  try {
+    await failClient.sandboxes.create({ environment: Image.prepared("base") });
+  } catch (error) {
+    caught = error;
+  }
+
+  await failClient.close();
+
+  const failedSpan = failOtlp.allSpans().find((s) => s.name === "beachside.sandbox.create");
+  expect(failedSpan).toBeDefined();
+  expect(diagnosticContext(caught).traceId).toBe(failedSpan!.traceId);
+
+  // When tracing is disabled, box.traceId and diagnosticContext().traceId are undefined.
+  const untraced = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: false,
+  });
+
+  let untracedId: string | undefined;
+
+  await untraced.sandboxes.with({ environment: Image.prepared("base") }, async (box) => {
+    untracedId = box.traceId;
+  });
+
+  await untraced.close();
+  expect(untracedId).toBeUndefined();
+});
+
+test("cloud.trace is the primary switch and takes precedence over deprecated cloud.traces", () => {
+  expect(resolveBuiltInTracer({ token: "bst_t", trace: false }, undefined)).toBeNull();
+  expect(
+    resolveBuiltInTracer({ token: "bst_t", trace: false, traces: true }, undefined),
+  ).toBeNull();
+
+  const enabled = resolveBuiltInTracer({ token: "bst_t", trace: true, traces: false }, undefined);
+  expect(enabled).not.toBeNull();
+  enabled?.dispose();
+
+  // Deprecated alias still works when cloud.trace is omitted.
+  expect(resolveBuiltInTracer({ token: "bst_t", traces: false }, undefined)).toBeNull();
 });

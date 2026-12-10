@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import {
   bindAdapter,
@@ -8,7 +11,7 @@ import {
   type SandboxReference,
 } from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
-import { cloudSync } from "./cloud-sync";
+import { cloudSync, readCliCloudSession } from "./cloud-sync";
 import { fleetStatus, sandboxUsage, type CloudRetryEvent } from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
@@ -275,7 +278,11 @@ async function refusal<T>(create: Promise<T>): Promise<BeachsideError> {
   throw new Error("expected the create to fail");
 }
 
+let savedBeachsideConfig: string | undefined;
+
 beforeEach(() => {
+  savedBeachsideConfig = process.env.BEACHSIDE_CONFIG;
+  process.env.BEACHSIDE_CONFIG = "/nonexistent-beachside-test-config.json";
   log = [];
   records = [];
   failing = "none";
@@ -287,6 +294,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (savedBeachsideConfig === undefined) delete process.env.BEACHSIDE_CONFIG;
+  else process.env.BEACHSIDE_CONFIG = savedBeachsideConfig;
   delete process.env.BEACHSIDE_TOKEN;
   delete process.env.BEACHSIDE_ORG;
   delete process.env.BEACHSIDE_CLOUD_REPORTING;
@@ -750,4 +759,207 @@ test("CloudSync caches transient tokenInfo/isOrgTracingEnabled failures and boun
 
   await boundedSync.mintTraceToken({ sandboxId: "sbx_0" });
   expect(mintCalls).toBe(502);
+});
+
+test("local SDK scripts fall back to beachside login session outside CI and warn once for keychain/vault refs", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "beachside-cli-login-fallback-"));
+  const xdgDir = join(dir, "xdg");
+  const configDir = join(xdgDir, "beachside");
+  const configPath = join(configDir, "beachside.json");
+
+  await mkdir(configDir, { recursive: true });
+
+  try {
+    // Plain token stored by `beachside login` is picked up via XDG_CONFIG_HOME.
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        cloud: {
+          url: "https://cloud.beachsidecompute.com",
+          token: "session_plain_token_123456",
+          org: "org_local_1",
+        },
+      }),
+    );
+
+    const plain = await readCliCloudSession(undefined, { XDG_CONFIG_HOME: xdgDir });
+
+    expect(plain).toEqual({
+      url: "https://cloud.beachsidecompute.com",
+      token: "session_plain_token_123456",
+      org: "org_local_1",
+    });
+
+    // End-to-end Beachside.connect() uses the CLI login session when no BEACHSIDE_TOKEN is set.
+    const savedXdg = process.env.XDG_CONFIG_HOME;
+    const savedCfg = process.env.BEACHSIDE_CONFIG;
+
+    const ciKeys = [
+      "CI",
+      "CONTINUOUS_INTEGRATION",
+      "GITHUB_ACTIONS",
+      "GITLAB_CI",
+      "BUILDKITE",
+      "TF_BUILD",
+    ] as const;
+
+    const savedCi = Object.fromEntries(ciKeys.map((key) => [key, process.env[key]]));
+
+    try {
+      delete process.env.BEACHSIDE_CONFIG;
+
+      for (const key of ciKeys) delete process.env[key];
+      process.env.XDG_CONFIG_HOME = xdgDir;
+
+      const client = await connect({});
+      await (await client.sandboxes.create(base)).destroy();
+      await client.close();
+
+      expect(log.some((entry) => entry.startsWith("cloud PUT /api/orgs/org_local_1/state/"))).toBe(
+        true,
+      );
+    } finally {
+      if (savedXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = savedXdg;
+
+      if (savedCfg === undefined) delete process.env.BEACHSIDE_CONFIG;
+      else process.env.BEACHSIDE_CONFIG = savedCfg;
+
+      for (const key of ciKeys) {
+        if (savedCi[key] === undefined) delete process.env[key];
+        else process.env[key] = savedCi[key];
+      }
+    }
+
+    // CLI-login sessions honor org Defaults.trace = false via tokenInfo().
+    const traceOffFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL): Promise<Response> => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+
+        if (pathname === "/api/token") {
+          return Response.json({
+            org: { id: "org_local_1", slug: "local-org", name: "Local Org" },
+            role: "developer",
+            name: "session",
+            traceDefault: false,
+          });
+        }
+
+        return Response.json(
+          { error: { code: "not_found", message: "not found" } },
+          { status: 404 },
+        );
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const cliSync = cloudSync({ fetch: traceOffFetch, retries: 0 }, "fake", undefined, plain)!;
+
+    expect(await cliSync.isOrgTracingEnabled()).toBe(false);
+
+    // Skipped in CI and when GitHub Actions OIDC env vars are present.
+    expect(
+      await readCliCloudSession(undefined, { XDG_CONFIG_HOME: xdgDir, CI: "true" }),
+    ).toBeNull();
+    expect(
+      await readCliCloudSession(undefined, {
+        XDG_CONFIG_HOME: xdgDir,
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.githubusercontent.com",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "oidc_tok",
+      }),
+    ).toBeNull();
+
+    // Never leaks session token to a different cloud.url origin.
+    expect(
+      await readCliCloudSession(
+        { url: "https://other.cloud.example" },
+        { XDG_CONFIG_HOME: xdgDir },
+      ),
+    ).toBeNull();
+
+    // env:NAME references resolve from environment.
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        cloud: {
+          url: "https://cloud.beachsidecompute.com",
+          token: "env:MY_SAVED_SESSION",
+          org: "org_local_2",
+        },
+      }),
+    );
+
+    expect(
+      await readCliCloudSession(undefined, {
+        XDG_CONFIG_HOME: xdgDir,
+        MY_SAVED_SESSION: "resolved_env_session",
+      }),
+    ).toEqual({
+      url: "https://cloud.beachsidecompute.com",
+      token: "resolved_env_session",
+      org: "org_local_2",
+    });
+
+    // Keychain refs are NOT resolved and emit a one-time onTraceWarning hint.
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        cloud: {
+          url: "https://cloud.beachsidecompute.com",
+          token: "keychain://beachside/cloud-token-abc",
+          org: "org_local_3",
+        },
+      }),
+    );
+
+    const keychainWarnings: string[] = [];
+
+    expect(
+      await readCliCloudSession(
+        { onTraceWarning: (msg) => keychainWarnings.push(msg) },
+        { XDG_CONFIG_HOME: xdgDir },
+      ),
+    ).toBeNull();
+    expect(
+      await readCliCloudSession(
+        { onTraceWarning: (msg) => keychainWarnings.push(msg) },
+        { XDG_CONFIG_HOME: xdgDir },
+      ),
+    ).toBeNull();
+    expect(keychainWarnings).toEqual([
+      "signed in via keychain; set BEACHSIDE_TOKEN or run `beachside token create`",
+    ]);
+
+    // Vault refs are NOT resolved and emit a one-time onTraceWarning hint.
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        cloud: {
+          url: "https://cloud.beachsidecompute.com",
+          token: "op://Work/Beachside/session",
+          org: "org_local_4",
+        },
+      }),
+    );
+
+    const vaultWarnings: string[] = [];
+
+    expect(
+      await readCliCloudSession(
+        { onTraceWarning: (msg) => vaultWarnings.push(msg) },
+        { XDG_CONFIG_HOME: xdgDir },
+      ),
+    ).toBeNull();
+    expect(
+      await readCliCloudSession(
+        { onTraceWarning: (msg) => vaultWarnings.push(msg) },
+        { XDG_CONFIG_HOME: xdgDir },
+      ),
+    ).toBeNull();
+    expect(vaultWarnings).toEqual([
+      "signed in via vault reference; set BEACHSIDE_TOKEN or run `beachside token create`",
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

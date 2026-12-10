@@ -115,6 +115,8 @@ export interface BuiltInTracerOptions {
 
 export interface BuiltInTracesConfig {
   url?: string;
+  trace?: boolean;
+  /** @deprecated Use `trace`. */
   traces?: boolean;
   tracesUrl?: string;
   token?: string;
@@ -1081,8 +1083,8 @@ export class BuiltInTracer {
 /**
  * Create a built-in tracer when Beachside Cloud is enabled (static token or lazy token resolver
  * such as GitHub Actions OIDC), unless tracing is explicitly disabled (`cloud: false`,
- * `tracing: false`, `cloud.traces: false`, `BEACHSIDE_TRACES=0`, or `BEACHSIDE_CLOUD_REPORTING=0`
- * without explicit `traces: true` / `BEACHSIDE_TRACES=1`) or an explicit provider is supplied.
+ * `tracing: false`, `cloud.trace: false`, `BEACHSIDE_TRACES=0`, or `BEACHSIDE_CLOUD_REPORTING=0`
+ * without explicit `trace: true` / `BEACHSIDE_TRACES=1`) or an explicit provider is supplied.
  */
 export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,
@@ -1093,13 +1095,14 @@ export function resolveBuiltInTracer(
   if (cloud === false || tracing === false || (tracing && tracing.tracerProvider)) return null;
 
   const config = cloud;
+  const traceOption = config?.trace ?? config?.traces;
 
-  if (config?.traces === false) return null;
+  if (traceOption === false) return null;
 
   const env = readProcessEnv();
   const envTraces = env.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "";
-  const explicitOn = config?.traces === true || onValues.includes(envTraces);
-  const explicitOff = config?.traces !== true && offValues.includes(envTraces);
+  const explicitOn = traceOption === true || onValues.includes(envTraces);
+  const explicitOff = traceOption !== true && offValues.includes(envTraces);
 
   if (explicitOff) return null;
 

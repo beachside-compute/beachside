@@ -53,7 +53,7 @@ export function currentOrg(me: Me, chosen: string | undefined): Org | null {
 
 export const signInHint = "run `beachside login`";
 
-const tokenOrgs = new WeakMap<Session, Promise<string>>();
+const tokenOrgs = new WeakMap<Session, Promise<{ id: string; slug: string }>>();
 
 type OidcSessionState = {
   url: string;
@@ -233,8 +233,46 @@ export async function cloudStateTarget(
   return undefined;
 }
 
+/** Active cloud URL and org slug (if already known locally/cached without extra network calls). */
+export async function cloudTraceTarget(
+  session: Session,
+): Promise<{ url: string; orgSlug?: string } | undefined> {
+  const active = oidcSessions.get(session);
+  const exchanged = active?.provider.peek();
+
+  if (active && exchanged) return { url: active.url, orgSlug: exchanged.org.slug };
+
+  const tokenOrgPromise = tokenOrgs.get(session);
+
+  if (tokenOrgPromise) {
+    try {
+      const resolved = await tokenOrgPromise;
+
+      return { url: cloudUrl(session.ctx.env), orgSlug: resolved.slug };
+    } catch {
+      return undefined;
+    }
+  }
+
+  const stored = (await session.config()).value.cloud;
+
+  if (stored) {
+    try {
+      return { url: cloudOrigin(stored.url, "cloud.url"), orgSlug: stored.orgSlug };
+    } catch {
+      return undefined;
+    }
+  }
+
+  return undefined;
+}
+
 /** The org an org API token belongs to, asked once per invocation. */
-async function tokenOrg(session: Session, url: string, token: string): Promise<string> {
+async function tokenOrg(
+  session: Session,
+  url: string,
+  token: string,
+): Promise<{ id: string; slug: string }> {
   const client = new StateClient({
     url,
     token: () => token,
@@ -243,7 +281,9 @@ async function tokenOrg(session: Session, url: string, token: string): Promise<s
   });
 
   try {
-    return (await client.tokenInfo()).org.id;
+    const info = await client.tokenInfo();
+
+    return { id: info.org.id, slug: info.org.slug };
   } catch (cause) {
     if (cause instanceof StateClientError && cause.code === "UNAUTHENTICATED")
       throw new CliError(
@@ -273,7 +313,9 @@ export async function cloudConfig(session: Session): Promise<CloudConfig | undef
     tokenOrgs.set(session, org);
   }
 
-  return { url, token: "env:BEACHSIDE_TOKEN", org: await org };
+  const resolved = await org;
+
+  return { url, token: "env:BEACHSIDE_TOKEN", org: resolved.id, orgSlug: resolved.slug };
 }
 
 /** The stored session token, read from its reference if it is one; never printed. */

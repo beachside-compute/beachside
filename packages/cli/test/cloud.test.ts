@@ -246,6 +246,7 @@ test("login prints the address and code, waits for approval and keeps the sessio
     url: cloud.url.origin,
     token: sessionToken,
     org: "org_personal",
+    orgSlug: "rileys-org",
   });
   expect((await stat(configPath())).mode & 0o777).toBe(0o600);
   expect(seen.find((call) => call.path === "/api/auth/device/token")?.auth).toBeNull();
@@ -304,6 +305,13 @@ test("whoami shows the account, org and role, and fails clearly when signed out 
     url: cloud.url.origin,
     user: { id: "user_1", email: "riley@example.com", name: "Riley Chen" },
     org: { id: "org_personal", slug: "rileys-org", name: "Riley's Org", role: "owner" },
+    traces: {
+      enabled: false,
+      source: "local_state",
+      reason: "local state store",
+      endpoint: null,
+      host: null,
+    },
   });
 
   sessionValid = false;

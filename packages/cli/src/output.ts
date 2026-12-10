@@ -216,6 +216,11 @@ export type UpdateNotice = {
   command: string;
 };
 
+export type TraceNotice = {
+  traceId: string;
+  traceUrl?: string;
+};
+
 export type Streams = {
   stdout: (text: string | Uint8Array) => void;
   /** Resolves once the stream can take more; streaming writers await it so output stays bounded. */
@@ -226,6 +231,8 @@ export type Streams = {
 export class Output {
   /** Optional CLI update notice attached to `--json` success envelopes when a newer release is cached. */
   update?: UpdateNotice;
+  /** Trace metadata recorded when Cloud tracing ran for this command. */
+  trace?: TraceNotice;
 
   constructor(
     readonly json: boolean,
@@ -238,14 +245,31 @@ export class Output {
   success<T>(data: T, human: string): void {
     if (this.json)
       this.stdout(
-        `${JSON.stringify({ ok: true, data, ...(this.update && { update: this.update }) })}\n`,
+        `${JSON.stringify({
+          ok: true,
+          data,
+          ...(this.trace && {
+            traceId: this.trace.traceId,
+            ...(this.trace.traceUrl && { traceUrl: this.trace.traceUrl }),
+          }),
+          ...(this.update && { update: this.update }),
+        })}\n`,
       );
     else if (human) this.stdout(human.endsWith("\n") ? human : `${human}\n`);
   }
 
   failure(report: ErrorReport): void {
     if (this.json) {
-      this.stdout(`${JSON.stringify({ ok: false, error: report })}\n`);
+      this.stdout(
+        `${JSON.stringify({
+          ok: false,
+          error: report,
+          ...(this.trace && {
+            traceId: this.trace.traceId,
+            ...(this.trace.traceUrl && { traceUrl: this.trace.traceUrl }),
+          }),
+        })}\n`,
+      );
 
       return;
     }
