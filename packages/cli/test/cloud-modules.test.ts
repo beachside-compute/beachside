@@ -11,6 +11,7 @@ const jobs = [
   "hosted-broker.ts — hosted broker token minting",
   "cloud-account.ts — login, logout, whoami, and org commands",
   "cloud-fleet.ts — fleet archive",
+  "cloud-tokens.ts — org API token commands",
   "board-cloud.ts — org boards, including the sign-in those commands use",
   "cloud-store.ts — CloudStateStore record reads and writes",
 ].join("; ");
@@ -36,6 +37,7 @@ const owners = {
   "hosted-broker.ts": owner(280, ["cloud-http.ts", "cloud-auth.ts"]),
   "cloud-account.ts": owner(660, ["cloud-http.ts", "cloud-auth.ts"]),
   "cloud-fleet.ts": owner(120, ["cloud-state.ts", "cloud-store.ts"]),
+  "cloud-tokens.ts": owner(280, ["cloud-http.ts", "cloud-auth.ts"]),
   "board-cloud.ts": owner(540, ["cloud-http.ts", "cloud-auth.ts"]),
   "cloud-store.ts": owner(420),
 };

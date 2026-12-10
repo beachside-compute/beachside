@@ -119,6 +119,7 @@ When the user asks to set up or use Beachside Cloud:
 
 Once signed in with an active org (or using `BEACHSIDE_TOKEN` / GitHub Actions OIDC in CI):
 
+- **Org API tokens for the SDK/CI:** `beachside token create <name> --json` (signed-in session, current org) returns the token once in `data.token`; have the user store it as the `BEACHSIDE_TOKEN` secret and never echo it elsewhere. `token ls` / `token revoke <id>` manage them.
 - **Org-wide Fleet state:** Beachside Cloud is the CLI's sole state store (with a 5-minute local read cache for `exec`/`sh`/`inspect`/`cp`/`push`/`cat`). `create` registers with Cloud before calling the provider and fails cleanly if Cloud is unreachable; `rm` always destroys at the provider first. Use `beachside archive <name|id>` to hide an orphaned row from Fleet without touching the provider. Pass `--state-dir <dir>` (or `"state": {"kind": "fs"}`) to use local files instead.
 - **Org config & env sets:** `--profile`, `--setup`, and `--env-set <name>` resolve org config first, with local `beachside.json` and `.beachside/setup.json` layered on top (cached 5 minutes).
   - Inspect or fork locally: `beachside env ls|show <name>|fork <name>`, `profile fork <name>`, `setup fork <name>`.
