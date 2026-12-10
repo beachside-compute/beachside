@@ -1,186 +1,149 @@
 /**
- * Zero-dependency Pi extension written into the PR review sandbox. When `OTEL_EXPORTER_OTLP_ENDPOINT`
- * is present (injected by Beachside's `trace: true`), it exports `pi.run`, `pi.model` (with
- * `gen_ai.*` model and token usage attributes), and `pi.tool.<name>` spans over OTLP/HTTP JSON
- * linked to the enclosing `TRACEPARENT`.
+ * OpenTelemetry Pi extension written into the PR review sandbox (`${OTEL_DIR}/trace-extension.mjs`).
+ * When `OTEL_EXPORTER_OTLP_ENDPOINT` is present (injected by Beachside's `trace: true`), it uses
+ * `@opentelemetry/sdk-trace` (`TracerProvider` + `BatchSpanProcessor`) and
+ * `@opentelemetry/exporter-trace-otlp-http` (`OTLPTraceExporter`) to stream `pi.run`, `pi.model`
+ * (with `gen_ai.*` model and token usage attributes), and `pi.tool.<name>` spans joined to the
+ * enclosing `TRACEPARENT`.
  */
 export function traceExtensionSource(): string {
-  return `import { randomBytes } from "node:crypto";
+  return `import { defaultTextMapGetter, ROOT_CONTEXT, SpanStatusCode, trace } from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { resourceFromAttributes } from "@opentelemetry/resources";
+import { BatchSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
 
-const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim().replace(/\\/$/, "");
+const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
 
-function parseHeaders(raw) {
-  const headers = { "content-type": "application/json" };
-  if (!raw) return headers;
-  for (const part of raw.split(",")) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    const key = part.slice(0, eq).trim().toLowerCase();
-    const value = part.slice(eq + 1).trim();
-    if (key && value) headers[key] = value;
-  }
-  return headers;
-}
-
-function parseTraceParent(raw) {
-  const m = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/i.exec((raw ?? "").trim());
-  return m ? { traceId: m[1].toLowerCase(), parentSpanId: m[2].toLowerCase() } : null;
-}
-
-function nowNano() {
-  return (BigInt(Date.now()) * 1_000_000n).toString();
-}
-
-function encodeAttr(key, value) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return Number.isInteger(value)
-      ? { key, value: { intValue: String(value) } }
-      : { key, value: { doubleValue: value } };
-  }
-  if (typeof value === "boolean") return { key, value: { boolValue: value } };
-  return { key, value: { stringValue: String(value) } };
+function extractParentContext() {
+  const carrier = {};
+  if (process.env.TRACEPARENT) carrier.traceparent = process.env.TRACEPARENT;
+  if (process.env.TRACESTATE) carrier.tracestate = process.env.TRACESTATE;
+  return new W3CTraceContextPropagator().extract(ROOT_CONTEXT, carrier, defaultTextMapGetter);
 }
 
 export default function prReviewTracing(pi) {
   if (!endpoint) return;
 
-  const headers = parseHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS);
-  const incoming = parseTraceParent(process.env.TRACEPARENT);
-  const traceId = incoming?.traceId ?? randomBytes(16).toString("hex");
-  const rootParentId = incoming?.parentSpanId;
+  const exporter = new OTLPTraceExporter({
+    url: \`\${endpoint.replace(/\\/+$/, "")}/v1/traces\`,
+    timeoutMillis: 5_000,
+  });
+  const processor = new BatchSpanProcessor({
+    exporter,
+    scheduledDelayMillis: 5_000,
+    maxExportBatchSize: 100,
+    exportTimeoutMillis: 5_000,
+  });
+  const provider = new TracerProvider({
+    resource: resourceFromAttributes({ "service.name": "pi-pr-review" }),
+    spanProcessors: [processor],
+  });
+  const tracer = provider.getTracer("beachside.pr-review", "1.0.0");
 
-  const finished = [];
+  const rootParentCtx = extractParentContext();
   let runSpan = null;
+  let runCtx = rootParentCtx;
   let modelSpan = null;
-  let flushed = false;
+  let runFailed = false;
+  let shutDown = false;
   const toolSpans = new Map();
 
-  function startSpan(name, parentSpanId, attrs = {}) {
-    return {
-      traceId,
-      spanId: randomBytes(8).toString("hex"),
-      ...(parentSpanId ? { parentSpanId } : {}),
-      name,
-      kind: 1,
-      startTimeUnixNano: nowNano(),
-      attributes: Object.entries(attrs)
-        .filter(([, v]) => v !== undefined && v !== null)
-        .map(([k, v]) => encodeAttr(k, v)),
-      status: { code: 1 },
-    };
+  function finishSpan(span, isError = false) {
+    if (!span) return;
+    span.setStatus({ code: isError ? SpanStatusCode.ERROR : SpanStatusCode.OK });
+    span.end();
   }
 
-  function endSpan(span, isError = false) {
-    if (!span || span.endTimeUnixNano) return;
-    span.endTimeUnixNano = nowNano();
-    if (isError) span.status = { code: 2 };
-    finished.push(span);
-  }
-
-  async function flush() {
-    if (flushed) return;
-    flushed = true;
+  function closeOpenSpans() {
     if (modelSpan) {
-      endSpan(modelSpan, true);
+      finishSpan(modelSpan, true);
       modelSpan = null;
     }
-    for (const span of toolSpans.values()) endSpan(span, true);
+    for (const span of toolSpans.values()) finishSpan(span, true);
     toolSpans.clear();
     if (runSpan) {
-      endSpan(runSpan, false);
+      finishSpan(runSpan, runFailed);
       runSpan = null;
     }
-    if (finished.length === 0) return;
+  }
 
-    const payload = {
-      resourceSpans: [
-        {
-          resource: {
-            attributes: [{ key: "service.name", value: { stringValue: "pi-pr-review" } }],
-          },
-          scopeSpans: [
-            {
-              scope: { name: "beachside.pr-review", version: "1.0.0" },
-              spans: finished.splice(0, finished.length),
-            },
-          ],
-        },
-      ],
-    };
+  async function flush(shutdown = false) {
+    if (shutDown) return;
+    closeOpenSpans();
 
     try {
-      await fetch(\`\${endpoint}/v1/traces\`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(5000),
-      });
+      if (shutdown) {
+        shutDown = true;
+        await provider.shutdown();
+      } else {
+        await provider.forceFlush();
+      }
     } catch {
       // Never fail a review because telemetry export failed.
     }
   }
 
   pi.on("agent_start", () => {
-    flushed = false;
-    runSpan = startSpan("pi.run", rootParentId);
+    runFailed = false;
+    runSpan = tracer.startSpan("pi.run", undefined, rootParentCtx);
+    runCtx = trace.setSpan(rootParentCtx, runSpan);
   });
 
   pi.on("turn_start", (_event, ctx) => {
-    if (modelSpan) endSpan(modelSpan, true);
+    if (modelSpan) finishSpan(modelSpan, true);
     const model = ctx?.model;
-    modelSpan = startSpan("pi.model", runSpan?.spanId ?? rootParentId, {
-      "gen_ai.operation.name": "chat",
-      ...(model?.provider ? { "gen_ai.system": model.provider } : {}),
-      ...(model?.id ? { "gen_ai.request.model": model.id } : {}),
-    });
+    const attributes = { "gen_ai.operation.name": "chat" };
+    if (model?.provider) attributes["gen_ai.system"] = model.provider;
+    if (model?.id) attributes["gen_ai.request.model"] = model.id;
+    modelSpan = tracer.startSpan("pi.model", { attributes }, runCtx);
   });
 
   pi.on("message_end", (event) => {
     const msg = event?.message;
     if (!msg || msg.role !== "assistant" || !modelSpan) return;
-    if (msg.provider && !modelSpan.attributes.some((a) => a.key === "gen_ai.system")) {
-      modelSpan.attributes.push(encodeAttr("gen_ai.system", msg.provider));
-    }
-    if (msg.model && !modelSpan.attributes.some((a) => a.key === "gen_ai.request.model")) {
-      modelSpan.attributes.push(encodeAttr("gen_ai.request.model", msg.model));
-    }
+    if (msg.provider) modelSpan.setAttribute("gen_ai.system", msg.provider);
+    if (msg.model) modelSpan.setAttribute("gen_ai.request.model", msg.model);
     const usage = msg.usage;
     if (usage) {
       if (typeof usage.input === "number") {
-        modelSpan.attributes.push(encodeAttr("gen_ai.usage.input_tokens", usage.input));
+        modelSpan.setAttribute("gen_ai.usage.input_tokens", usage.input);
       }
       if (typeof usage.output === "number") {
-        modelSpan.attributes.push(encodeAttr("gen_ai.usage.output_tokens", usage.output));
+        modelSpan.setAttribute("gen_ai.usage.output_tokens", usage.output);
       }
     }
     const failed = msg.stopReason === "error" || msg.stopReason === "aborted";
-    endSpan(modelSpan, failed);
+    if (failed) runFailed = true;
+    finishSpan(modelSpan, failed);
     modelSpan = null;
   });
 
   pi.on("tool_execution_start", (event) => {
     const toolName = event?.toolName || "unknown";
-    const span = startSpan(\`pi.tool.\${toolName}\`, runSpan?.spanId ?? rootParentId, {
-      "gen_ai.tool.name": toolName,
-    });
-    toolSpans.set(event?.toolCallId ?? span.spanId, span);
+    const span = tracer.startSpan(
+      \`pi.tool.\${toolName}\`,
+      { attributes: { "gen_ai.tool.name": toolName } },
+      runCtx,
+    );
+    toolSpans.set(event?.toolCallId ?? span.spanContext().spanId, span);
   });
 
   pi.on("tool_execution_end", (event) => {
     const key = event?.toolCallId;
     const span = key ? toolSpans.get(key) : undefined;
     if (span) {
-      endSpan(span, Boolean(event?.isError));
+      finishSpan(span, Boolean(event?.isError));
       toolSpans.delete(key);
     }
   });
 
   pi.on("agent_end", async () => {
-    await flush();
+    await flush(false);
   });
 
   pi.on("session_shutdown", async () => {
-    await flush();
+    await flush(true);
   });
 }
 `;

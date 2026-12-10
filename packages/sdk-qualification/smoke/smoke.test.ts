@@ -143,6 +143,12 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
             ...(process.env.BEACHSIDE_CLOUD_URL
               ? [["BEACHSIDE_CLOUD_URL", process.env.BEACHSIDE_CLOUD_URL] as const]
               : []),
+            ...(process.env.BEACHSIDE_TRACES
+              ? [["BEACHSIDE_TRACES", process.env.BEACHSIDE_TRACES] as const]
+              : []),
+            ...(process.env.BEACHSIDE_TRACES_URL
+              ? [["BEACHSIDE_TRACES_URL", process.env.BEACHSIDE_TRACES_URL] as const]
+              : []),
           ]
         : [["BEACHSIDE_STATE_DIR", join(work, "state")] as const]),
       ["BEACHSIDE_PROFILE", provider],

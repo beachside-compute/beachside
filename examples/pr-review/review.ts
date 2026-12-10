@@ -7,6 +7,7 @@ import {
   ensureTools,
   HOME,
   LABEL,
+  OTEL_DIR,
   PATH,
   PI,
   redact,
@@ -101,7 +102,7 @@ export async function review(
   const clone = await sh(box, cloneScript(target), "Cloning the pull request", signal);
   console.log(clone.stdoutText().trim());
 
-  const traceExtensionPath = `${PI_DIR}/trace-extension.mjs`;
+  const traceExtensionPath = `${OTEL_DIR}/trace-extension.mjs`;
 
   await sh(box, `node -e "$SCRIPT"`, "Configuring Pi", signal, {
     env: {
