@@ -25,7 +25,8 @@ const Summary = z.object({
 
 type Summary = z.infer<typeof Summary>;
 
-const Created = z.object({ token: Summary, secret: z.string().startsWith("bst_") });
+const Secret = z.object({ secret: z.string().startsWith("bst_") });
+const Created = z.object({ token: Summary });
 const Listed = z.object({ tokens: z.array(Summary) });
 
 const ErrorBody = z.object({
@@ -60,7 +61,11 @@ function tokensPath(org: Org, rest = ""): string {
   return `/api/orgs/${encodeURIComponent(org.id)}/tokens${rest}`;
 }
 
-async function failure(response: Response, what: string): Promise<CliError> {
+async function failure(
+  response: Response,
+  what: string,
+  notFound = "check your orgs with `beachside org ls` and pick one with `beachside org use <slug>`",
+): Promise<CliError> {
   const body = ErrorBody.safeParse(await response.json().catch(() => undefined));
   const message = body.success ? body.data.error.message : undefined;
 
@@ -94,7 +99,7 @@ async function failure(response: Response, what: string): Promise<CliError> {
   return new CliError(
     code,
     `${what}: ${message ?? `Beachside Cloud answered ${response.status}`}`,
-    code === "NOT_FOUND" ? "list the org's tokens with `beachside token ls`" : undefined,
+    code === "NOT_FOUND" ? notFound : undefined,
     undefined,
     undefined,
     undefined,
@@ -163,17 +168,23 @@ async function createToken(session: Session, flags: Flags, args: string[]): Prom
   if (response.status >= 500) throw mayBeLive;
 
   if (!response.ok) throw await failure(response, what);
-  const created = Created.safeParse(await response.json().catch(() => undefined));
+  const body: unknown = await response.json().catch(() => undefined);
+  const secret = Secret.safeParse(body);
 
-  if (!created.success) throw mayBeLive;
-  const summary = created.data.token;
+  if (!secret.success) throw mayBeLive;
+  // The secret is never shown again, so a summary this CLI cannot read does not cost it.
+  const summary = Created.safeParse(body).data?.token;
+
+  const about = summary
+    ? `${summary.name} (${summary.role}) in ${org.slug}, token ${summary.id}, expires ${day(summary.expiresAt, "never")}`
+    : `${name} in ${org.slug}`;
 
   // Shown once, on purpose: this is the command that hands a token out.
   session.ctx.out.success(
-    { org: orgData(org), ...summary, token: created.data.secret },
+    { org: orgData(org), ...(summary ?? { name, role }), token: secret.data.secret },
     [
-      `# ${summary.name} (${summary.role}) in ${org.slug}, token ${summary.id}, expires ${day(summary.expiresAt, "never")}. Shown once; it acts as you in this org.`,
-      `export BEACHSIDE_TOKEN=${created.data.secret}`,
+      `# ${about}. Shown once; it acts as you in this org.`,
+      `export BEACHSIDE_TOKEN=${secret.data.secret}`,
     ].join("\n"),
   );
 
@@ -222,7 +233,8 @@ async function revokeToken(session: Session, args: string[]): Promise<number> {
     timeoutMs,
   });
 
-  if (!response.ok) throw await failure(response, what);
+  if (!response.ok)
+    throw await failure(response, what, "list the org's tokens with `beachside token ls`");
 
   session.ctx.out.success({ org: orgData(org), id, revoked: true }, `revoked ${id}`);
 

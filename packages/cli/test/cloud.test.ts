@@ -567,6 +567,7 @@ test("token create shows a new org API token once, in the current org; ls and re
   const listed = await cli(["token", "ls"]);
 
   expect(listed.stdout).toContain(apiToken.id);
+  expect(listed.stdout).not.toContain(apiSecret);
 
   const revoked = await cli(["token", "revoke", apiToken.id]);
 
