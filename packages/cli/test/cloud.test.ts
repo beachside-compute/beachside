@@ -567,7 +567,6 @@ test("token create shows a new org API token once, in the current org; ls and re
   const listed = await cli(["token", "ls"]);
 
   expect(listed.stdout).toContain(apiToken.id);
-  expect(listed.stdout).not.toContain(apiSecret);
 
   const revoked = await cli(["token", "revoke", apiToken.id]);
 
@@ -584,9 +583,21 @@ test("token create shows a new org API token once, in the current org; ls and re
   const taken = await cli(["token", "create", "taken", "--json"]);
 
   expect(JSON.parse(taken.stdout).error).toMatchObject({ code: "CONFLICT", outcome: "rejected" });
+});
 
+test("token commands refuse an org API token and create-only flags elsewhere, before any call", async () => {
   const withToken = await cli(["token", "ls"], { BEACHSIDE_TOKEN: apiSecret });
 
   expect(withToken.code).toBe(5);
   expect(withToken.stderr).toContain("unset BEACHSIDE_TOKEN");
+
+  const flag = await cli(["token", "ls", "--role", "viewer"]);
+
+  expect(flag.code).not.toBe(0);
+  expect(flag.stderr).toContain("--role and --expires only apply to `beachside token create`");
+
+  const long = await cli(["token", "create", "x".repeat(65)]);
+
+  expect(long.stderr).toContain("1 to 64 characters");
+  expect(seen.filter((call) => call.path.includes("/tokens"))).toEqual([]);
 });

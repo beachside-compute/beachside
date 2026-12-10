@@ -51,7 +51,7 @@ In GitHub Actions jobs with `permissions: { id-token: write }`, the CLI automati
 
 ### Static org API token
 
-Set `BEACHSIDE_TOKEN` to an org API token, and the CLI uses it instead of a `beachside login` session or GitHub Actions OIDC: sandboxes it creates show in that org's fleet, and `create --grant` uses that org's broker. The token picks its own org. It is sent only to Beachside Cloud, never printed, and wins over a stored session or OIDC while it is set.
+Set `BEACHSIDE_TOKEN` to an org API token, and the CLI uses it instead of a `beachside login` session or GitHub Actions OIDC: sandboxes it creates show in that org's fleet, and `create --grant` uses that org's broker. The token picks its own org. It is sent only to Beachside Cloud, never printed by the commands that use it, and wins over a stored session or OIDC while it is set.
 
 ## Org API tokens
 

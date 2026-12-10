@@ -15,7 +15,7 @@ const timeoutMs = 15_000;
 const Summary = z.object({
   id: z.string(),
   name: z.string(),
-  role: z.enum(roles),
+  role: z.string(),
   start: z.string(),
   createdBy: z.object({ id: z.string(), name: z.string() }),
   createdAt: z.string(),
