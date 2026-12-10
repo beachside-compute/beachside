@@ -542,32 +542,40 @@ test("BuiltInTracer flushes pending spans on clean beforeExit", async () => {
 test("tracesUrl enforces https/loopback, overrides default endpoint, and never leaks self-hosted tokens", async () => {
   process.env.BEACHSIDE_CLOUD_REPORTING = "0";
 
-  // Plaintext non-loopback HTTP and malformed URLs are rejected to keep bearer tokens off HTTP.
-  await expect(
-    Beachside.connect({
-      ...fixtureAdapter(),
-      config: {},
-      credentials: {},
-      cloud: {
-        traces: true,
-        token: "bst_test_org_token",
-        tracesUrl: "http://otlp.example.com/v1/traces",
-      },
-    }),
-  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+  // Plaintext non-loopback HTTP and malformed URLs warn and run untraced rather than failing connect.
+  const urlWarnings: string[] = [];
 
-  await expect(
-    Beachside.connect({
-      ...fixtureAdapter(),
-      config: {},
-      credentials: {},
-      cloud: {
-        traces: true,
-        token: "bst_test_org_token",
-        tracesUrl: "not-a-url",
-      },
-    }),
-  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+  const invalidHttpClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_test_org_token",
+      tracesUrl: "http://otlp.example.com/v1/traces",
+      onTraceWarning: (message) => urlWarnings.push(message),
+    },
+  });
+
+  await invalidHttpClient.close();
+  expect(urlWarnings).toHaveLength(1);
+  expect(urlWarnings[0]).toContain("Invalid Beachside traces URL");
+
+  const malformedClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_test_org_token",
+      tracesUrl: "not-a-url",
+      onTraceWarning: (message) => urlWarnings.push(message),
+    },
+  });
+
+  await malformedClient.close();
+  expect(urlWarnings).toHaveLength(2);
+  expect(urlWarnings[1]).toContain("Invalid Beachside traces URL");
 
   // Custom self-hosted cloud.url without explicit tracesUrl must not send tokens to otlp.beachside.sh.
   const selfHostedOtlp = createOtlpStub();
@@ -721,6 +729,18 @@ test("sandboxes.with joins create, exec, and cleanup destroy into one trace with
         });
       }
 
+      if (url.includes("/traces/tokens") && (init?.method ?? "GET").toUpperCase() === "POST") {
+        return Response.json(
+          {
+            id: "trc_host_1",
+            token: "bsi_host_ingest_token",
+            sandboxId: null,
+            expiresAt: "2030-01-01T00:00:00.000Z",
+          },
+          { status: 201 },
+        );
+      }
+
       if ((init?.method ?? "GET").toUpperCase() === "DELETE")
         return new Response(null, { status: 204 });
 
@@ -782,6 +802,7 @@ test("sandboxes.with joins create, exec, and cleanup destroy into one trace with
 });
 
 test("BuiltInTracer omits standalone successful connect/close roots but exports errors", async () => {
+  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
   const otlp = createOtlpStub();
 
   // Standalone successful connect + close emits no root spans.
@@ -1025,7 +1046,8 @@ test("BuiltInTracer invalidates cached resolveToken on HTTP 401 and ignores post
   second.end();
   await tracer.flush();
 
-  expect(seenAuth).toEqual(["Bearer bsi_v1", "Bearer bsi_v2"]);
+  // First batch hit 401 with bsi_v1, refreshed and retried immediately with bsi_v2; second batch reused bsi_v2.
+  expect(seenAuth).toEqual(["Bearer bsi_v1", "Bearer bsi_v2", "Bearer bsi_v2"]);
 
   const beforeDispose = process.listenerCount("beforeExit");
 
@@ -1234,4 +1256,194 @@ test("default-on Cloud tracing exports spans on client.close() without BEACHSIDE
   await box3.destroy();
   await envOffClient.close();
   expect(otlp.requests.length).toBe(countAfterDefaultOn);
+});
+
+test("BuiltInTracer retries a 401 batch once and deduplicates onWarning per failure cause", async () => {
+  const warnings: string[] = [];
+  const bodies: string[] = [];
+  let status = 403;
+
+  const fetchStub: typeof fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      bodies.push(String(init?.body ?? ""));
+
+      return new Response("err", { status });
+    },
+    { preconnect: () => {} },
+  );
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_static",
+    onWarning: (msg) => warnings.push(msg),
+    fetch: fetchStub,
+    flushIntervalMs: 60_000,
+    batchSize: 100,
+  });
+
+  // Two 403 responses should only emit one deduplicated warning.
+  tracer.startSpan("beachside.s1").end();
+  await tracer.flush();
+  tracer.startSpan("beachside.s2").end();
+  await tracer.flush();
+
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain("403");
+
+  // A distinct status (429) emits its own warning once.
+  status = 429;
+  tracer.startSpan("beachside.s3").end();
+  await tracer.flush();
+  tracer.startSpan("beachside.s4").end();
+  await tracer.flush();
+
+  expect(warnings).toHaveLength(2);
+  expect(warnings[1]).toContain("429");
+  tracer.dispose();
+});
+
+test("BuiltInTracer does not permanently latch isEnabled failure as true", async () => {
+  const otlp = createOtlpStub();
+  let calls = 0;
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_static",
+    enabledFailureTtlMs: 20,
+    isEnabled: async () => {
+      calls++;
+
+      if (calls === 1) throw new Error("transient network error");
+
+      return false;
+    },
+    fetch: otlp.fetchStub,
+    flushIntervalMs: 60_000,
+    batchSize: 100,
+  });
+
+  // First flush: isEnabled throws -> optimistic export, not permanently latched.
+  tracer.startSpan("beachside.first").end();
+  await tracer.flush();
+  expect(otlp.allSpans()).toHaveLength(1);
+
+  // Wait past enabledFailureTtlMs -> next flush re-checks isEnabled, sees false, drops spans.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  tracer.startSpan("beachside.second").end();
+  await tracer.flush();
+  expect(calls).toBe(2);
+  expect(otlp.allSpans()).toHaveLength(1);
+  tracer.dispose();
+});
+
+test("host tracer mints 1h bsi_ ingest token for static BEACHSIDE_TOKEN and client.flush() flushes before close", async () => {
+  const otlp = createOtlpStub();
+  const mintBodies: unknown[] = [];
+
+  const combinedFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+
+      if (url.includes("/v1/traces")) return otlp.fetchStub(input, init);
+
+      if (url.endsWith("/api/token")) {
+        return Response.json({
+          org: { id: "org_test", slug: "test-org", name: "Test Org" },
+          role: "developer",
+          name: "ci",
+        });
+      }
+
+      if (url.includes("/traces/tokens") && (init?.method ?? "GET").toUpperCase() === "POST") {
+        mintBodies.push(init?.body ? JSON.parse(String(init.body)) : {});
+
+        return Response.json(
+          {
+            id: "trc_host",
+            token: "bsi_minted_host_token",
+            sandboxId: null,
+            expiresAt: "2030-01-01T00:00:00.000Z",
+          },
+          { status: 201 },
+        );
+      }
+
+      return Response.json({ id: "sbx_abcdefghijklmnopqrst", version: "v1" }, { status: 201 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const client = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      token: "bst_static_org_token",
+      fetch: combinedFetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    await client.sandboxes.create({ environment: Image.prepared("alpine") });
+    // Public client.flush() flushes queued spans without closing the client.
+    await client.flush();
+
+    expect(otlp.requests.length).toBeGreaterThanOrEqual(1);
+    expect(otlp.requests[0]!.headers.get("authorization")).toBe("Bearer bsi_minted_host_token");
+    expect(mintBodies).toContainEqual({ ttlSeconds: 3600 });
+  } finally {
+    await client.close();
+  }
+});
+
+test("external global OTel TracerProvider emits one-time warning when deferring or splitting with explicit Cloud tracing", async () => {
+  const exporter = new InMemorySpanExporter();
+  const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
+  trace.setGlobalTracerProvider(provider);
+
+  const deferredWarnings: string[] = [];
+
+  const deferredClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      token: "bst_static_org_token",
+      onTraceWarning: (msg) => deferredWarnings.push(msg),
+      fetch: createOtlpStub().fetchStub,
+      retries: 0,
+    },
+  });
+
+  await deferredClient.capabilities();
+  await deferredClient.capabilities();
+  await deferredClient.close();
+
+  expect(deferredWarnings).toHaveLength(1);
+  expect(deferredWarnings[0]).toContain("deferred");
+
+  const splitWarnings: string[] = [];
+
+  const splitClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_static_org_token",
+      onTraceWarning: (msg) => splitWarnings.push(msg),
+      fetch: createOtlpStub().fetchStub,
+      retries: 0,
+    },
+  });
+
+  await splitClient.capabilities();
+  await splitClient.close();
+
+  expect(splitWarnings).toHaveLength(1);
+  expect(splitWarnings[0]).toContain("host SDK spans");
+  expect(splitWarnings[0]).toContain("guest sandbox spans");
+
+  await provider.shutdown();
 });

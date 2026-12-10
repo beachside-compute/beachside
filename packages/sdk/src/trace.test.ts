@@ -5,7 +5,9 @@ import { Beachside, Image } from "./index";
 import {
   DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
+  clampTraceTtlSeconds,
   generateTraceParent,
+  resolveTraceEndpoints,
   restrictedNetworkWarning,
 } from "./trace";
 
@@ -17,26 +19,72 @@ type Captured = {
   createEnv?: Record<string, string>;
   execEnv?: Record<string, string>;
   streamEnv?: Record<string, string>;
+  terminalEnv?: Record<string, string>;
+  restoreEnv?: Record<string, string>;
 };
 
-function makeAdapter(captured: Captured, options: { createEnv?: boolean } = {}) {
+function makeAdapter(
+  captured: Captured,
+  options: { createEnv?: boolean; restoreEnv?: boolean; defaultNetwork?: string } = {},
+) {
   const scope = { authority: { kind: "account", id: "one" }, partition: { region: "us-1" } };
 
   return defineAdapter({
     name: "fake",
-    config: z.strictObject({}),
+    config: z.looseObject({}),
     credentials: z.strictObject({}),
     async connect() {
       return {
         scope,
         defaultImage: { kind: "prepared" as const, value: "base" },
+        ...(options.defaultNetwork && { defaultNetworkPolicy: options.defaultNetwork }),
         supports: {
           images: ["prepared" as const],
-          network: ["internet", "blocked"],
-          lifetime: { minSeconds: 60, maxSeconds: 86_400 },
+          network: ["internet", "blocked", "allow"],
+          lifetime: { minSeconds: 60, maxSeconds: 200_000 },
           ...(options.createEnv !== false && { createEnv: true }),
           exec: { commands: ["argv" as const, "shell" as const], maxOutputBytes: 1_048_576 },
         },
+        sandboxFork: {
+          capabilities: {
+            preserve: "filesystem" as const,
+            interruption: "none" as const,
+            execution: "fresh" as const,
+            independentLifecycle: true,
+            options: {},
+          },
+          async submit(_input, ctx) {
+            const id = "box-fork-1";
+
+            return {
+              id,
+              reference: sandboxReference("fake", scope, id, {
+                operation: ctx.operationId,
+                submission: ctx.submissionId,
+              }),
+              state: "running" as const,
+            };
+          },
+        },
+        ...(options.restoreEnv && {
+          snapshotRestore: {
+            mountInput: "specs" as const,
+            options: { env: true, labels: true },
+            async submit(input, ctx) {
+              captured.restoreEnv = input.request.env ? { ...input.request.env } : undefined;
+              const id = "box-restored-1";
+
+              return {
+                id,
+                reference: sandboxReference("fake", scope, id, {
+                  operation: ctx.operationId,
+                  submission: ctx.submissionId,
+                }),
+                state: "running" as const,
+              };
+            },
+          },
+        }),
         async create(input, ctx) {
           captured.createEnv = input.env ? { ...input.env } : undefined;
           const id = "box-1";
@@ -48,6 +96,36 @@ function makeAdapter(captured: Captured, options: { createEnv?: boolean } = {}) 
               submission: ctx.submissionId,
             }),
             state: "running" as const,
+          };
+        },
+        async reopen(reference) {
+          return {
+            id: reference.nativeId,
+            reference,
+            state: "running" as const,
+          };
+        },
+        async snapshotInspect(reference) {
+          return {
+            reference,
+            preserve: "filesystem" as const,
+            restoreExecution: "fresh" as const,
+            consistency: "crash-consistent" as const,
+            source: null,
+            state: "ready" as const,
+            createdAt: null,
+            expiration: "unknown" as const,
+            excludedPaths: null,
+            mounts: [],
+            mountHandling: "none" as const,
+            restore: {
+              networkPolicies: ["internet", "blocked", "allow"],
+              resources: false,
+              mounts: false,
+              independentLifecycle: true,
+            },
+            dependencies: [],
+            nativeDependencies: null,
           };
         },
         async exec(input) {
@@ -64,12 +142,18 @@ function makeAdapter(captured: Captured, options: { createEnv?: boolean } = {}) 
           supports: {
             commands: ["argv" as const, "shell" as const],
             output: { modes: ["stream" as const], formats: ["bytes" as const] },
-            stdin: "closed" as const,
+            stdin: "bytes" as const,
             execCapture: "bytes" as const,
             sustainedOutput: true,
+            binaryOutput: true,
+            terminal: { resize: true },
           },
           async start(input) {
-            captured.streamEnv = input.env ? { ...input.env } : undefined;
+            if (input.terminal) {
+              captured.terminalEnv = input.env ? { ...input.env } : undefined;
+            } else {
+              captured.streamEnv = input.env ? { ...input.env } : undefined;
+            }
 
             return {
               id: "proc-1",
@@ -88,6 +172,9 @@ function makeAdapter(captured: Captured, options: { createEnv?: boolean } = {}) 
                 stderr: new Uint8Array(),
                 truncated: false,
               }),
+              write: async () => undefined,
+              closeStdin: async () => undefined,
+              resize: async () => undefined,
               detach: async () => undefined,
               status: async () => ({ state: "exited" as const, exitCode: 0 }),
               terminate: async () => undefined,
@@ -99,12 +186,24 @@ function makeAdapter(captured: Captured, options: { createEnv?: boolean } = {}) 
   });
 }
 
-function fakeCloud(options: { mintStatus?: number; traceDefault?: boolean } = {}) {
-  const mintBodies: unknown[] = [];
+function fakeCloud(
+  options: {
+    mintStatus?: number;
+    traceDefault?: boolean;
+    fleetSandboxes?: unknown[];
+    fleetStatus?: number;
+  } = {},
+) {
+  const mintBodies: Array<{ sandboxId?: string; ttlSeconds?: number }> = [];
   let mintCount = 0;
+  let stateCreateCount = 0;
 
   const customFetch: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
+
+    if (url.pathname.endsWith("/v1/traces")) {
+      return Response.json({}, { status: 200 });
+    }
 
     if (url.pathname === "/api/token")
       return Response.json({
@@ -114,9 +213,28 @@ function fakeCloud(options: { mintStatus?: number; traceDefault?: boolean } = {}
         ...(options.traceDefault !== undefined && { traceDefault: options.traceDefault }),
       });
 
+    if (url.pathname === "/api/orgs/org_test/fleet") {
+      if (options.fleetStatus && options.fleetStatus >= 400) {
+        return Response.json(
+          { error: { code: "unavailable", message: "Fleet unavailable." } },
+          { status: options.fleetStatus },
+        );
+      }
+
+      const sandboxes = options.fleetSandboxes ?? [];
+
+      return Response.json({
+        sandboxes,
+        total: sandboxes.length,
+        pageSize: 100,
+        nextCursor: null,
+      });
+    }
+
     if (url.pathname === "/api/orgs/org_test/traces/tokens" && init?.method === "POST") {
       mintCount++;
-      mintBodies.push(init.body ? JSON.parse(String(init.body)) : null);
+      const parsed = init.body ? JSON.parse(String(init.body)) : {};
+      mintBodies.push(parsed);
 
       if (options.mintStatus && options.mintStatus >= 400)
         return Response.json(
@@ -127,16 +245,25 @@ function fakeCloud(options: { mintStatus?: number; traceDefault?: boolean } = {}
       return Response.json(
         {
           id: `trc_${mintCount}`,
-          token: ingestToken,
-          sandboxId: "sbx_test",
+          token: parsed.sandboxId ? `bsi_${parsed.sandboxId}_${mintCount}` : ingestToken,
+          sandboxId: parsed.sandboxId ?? null,
           expiresAt: "2030-01-01T00:00:00.000Z",
         },
         { status: 201 },
       );
     }
 
-    if (url.pathname.startsWith("/api/orgs/org_test/state/"))
-      return Response.json({ id: "sbx_cloud_1", version: "1" });
+    if (url.pathname.startsWith("/api/orgs/org_test/state/")) {
+      const isCreate =
+        init?.method === "PUT" && new Headers(init.headers).get("if-none-match") === "*";
+
+      if (isCreate) stateCreateCount++;
+
+      return Response.json({
+        id: `sbx_cloud_${String(Math.max(1, stateCreateCount)).padStart(14, "0")}`,
+        version: "1",
+      });
+    }
 
     return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
   };
@@ -189,12 +316,15 @@ test("create({ trace: true }) mints ingest token and injects three OTLP env vars
   }
 
   expect(warnings).toEqual([]);
-  expect(cloud.getMintCount()).toBe(1);
-  expect(cloud.mintBodies[0]).toMatchObject({ ttlSeconds: 1800 });
+  const sandboxMints = cloud.mintBodies.filter((body) => body.sandboxId !== undefined);
+  expect(sandboxMints).toHaveLength(1);
+  expect(sandboxMints[0]).toMatchObject({ ttlSeconds: 1800 });
   expect(captured.createEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
   expect(captured.createEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
-    `Authorization=Bearer ${ingestToken}`,
+    `Authorization=Bearer bsi_sbx_cloud_00000000000001_1`,
   );
+  expect(captured.createEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
+  expect(captured.createEnv?.OTEL_SERVICE_NAME).toBe("beachside-sandbox");
   expect(captured.createEnv?.TRACEPARENT).toMatch(traceparentPattern);
   expect(JSON.stringify(captured.createEnv)).not.toContain(orgToken);
 });
@@ -222,8 +352,10 @@ test("exec({ trace: true }) injects three OTLP env vars once on buffered and str
     expect(cloud.getMintCount()).toBe(1);
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
-      `Authorization=Bearer ${ingestToken}`,
+      `Authorization=Bearer bsi_sbx_cloud_00000000000001_1`,
     );
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
+    expect(captured.execEnv?.OTEL_SERVICE_NAME).toBe("beachside-sandbox");
     expect(captured.execEnv?.TRACEPARENT).toMatch(traceparentPattern);
     expect(JSON.stringify(captured.execEnv)).not.toContain(orgToken);
 
@@ -236,7 +368,7 @@ test("exec({ trace: true }) injects three OTLP env vars once on buffered and str
     expect(cloud.getMintCount()).toBe(1);
     expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
     expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
-      `Authorization=Bearer ${ingestToken}`,
+      `Authorization=Bearer bsi_sbx_cloud_00000000000001_1`,
     );
     expect(captured.streamEnv?.TRACEPARENT).toMatch(traceparentPattern);
     expect(captured.streamEnv?.TRACEPARENT).not.toBe(captured.execEnv?.TRACEPARENT);
@@ -329,8 +461,10 @@ test("default-on Cloud tracing injects guest OTLP env on create and exec argv sh
     const box = await client.sandboxes.create({ network: "internet" });
     expect(captured.createEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
     expect(captured.createEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
-      `Authorization=Bearer ${ingestToken}`,
+      `Authorization=Bearer bsi_sbx_cloud_00000000000001_1`,
     );
+    expect(captured.createEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
+    expect(captured.createEnv?.OTEL_SERVICE_NAME).toBe("beachside-sandbox");
     expect(captured.createEnv?.TRACEPARENT).toMatch(traceparentPattern);
 
     // Argv shorthand exec(["echo", "hi"]) also injects guest OTLP env automatically.
@@ -377,5 +511,359 @@ test("default-on Cloud tracing injects guest OTLP env on create and exec argv sh
     expect(disabledCloud.getMintCount()).toBe(0);
   } finally {
     await disabledClient.close();
+  }
+});
+
+test("clampTraceTtlSeconds clamps <=86400 and omits >86400 or undefined for 7-day server ceiling", () => {
+  expect(clampTraceTtlSeconds(undefined)).toBeUndefined();
+  expect(clampTraceTtlSeconds(Number.NaN)).toBeUndefined();
+  expect(clampTraceTtlSeconds(10)).toBe(60);
+  expect(clampTraceTtlSeconds(1800)).toBe(1800);
+  expect(clampTraceTtlSeconds(86_400)).toBe(86_400);
+  expect(clampTraceTtlSeconds(86_401)).toBeUndefined();
+  expect(clampTraceTtlSeconds(7 * 86_400)).toBeUndefined();
+});
+
+test("resolveTraceEndpoints treats loopback cloud.url like self-hosted when no tracesUrl is set", () => {
+  expect(resolveTraceEndpoints({ cloudUrl: "http://localhost:5173" })).toBeNull();
+  expect(resolveTraceEndpoints({ cloudUrl: "http://127.0.0.1:8787" })).toBeNull();
+  expect(
+    resolveTraceEndpoints({
+      cloudUrl: "http://localhost:5173",
+      tracesUrl: "http://127.0.0.1:4318",
+    }),
+  ).toEqual({
+    tracesUrl: "http://127.0.0.1:4318/v1/traces",
+    baseEndpoint: "http://127.0.0.1:4318",
+  });
+});
+
+test("restrictedNetworkWarning honors allowlist matching target OTLP hostname", () => {
+  expect(restrictedNetworkWarning("allow", { allowlist: ["otlp.beachside.sh"] })).toBeUndefined();
+  expect(restrictedNetworkWarning("allow", { allowlist: ["*.beachside.sh"] })).toBeUndefined();
+  expect(restrictedNetworkWarning("allow", { allowlist: ["github.com"] })).toContain(
+    "otlp.beachside.sh",
+  );
+  expect(
+    restrictedNetworkWarning("allow", {
+      allowlist: ["otlp.custom.example"],
+      tracesUrl: "https://otlp.custom.example/v1/traces",
+    }),
+  ).toBeUndefined();
+  expect(restrictedNetworkWarning("blocked", { allowlist: ["otlp.beachside.sh"] })).toContain(
+    "otlp.beachside.sh",
+  );
+});
+
+test("create passes adapter default lifetime TTL and omits TTL > 86400", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: { lifecycle: { lifetimeSeconds: 1800 } },
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    // Uses adapter-level default lifetime when per-create lifecycle is omitted.
+    await client.sandboxes.create({ network: "internet" });
+    expect(cloud.mintBodies[0]).toMatchObject({ ttlSeconds: 1800 });
+
+    // Per-create lifetime > 86400 omits ttlSeconds so the server applies its 7-day ceiling.
+    await client.sandboxes.create({
+      network: "internet",
+      lifecycle: { lifetimeSeconds: 172_800 },
+    });
+    expect(cloud.mintBodies[1]?.ttlSeconds).toBeUndefined();
+    expect(cloud.mintBodies[1]?.sandboxId).toBeDefined();
+  } finally {
+    await client.close();
+  }
+});
+
+test("auto mode allows guest tracing on restricted network when allowlist permits OTLP host", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured, { defaultNetwork: "allow" }),
+    config: { network: { allow: ["*.beachside.sh"] } },
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    await client.sandboxes.create({ network: "allow" });
+    expect(captured.createEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+  } finally {
+    await client.close();
+  }
+});
+
+test("processes.start and terminals.start inject guest OTLP env and honor trace: false", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const box = await client.sandboxes.create({ network: "internet" });
+
+    // Default-on process start injects trace env.
+    const proc = await box.processes.start({ command: { kind: "argv", argv: ["echo", "hi"] } });
+    await proc.wait();
+    expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
+    expect(captured.streamEnv?.OTEL_SERVICE_NAME).toBe("beachside-sandbox");
+    expect(captured.streamEnv?.TRACEPARENT).toMatch(traceparentPattern);
+
+    // trace: false scrubs trace env on processes.start.
+    const quietProc = await box.processes.start({
+      command: { kind: "argv", argv: ["echo", "quiet"] },
+      trace: false,
+    });
+
+    await quietProc.wait();
+    expect(captured.streamEnv?.OTEL_SDK_DISABLED).toBe("true");
+    expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe("");
+
+    // Default-on terminal start injects trace env.
+    const term = await box.terminals.start({
+      command: { kind: "argv", argv: ["sh"] },
+      columns: 80,
+      rows: 24,
+    });
+
+    await term.wait();
+    expect(captured.terminalEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(captured.terminalEnv?.TRACEPARENT).toMatch(traceparentPattern);
+
+    // trace: false scrubs trace env on terminals.start.
+    const quietTerm = await box.terminals.start({
+      command: { kind: "argv", argv: ["sh"] },
+      columns: 80,
+      rows: 24,
+      trace: false,
+    });
+
+    await quietTerm.wait();
+    expect(captured.terminalEnv?.OTEL_SDK_DISABLED).toBe("true");
+    expect(captured.terminalEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe("");
+  } finally {
+    await client.close();
+  }
+});
+
+test("implicit tracing never overwrites caller BYO OTLP env on create, exec, and processes.start; explicit trace: true overrides while preserving protocol/service name", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    // Implicit create with BYO OTEL_EXPORTER_OTLP_ENDPOINT: do NOT inject Beachside headers!
+    const box = await client.sandboxes.create({
+      network: "internet",
+      env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://my-otel.example" },
+    });
+
+    expect(captured.createEnv).toEqual({
+      OTEL_EXPORTER_OTLP_ENDPOINT: "https://my-otel.example",
+    });
+
+    // Implicit exec with BYO OTEL_EXPORTER_OTLP_HEADERS: do NOT inject Beachside endpoint!
+    await box.exec({
+      command: { kind: "argv", argv: ["echo", "byo"] },
+      env: { OTEL_EXPORTER_OTLP_HEADERS: "x-api-key=secret" },
+    });
+    expect(captured.execEnv).toEqual({
+      OTEL_EXPORTER_OTLP_HEADERS: "x-api-key=secret",
+    });
+
+    // Implicit processes.start with BYO endpoint: untouched.
+    const proc = await box.processes.start({
+      command: { kind: "argv", argv: ["echo", "byo-proc"] },
+      env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://my-otel.example" },
+    });
+
+    await proc.wait();
+    expect(captured.streamEnv).toEqual({
+      OTEL_EXPORTER_OTLP_ENDPOINT: "https://my-otel.example",
+    });
+
+    // Explicit trace: true overrides endpoint/headers/traceparent but preserves caller protocol & service name.
+    await box.exec({
+      command: { kind: "argv", argv: ["echo", "explicit"] },
+      trace: true,
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: "https://my-otel.example",
+        OTEL_EXPORTER_OTLP_PROTOCOL: "grpc",
+        OTEL_SERVICE_NAME: "my-agent",
+      },
+    });
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_HEADERS).toContain("Authorization=Bearer ");
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("grpc");
+    expect(captured.execEnv?.OTEL_SERVICE_NAME).toBe("my-agent");
+  } finally {
+    await client.close();
+  }
+});
+
+test("fork and restore mint fresh sandbox-scoped trace tokens for the new sandbox", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured, { restoreEnv: true }),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const parent = await client.sandboxes.create({ network: "internet" });
+    const parentToken = captured.createEnv?.OTEL_EXPORTER_OTLP_HEADERS;
+
+    const forked = await parent.fork();
+    await forked.exec(["echo", "in-fork"]);
+    const forkToken = captured.execEnv?.OTEL_EXPORTER_OTLP_HEADERS;
+    expect(forkToken).toBeDefined();
+    expect(forkToken).not.toBe(parentToken);
+
+    const snapRef = {
+      version: 1 as const,
+      kind: "snapshot" as const,
+      provider: "fake",
+      scope: { authority: { kind: "account", id: "one" }, partition: { region: "us-1" } },
+      nativeId: "snap-1",
+      ownership: "verified-created" as const,
+    };
+
+    const snap = await client.snapshots.get(snapRef);
+    const restored = await snap.restore({ network: "internet" });
+    expect(captured.restoreEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(captured.restoreEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBeDefined();
+    expect(captured.restoreEnv?.OTEL_EXPORTER_OTLP_HEADERS).not.toBe(parentToken);
+    expect(captured.restoreEnv?.OTEL_EXPORTER_OTLP_HEADERS).not.toBe(forkToken);
+    expect(restored.id).toBe("box-restored-1");
+  } finally {
+    await client.close();
+  }
+});
+
+test("sandboxes.get resolves reopened sandbox Cloud id via fleet API and fails open when unavailable", async () => {
+  const scope = { authority: { kind: "account", id: "one" }, partition: { region: "us-1" } };
+
+  const ref = {
+    version: 1 as const,
+    kind: "sandbox" as const,
+    provider: "fake",
+    scope,
+    nativeId: "box-reopen-1",
+    ownership: "verified-created" as const,
+  };
+
+  const reopenedCloudId = "sbx_reopened1234567890";
+  const captured: Captured = {};
+
+  const cloud = fakeCloud({
+    fleetSandboxes: [
+      {
+        id: reopenedCloudId,
+        ref: "sbx_client_ref_1",
+        name: "reopened-box",
+        provider: "fake",
+        status: "running",
+        user: { id: "usr_1", name: "dev" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        lastSeenAt: "2026-01-01T00:00:00.000Z",
+        archivedAt: null,
+        reference: ref,
+      },
+    ],
+  });
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const box = await client.sandboxes.get(ref);
+    await box.exec(["echo", "reopened"]);
+
+    const sandboxMint = cloud.mintBodies.find((b) => b.sandboxId === reopenedCloudId);
+    expect(sandboxMint).toBeDefined();
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_HEADERS).toContain(reopenedCloudId);
+  } finally {
+    await client.close();
+  }
+
+  // Fleet lookup failure must fail open and never break sandboxes.get.
+  const failingCloud = fakeCloud({ fleetStatus: 500 });
+
+  const failingClient = await Beachside.connect({
+    adapter: makeAdapter({}),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: failingCloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const box = await failingClient.sandboxes.get(ref);
+    expect(box.id).toBe("box-reopen-1");
+  } finally {
+    await failingClient.close();
   }
 });

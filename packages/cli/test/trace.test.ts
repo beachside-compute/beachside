@@ -205,6 +205,7 @@ async function runCli(
     XDG_CACHE_HOME: join(dir, "xdg-cache"),
     BEACHSIDE_CONFIG: configPath,
     BEACHSIDE_CLOUD_URL: cloud.url.origin,
+    BEACHSIDE_TRACES_URL: DEFAULT_OTLP_ENDPOINT,
     BEACHSIDE_TOKEN: orgToken,
     BEACHSIDE_FAKE_URL: String(provider.url),
     BEACHSIDE_FAKE_TOKEN: providerToken,

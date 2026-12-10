@@ -6,6 +6,14 @@ const Empty = z.strictObject({});
 const Requested = z.looseObject({
   resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
   region: z.string().optional().catch(undefined),
+  lifecycle: z
+    .object({ lifetimeSeconds: z.number().int().positive().safe().optional() })
+    .optional()
+    .catch(undefined),
+  network: z
+    .object({ allow: z.array(z.string()) })
+    .optional()
+    .catch(undefined),
 });
 
 export type BoundAdapter = AdapterDefinition<typeof Empty, typeof Empty, RuntimeSession> & {
@@ -14,6 +22,10 @@ export type BoundAdapter = AdapterDefinition<typeof Empty, typeof Empty, Runtime
   readonly resources?: { vcpus?: number; memoryMiB?: number };
   /** The region the bound config asks for, if any; usage reports fall back to it. */
   readonly region?: string;
+  /** The default sandbox lifetime the bound config asks for, if any. */
+  readonly lifecycle?: { lifetimeSeconds?: number };
+  /** The egress allowlist the bound config asks for, if any. */
+  readonly networkAllowlist?: readonly string[];
 };
 
 /** Bind first-party provider settings while retaining the public adapter connection lifecycle. */
@@ -36,12 +48,18 @@ export function bindAdapter<C extends z.ZodType, K extends z.ZodType, S extends 
     },
   };
 
-  const { resources, region } = Requested.safeParse(config).data ?? {};
+  const { resources, region, lifecycle, network } = Requested.safeParse(config).data ?? {};
+
+  const networkAllowlist = network ? [...network.allow] : undefined;
 
   return Object.freeze({
     ...bound,
     bound: true as const,
     ...(resources && { resources }),
     ...(region && { region }),
+    ...(lifecycle?.lifetimeSeconds !== undefined && {
+      lifecycle: { lifetimeSeconds: lifecycle.lifetimeSeconds },
+    }),
+    ...(networkAllowlist && { networkAllowlist }),
   });
 }

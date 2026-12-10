@@ -368,6 +368,7 @@ export const FleetSandbox = z.object({
   updatedAt: z.string(),
   lastSeenAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
+  reference: ObservedSandboxRecord.shape.reference.optional(),
 });
 
 export type FleetSandbox = z.infer<typeof FleetSandbox>;
@@ -787,7 +788,7 @@ export class StateClient {
 
   /** One page of the org's fleet; archived rows only with `archived`. */
   fleet(
-    query: { cursor?: string; limit?: number; name?: string; archived?: boolean } = {},
+    query: { cursor?: string; limit?: number; name?: string; q?: string; archived?: boolean } = {},
     options?: CallOptions,
   ): Promise<z.infer<typeof Fleet>> {
     const search = new URLSearchParams();
@@ -797,6 +798,8 @@ export class StateClient {
     if (query.limit !== undefined) search.set("limit", String(query.limit));
 
     if (query.name !== undefined) search.set("name", query.name);
+
+    if (query.q !== undefined) search.set("q", query.q);
 
     if (query.archived) search.set("archived", "1");
 

@@ -8,6 +8,7 @@ import {
   type SandboxReference,
 } from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
+import { cloudSync } from "./cloud-sync";
 import { fleetStatus, sandboxUsage, type CloudRetryEvent } from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
@@ -670,4 +671,83 @@ test("explicit OIDC options fail loudly on refusal, and static token / opt-outs 
   const missingForOrgEnv = await refusal(connect({}));
   expect(missingForOrgEnv.code).toBe("UNAUTHENTICATED");
   expect(missingForOrgEnv.message).toContain("one");
+});
+
+test("CloudSync caches transient tokenInfo/isOrgTracingEnabled failures and bounds traceTokens cache to 500 entries", async () => {
+  let tokenInfoCalls = 0;
+  let mintCalls = 0;
+  let failTokenInfo = true;
+
+  const customFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+
+      if (url.pathname === "/api/token") {
+        tokenInfoCalls++;
+
+        if (failTokenInfo) {
+          return Response.json(
+            { error: { code: "unavailable", message: "down" } },
+            { status: 503 },
+          );
+        }
+
+        return Response.json({
+          org: { id: "org_test", slug: "test-org", name: "Test Org" },
+          role: "developer",
+          name: "ci",
+        });
+      }
+
+      if (url.pathname === "/api/orgs/org_test/traces/tokens" && init?.method === "POST") {
+        mintCalls++;
+        const body = init.body ? JSON.parse(String(init.body)) : {};
+
+        return Response.json(
+          {
+            id: `trc_${mintCalls}`,
+            token: `bsi_${mintCalls}`,
+            sandboxId: body.sandboxId ?? null,
+            expiresAt: "2030-01-01T00:00:00.000Z",
+          },
+          { status: 201 },
+        );
+      }
+
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  // L2: transient tokenInfo failure is cached briefly so repeated isOrgTracingEnabled calls don't re-hit /api/token.
+  const failingSync = cloudSync(
+    { token: "bst_test_token", fetch: customFetch, retries: 0 },
+    "fake",
+  )!;
+
+  expect(await failingSync.isOrgTracingEnabled()).toBe(true);
+  expect(await failingSync.isOrgTracingEnabled()).toBe(true);
+  expect(await failingSync.isOrgTracingEnabled()).toBe(true);
+  expect(tokenInfoCalls).toBe(1);
+
+  // L12: traceTokens cache is bounded to 500 entries (oldest entry evicted on 501st insert).
+  failTokenInfo = false;
+
+  const boundedSync = cloudSync(
+    { token: "bst_test_token", fetch: customFetch, retries: 0 },
+    "fake",
+  )!;
+
+  for (let i = 0; i < 501; i++) {
+    await boundedSync.mintTraceToken({ sandboxId: `sbx_${i}` });
+  }
+
+  expect(mintCalls).toBe(501);
+
+  // sbx_500 is still cached (no new mint), whereas sbx_0 was evicted (triggers a new mint).
+  await boundedSync.mintTraceToken({ sandboxId: "sbx_500" });
+  expect(mintCalls).toBe(501);
+
+  await boundedSync.mintTraceToken({ sandboxId: "sbx_0" });
+  expect(mintCalls).toBe(502);
 });
