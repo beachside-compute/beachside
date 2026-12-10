@@ -2,6 +2,7 @@ import { z } from "zod";
 import { clampTraceTtlSeconds } from "./trace";
 
 export {
+  DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
   buildTraceEnv,
   clampTraceTtlSeconds,
@@ -9,9 +10,6 @@ export {
   restrictedNetworkWarning,
   type TraceEnv,
 } from "./trace";
-
-/** Where the CLI signs in and the SDK sends records unless told otherwise. */
-export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
 
 /**
  * What the SDK sends to Beachside Cloud about a sandbox it created: a slice of the

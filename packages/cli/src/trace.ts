@@ -1,3 +1,4 @@
+import { runWithBuiltInRootSpan } from "beachside";
 import {
   buildTraceEnv,
   cloudCause,
@@ -146,4 +147,26 @@ export async function prepareTraceEnv(
 
     return null;
   }
+}
+
+/**
+ * Mint a short-lived trace ingest token and run `fn` inside a CLI root span recorded by the
+ * built-in tracer so CLI/SDK operations, SDK phases, and guest spans share one joined trace.
+ * Falls back to running `fn(null)` untraced with a warning when minting fails.
+ */
+export async function withPreparedTrace<T>(
+  session: Session,
+  spanName: string,
+  options: { sandboxId?: string; ttlSeconds?: number; network?: string },
+  fn: (traceEnv: TraceEnv | null) => Promise<T>,
+): Promise<T> {
+  const prepared = await prepareTraceEnv(session, options);
+
+  if (!prepared) return fn(null);
+
+  const token = prepared.OTEL_EXPORTER_OTLP_HEADERS.replace(/^Authorization=Bearer\s+/, "");
+
+  return runWithBuiltInRootSpan({ name: spanName, token }, (traceparent) =>
+    fn(buildTraceEnv(token, traceparent)),
+  );
 }

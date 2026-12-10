@@ -21,7 +21,12 @@ import {
   type MeterProvider,
   type UpDownCounter,
 } from "@opentelemetry/api";
-import { type BuiltInTracer, activeBuiltInContext, withBuiltInContext } from "./builtin-tracer";
+import {
+  type BuiltInTracer,
+  activeBuiltInContext,
+  activeBuiltInTracer,
+  withBuiltInContext,
+} from "./builtin-tracer";
 import { BeachsideError, NonzeroExitError, NoExitCodeError } from "./resource";
 import { providerLabel } from "./provider-labels";
 
@@ -526,9 +531,11 @@ export class Telemetry {
 
     const provider = this.options.tracing && this.options.tracing.tracerProvider;
 
+    const effectiveBuiltIn = this.builtInTracer ?? activeBuiltInTracer() ?? null;
+
     const useBuiltIn =
       this.enabled &&
-      this.builtInTracer !== null &&
+      effectiveBuiltIn !== null &&
       !provider &&
       (builtInEnclosing !== undefined ||
         (otelEnclosing === undefined &&
@@ -593,8 +600,8 @@ export class Telemetry {
             links: origin ? [{ context: origin }] : [],
           };
 
-          if (useBuiltIn && this.builtInTracer) {
-            return this.builtInTracer.startSpan(name, spanOptions, parent);
+          if (useBuiltIn && effectiveBuiltIn) {
+            return effectiveBuiltIn.startSpan(name, spanOptions, parent);
           }
 
           const tracer = provider

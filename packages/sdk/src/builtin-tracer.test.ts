@@ -630,3 +630,53 @@ test("opening many clients does not accumulate process beforeExit listeners", as
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(process.listenerCount("beforeExit")).toBe(baseline);
 });
+
+test("BuiltInTracer lazily resolves and caches a minted ingest token when no static token is set", async () => {
+  const otlp = createOtlpStub();
+  let resolveCalls = 0;
+
+  const tracer = new BuiltInTracer({
+    url: "https://otlp.beachside.sh/v1/traces",
+    resolveToken: async () => {
+      resolveCalls += 1;
+
+      return "bsi_minted_from_oidc_token";
+    },
+    fetch: otlp.fetchStub,
+    batchSize: 1,
+    flushIntervalMs: 10,
+  });
+
+  const s1 = tracer.startSpan("beachside.sandbox.create");
+  s1.end();
+  await tracer.flush();
+
+  const s2 = tracer.startSpan("beachside.sandbox.destroy");
+  s2.end();
+  await tracer.flush();
+  tracer.dispose();
+
+  expect(resolveCalls).toBe(1);
+  expect(otlp.requests).toHaveLength(2);
+  expect(otlp.requests[0]!.headers.get("authorization")).toBe("Bearer bsi_minted_from_oidc_token");
+  expect(otlp.requests[1]!.headers.get("authorization")).toBe("Bearer bsi_minted_from_oidc_token");
+
+  // Failed token resolution never throws and drops the batch quietly.
+  const failingOtlp = createOtlpStub();
+
+  const failingTracer = new BuiltInTracer({
+    url: "https://otlp.beachside.sh/v1/traces",
+    resolveToken: async () => {
+      throw new Error("oidc unavailable");
+    },
+    fetch: failingOtlp.fetchStub,
+    batchSize: 1,
+  });
+
+  const s3 = failingTracer.startSpan("beachside.sandbox.create");
+  s3.end();
+  await failingTracer.flush();
+  failingTracer.dispose();
+
+  expect(failingOtlp.requests).toHaveLength(0);
+});

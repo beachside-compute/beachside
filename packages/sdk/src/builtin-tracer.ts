@@ -1,6 +1,7 @@
 /* oxlint-disable anti-slop/no-runtime-typeof -- OTLP JSON encoding inspects primitive attribute values in memory without external serialization dependencies. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
+  ROOT_CONTEXT,
   SpanKind,
   SpanStatusCode,
   TraceFlags,
@@ -17,7 +18,7 @@ import {
   type TimeInput,
 } from "@opentelemetry/api";
 import packageMetadata from "../package.json";
-import { DEFAULT_CLOUD_URL } from "./reporting";
+import { DEFAULT_CLOUD_URL } from "./trace";
 import { BeachsideError } from "./resource";
 
 export const DEFAULT_OTLP_TRACES_URL = "https://otlp.beachside.sh/v1/traces";
@@ -94,9 +95,12 @@ export interface OtlpExportTraceServiceRequest {
   }>;
 }
 
+export type ResolvedBuiltInToken = string | { token: string; expiresAt?: string };
+
 export interface BuiltInTracerOptions {
   url?: string;
-  token: string;
+  token?: string;
+  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>;
   fetch?: typeof fetch;
   batchSize?: number;
   flushIntervalMs?: number;
@@ -112,10 +116,64 @@ export interface BuiltInTracesConfig {
 }
 
 const builtInContextStorage = new AsyncLocalStorage<Context>();
+const builtInTracerStorage = new AsyncLocalStorage<BuiltInTracer>();
 
 /** Active context for the built-in tracer, isolated from OTel globals. */
 export function activeBuiltInContext(): Context | undefined {
   return builtInContextStorage.getStore();
+}
+
+/** Active built-in tracer for a scoped CLI root trace, isolated from OTel globals. */
+export function activeBuiltInTracer(): BuiltInTracer | undefined {
+  return builtInTracerStorage.getStore();
+}
+
+/**
+ * Run an operation inside a root span recorded by a scoped `BuiltInTracer`, sharing both the
+ * tracer and its span context via `AsyncLocalStorage` so nested SDK operations and guest
+ * `TRACEPARENT` propagation join the same trace. Flushes before returning.
+ */
+export async function runWithBuiltInRootSpan<T>(
+  options: { name: string; token: string; url?: string; fetch?: typeof fetch },
+  fn: (traceparent: string) => Promise<T>,
+): Promise<T> {
+  const env = environment();
+  const url = options.url ?? (env.BEACHSIDE_TRACES_URL || DEFAULT_OTLP_TRACES_URL);
+
+  const tracer = new BuiltInTracer({
+    url,
+    token: options.token,
+    ...(options.fetch && { fetch: options.fetch }),
+  });
+
+  const span = tracer.startSpan(options.name, {
+    kind: SpanKind.CLIENT,
+    attributes: { "beachside.operation.name": options.name },
+  });
+
+  const sc = span.spanContext();
+  const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
+  const ctx = trace.setSpan(ROOT_CONTEXT, span);
+
+  try {
+    const result = await builtInTracerStorage.run(tracer, () =>
+      builtInContextStorage.run(ctx, () => fn(traceparent)),
+    );
+
+    span.setStatus({ code: SpanStatusCode.OK });
+
+    return result;
+  } catch (cause) {
+    span.setStatus({
+      code: SpanStatusCode.ERROR,
+      message: cause instanceof Error ? cause.name : "Error",
+    });
+    throw cause;
+  } finally {
+    span.end();
+    await tracer.flush();
+    tracer.dispose();
+  }
 }
 
 /** Run `fn` with `ctx` active in the built-in tracer's private async context. */
@@ -514,7 +572,10 @@ function untrackPendingTracer(tracer: BuiltInTracer): void {
  */
 export class BuiltInTracer {
   private readonly url: string;
-  private readonly token: string;
+  private token: string | undefined;
+  private tokenExpiresAtMs: number | undefined;
+  private readonly resolveTokenFn: (() => Promise<ResolvedBuiltInToken | undefined>) | undefined;
+  private tokenPromise: Promise<string | undefined> | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly batchSize: number;
   private readonly flushIntervalMs: number;
@@ -528,6 +589,7 @@ export class BuiltInTracer {
   constructor(options: BuiltInTracerOptions) {
     this.url = tracesEndpoint(options.url ?? DEFAULT_OTLP_TRACES_URL);
     this.token = options.token;
+    this.resolveTokenFn = options.resolveToken;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
     this.flushIntervalMs = Math.max(10, options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
@@ -586,20 +648,34 @@ export class BuiltInTracer {
       return this.inFlight;
     }
 
-    const work = this.drain().finally(() => {
-      this.inFlight = undefined;
+    const work = this.drain().then(
+      (progressed) => {
+        this.inFlight = undefined;
 
-      if (this.pendingFlush || this.queue.length >= this.batchSize) {
-        this.pendingFlush = false;
+        if (!progressed) {
+          this.pendingFlush = false;
 
-        if (this.queue.length > 0) void this.flush();
-        else untrackPendingTracer(this);
-      } else if (this.queue.length > 0 && !this.disposed) {
-        this.armTimer();
-      } else if (this.queue.length === 0) {
-        untrackPendingTracer(this);
-      }
-    });
+          if (this.queue.length > 0 && !this.disposed) this.armTimer();
+          else untrackPendingTracer(this);
+
+          return;
+        }
+
+        if (this.pendingFlush || this.queue.length >= this.batchSize) {
+          this.pendingFlush = false;
+
+          if (this.queue.length > 0) void this.flush();
+          else untrackPendingTracer(this);
+        } else if (this.queue.length > 0 && !this.disposed) {
+          this.armTimer();
+        } else if (this.queue.length === 0) {
+          untrackPendingTracer(this);
+        }
+      },
+      () => {
+        this.inFlight = undefined;
+      },
+    );
 
     this.inFlight = work;
 
@@ -649,8 +725,54 @@ export class BuiltInTracer {
     this.timer = undefined;
   }
 
-  private async drain(): Promise<void> {
+  private async ensureToken(): Promise<string | undefined> {
+    if (
+      this.token &&
+      (this.tokenExpiresAtMs === undefined || Date.now() < this.tokenExpiresAtMs - 60_000)
+    ) {
+      return this.token;
+    }
+
+    if (!this.resolveTokenFn) return this.token;
+
+    if (!this.tokenPromise) {
+      this.tokenPromise = this.resolveTokenFn()
+        .then((resolved) => {
+          if (!resolved) return undefined;
+
+          const nextToken = typeof resolved === "string" ? resolved : resolved.token;
+
+          const nextExpiresAt =
+            typeof resolved === "string" || !resolved.expiresAt
+              ? undefined
+              : Date.parse(resolved.expiresAt);
+
+          if (nextToken) {
+            this.token = nextToken;
+            this.tokenExpiresAtMs = Number.isFinite(nextExpiresAt) ? nextExpiresAt : undefined;
+          }
+
+          return nextToken;
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          this.tokenPromise = undefined;
+        });
+    }
+
+    return this.tokenPromise;
+  }
+
+  private async drain(): Promise<boolean> {
+    let progressed = false;
+
     while (this.queue.length > 0) {
+      const token = await this.ensureToken();
+
+      if (!token) return progressed;
+
+      progressed = true;
+
       const batch = this.queue.splice(0, this.batchSize);
 
       try {
@@ -660,7 +782,7 @@ export class BuiltInTracer {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            authorization: `Bearer ${this.token}`,
+            authorization: `Bearer ${token}`,
           },
           body,
           signal: AbortSignal.timeout(this.timeoutMs),
@@ -671,16 +793,20 @@ export class BuiltInTracer {
         // Fire-and-forget: export failures never throw, log, or slow operations.
       }
     }
+
+    return progressed;
   }
 }
 
 /**
  * Create a built-in tracer when `cloud.traces: true` or `BEACHSIDE_TRACES=1` is active and a
- * token is available, unless tracing is explicitly disabled or an explicit provider is supplied.
+ * static token or lazy token resolver (e.g. GitHub Actions OIDC) is available, unless tracing is
+ * explicitly disabled or an explicit provider is supplied.
  */
 export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,
   tracing: false | { tracerProvider?: unknown } | undefined,
+  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>,
 ): BuiltInTracer | null {
   if (tracing === false || (tracing && tracing.tracerProvider)) return null;
 
@@ -697,7 +823,7 @@ export function resolveBuiltInTracer(
 
   const token = config?.token ?? env.BEACHSIDE_TOKEN;
 
-  if (!token) return null;
+  if (!token && !resolveToken) return null;
 
   const explicitTracesUrl = config?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
 
@@ -720,7 +846,7 @@ export function resolveBuiltInTracer(
 
   return new BuiltInTracer({
     url: explicitTracesUrl ?? DEFAULT_OTLP_TRACES_URL,
-    token,
+    ...(token ? { token } : { resolveToken }),
     ...(config?.fetch && { fetch: config.fetch }),
   });
 }

@@ -3094,7 +3094,7 @@ export class AdapterDirectClient {
         return null;
       }
 
-      return buildTraceEnv(minted.token, generateTraceParent());
+      return buildTraceEnv(minted.token, generateTraceParent(activeTraceParent()));
     } catch (cause) {
       this.cloudSync.warnTrace(
         `Tracing skipped: could not mint trace ingest token (${cause instanceof Error ? cause.message : String(cause)}); running untraced.`,
@@ -4112,18 +4112,30 @@ export async function connectDirect<
   const storage = cleanup.data?.storage ?? "require-durable";
 
   const connectOptions = "bound" in options ? observability : options;
-  const builtInTracer = resolveBuiltInTracer(connectOptions.cloud, connectOptions.tracing);
+
+  const sync = cloudSync(
+    connectOptions.cloud,
+    "bound" in options ? options.name : options.adapter.name,
+  );
+
+  const builtInTracer = resolveBuiltInTracer(
+    connectOptions.cloud,
+    connectOptions.tracing,
+    sync
+      ? () =>
+          sync
+            .mintTraceToken()
+            .then((minted) =>
+              minted ? { token: minted.token, expiresAt: minted.expiresAt } : undefined,
+            )
+      : undefined,
+  );
 
   const telemetry = new Telemetry(
     connectOptions,
     "direct",
     "bound" in options ? options.name : options.adapter.name,
     builtInTracer,
-  );
-
-  const sync = cloudSync(
-    connectOptions.cloud,
-    "bound" in options ? options.name : options.adapter.name,
   );
 
   if (sync) {
