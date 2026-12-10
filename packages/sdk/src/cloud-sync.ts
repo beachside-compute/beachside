@@ -70,7 +70,7 @@ export type CloudPendingEvent = {
 
 type Pending = { name: string; op: "put" | "delete"; record?: ObservedSandboxRecord };
 
-export type CloudRegistration = { ref: string; record: ObservedSandboxRecord };
+export type CloudRegistration = { id: string; ref: string; record: ObservedSandboxRecord };
 
 const offValues = ["0", "false", "off", "no", "n"];
 
@@ -231,7 +231,7 @@ export class CloudSync {
     if (registered.status === "rejected")
       throw registrationError(registered.reason, Boolean(this.oidc));
 
-    return { ref, record };
+    return { id: registered.value.id, ref, record };
   }
 
   /** Sends the create's outcome; one that cannot be delivered is held and reported. */
@@ -468,7 +468,13 @@ export function cloudSync(
  * The cloud record of each sandbox created or forked here, by the provider's identity for it, so
  * a handle reopened with `sandboxes.get` finds the record too.
  */
-type Tracked = { sync: CloudSync; ref: string; name: string; record?: ObservedSandboxRecord };
+type Tracked = {
+  sync: CloudSync;
+  id: string;
+  ref: string;
+  name: string;
+  record?: ObservedSandboxRecord;
+};
 
 const tracked = new Map<string, Tracked>();
 
@@ -487,7 +493,13 @@ export function trackSandbox(
   registration: CloudRegistration,
 ): Tracked {
   const key = identity(box.reference);
-  const entry: Tracked = { sync, ref: registration.ref, name: registration.record.name };
+
+  const entry: Tracked = {
+    sync,
+    id: registration.id,
+    ref: registration.ref,
+    name: registration.record.name,
+  };
 
   if (key) tracked.set(key, entry);
   else trackedHandles.set(box, entry);
@@ -501,9 +513,9 @@ function trackedEntry(box: AdapterSandbox): Tracked | undefined {
   return key ? tracked.get(key) : trackedHandles.get(box);
 }
 
-/** The cloud sandbox ref recorded for `box` when created through this client, if any. */
+/** The Beachside Cloud sandbox id recorded for `box` when created through this client, if any. */
 export function trackedSandboxRef(box: AdapterSandbox): string | undefined {
-  return trackedEntry(box)?.ref;
+  return trackedEntry(box)?.id;
 }
 
 /** After a confirmed suspend or resume: report it, if the sandbox's record was made here. */
