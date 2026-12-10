@@ -841,7 +841,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       );
     } else {
       const traceEnv = await prepareTraceEnv(session, {
-        sandboxId: claimed.record.id,
+        sandboxId: claimed.record.cloudId ?? claimed.record.id,
         ttlSeconds: request.lifetimeSeconds,
         network: request.network ?? profileNetwork(profile),
       });
@@ -2054,7 +2054,7 @@ function cacheCapture(
         );
       } else {
         const traceEnv = await prepareTraceEnv(session, {
-          sandboxId: created.record.id,
+          sandboxId: created.record.cloudId ?? created.record.id,
           ttlSeconds: restoreRequest.lifetimeSeconds,
           network: restoreRequest.network ?? profileNetwork(caching.profile),
         });

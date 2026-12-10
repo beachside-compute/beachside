@@ -43,17 +43,37 @@ export function traceFlag(flags: TraceFlagReader): boolean | undefined {
   return undefined;
 }
 
+const TRACES_ON_VALUES = new Set(["1", "true", "on", "yes", "y"]);
+const TRACES_OFF_VALUES = new Set(["0", "false", "off", "no", "n"]);
+
+function envTraceSetting(env: Record<string, string | undefined>): boolean | undefined {
+  const raw = env.BEACHSIDE_TRACES?.trim().toLowerCase();
+
+  if (!raw) return undefined;
+
+  if (TRACES_ON_VALUES.has(raw)) return true;
+
+  if (TRACES_OFF_VALUES.has(raw)) return false;
+
+  return undefined;
+}
+
 /**
  * Pure precedence resolver for hosted tracing:
- * CLI flag (`--trace` / `--no-trace`) > profile `trace` > `beachside.json` `trace` > org Defaults `trace` > false.
+ * CLI flag (`--trace` / `--no-trace`) > `BEACHSIDE_TRACES` env > profile `trace` > `beachside.json` `trace` > org Defaults `trace` > false.
  */
 export function resolveTraceSetting(input: {
   flag?: boolean;
+  env?: Record<string, string | undefined>;
   profile?: { trace?: boolean } | null;
   config: LoadedConfig;
   org?: OrgConfigState;
 }): boolean {
   if (input.flag !== undefined) return input.flag;
+
+  const fromEnv = input.env ? envTraceSetting(input.env) : undefined;
+
+  if (fromEnv !== undefined) return fromEnv;
 
   if (input.profile?.trace !== undefined) return input.profile.trace;
 
@@ -76,6 +96,10 @@ export async function shouldTrace(
 ): Promise<boolean> {
   if (flag !== undefined) return flag;
 
+  const fromEnv = envTraceSetting(session.ctx.env);
+
+  if (fromEnv !== undefined) return fromEnv;
+
   if (profile?.trace !== undefined) return profile.trace;
 
   const config = await session.config();
@@ -84,7 +108,7 @@ export async function shouldTrace(
 
   const org = await session.orgConfig();
 
-  return resolveTraceSetting({ flag, profile, config, org });
+  return resolveTraceSetting({ flag, env: session.ctx.env, profile, config, org });
 }
 
 /**
