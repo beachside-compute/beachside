@@ -542,40 +542,70 @@ test("BuiltInTracer flushes pending spans on clean beforeExit", async () => {
 test("tracesUrl enforces https/loopback, overrides default endpoint, and never leaks self-hosted tokens", async () => {
   process.env.BEACHSIDE_CLOUD_REPORTING = "0";
 
-  // Plaintext non-loopback HTTP and malformed URLs warn and run untraced rather than failing connect.
+  // Explicit programmatic cloud.tracesUrl fails fast on plaintext non-loopback HTTP and malformed URLs.
+  await expect(
+    Beachside.connect({
+      ...fixtureAdapter(),
+      config: {},
+      credentials: {},
+      cloud: {
+        traces: true,
+        token: "bst_test_org_token",
+        tracesUrl: "http://otlp.example.com/v1/traces",
+      },
+    }),
+  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+  await expect(
+    Beachside.connect({
+      ...fixtureAdapter(),
+      config: {},
+      credentials: {},
+      cloud: {
+        traces: true,
+        token: "bst_test_org_token",
+        tracesUrl: "not-a-url",
+      },
+    }),
+  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+  // Invalid BEACHSIDE_TRACES_URL env var warns and runs untraced rather than failing connect.
   const urlWarnings: string[] = [];
 
-  const invalidHttpClient = await Beachside.connect({
+  process.env.BEACHSIDE_TRACES_URL = "http://otlp.example.com/v1/traces";
+
+  const invalidEnvHttpClient = await Beachside.connect({
     ...fixtureAdapter(),
     config: {},
     credentials: {},
     cloud: {
       traces: true,
       token: "bst_test_org_token",
-      tracesUrl: "http://otlp.example.com/v1/traces",
       onTraceWarning: (message) => urlWarnings.push(message),
     },
   });
 
-  await invalidHttpClient.close();
+  await invalidEnvHttpClient.close();
   expect(urlWarnings).toHaveLength(1);
-  expect(urlWarnings[0]).toContain("Invalid Beachside traces URL");
+  expect(urlWarnings[0]).toContain("Invalid BEACHSIDE_TRACES_URL");
 
-  const malformedClient = await Beachside.connect({
+  process.env.BEACHSIDE_TRACES_URL = "not-a-url";
+
+  const malformedEnvClient = await Beachside.connect({
     ...fixtureAdapter(),
     config: {},
     credentials: {},
     cloud: {
       traces: true,
       token: "bst_test_org_token",
-      tracesUrl: "not-a-url",
       onTraceWarning: (message) => urlWarnings.push(message),
     },
   });
 
-  await malformedClient.close();
+  await malformedEnvClient.close();
+  delete process.env.BEACHSIDE_TRACES_URL;
   expect(urlWarnings).toHaveLength(2);
-  expect(urlWarnings[1]).toContain("Invalid Beachside traces URL");
+  expect(urlWarnings[1]).toContain("Invalid BEACHSIDE_TRACES_URL");
 
   // Custom self-hosted cloud.url without explicit tracesUrl must not send tokens to otlp.beachside.sh.
   const selfHostedOtlp = createOtlpStub();
@@ -1258,14 +1288,14 @@ test("default-on Cloud tracing exports spans on client.close() without BEACHSIDE
   expect(otlp.requests.length).toBe(countAfterDefaultOn);
 });
 
-test("BuiltInTracer retries a 401 batch once and deduplicates onWarning per failure cause", async () => {
+test("BuiltInTracer deduplicates onWarning per HTTP failure status", async () => {
   const warnings: string[] = [];
-  const bodies: string[] = [];
+  let attempts = 0;
   let status = 403;
 
   const fetchStub: typeof fetch = Object.assign(
-    async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      bodies.push(String(init?.body ?? ""));
+    async (): Promise<Response> => {
+      attempts++;
 
       return new Response("err", { status });
     },
@@ -1287,6 +1317,7 @@ test("BuiltInTracer retries a 401 batch once and deduplicates onWarning per fail
   tracer.startSpan("beachside.s2").end();
   await tracer.flush();
 
+  expect(attempts).toBe(2);
   expect(warnings).toHaveLength(1);
   expect(warnings[0]).toContain("403");
 
@@ -1297,6 +1328,7 @@ test("BuiltInTracer retries a 401 batch once and deduplicates onWarning per fail
   tracer.startSpan("beachside.s4").end();
   await tracer.flush();
 
+  expect(attempts).toBe(4);
   expect(warnings).toHaveLength(2);
   expect(warnings[1]).toContain("429");
   tracer.dispose();

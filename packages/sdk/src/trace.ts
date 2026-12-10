@@ -146,14 +146,17 @@ export function hasUserOtelEnv<V>(env: Readonly<Record<string, V>> | undefined):
 
   return (
     Object.hasOwn(env, "OTEL_EXPORTER_OTLP_ENDPOINT") ||
-    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_HEADERS")
+    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_HEADERS") ||
+    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") ||
+    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_TRACES_HEADERS")
   );
 }
 
 /**
- * Merge Beachside guest trace env with caller env. Implicit tracing never overrides caller env;
- * explicit `trace: true` overrides endpoint/headers/traceparent while still preserving any
- * caller-specified `OTEL_EXPORTER_OTLP_PROTOCOL` or `OTEL_SERVICE_NAME`.
+ * Merge Beachside guest trace env with caller env. When Beachside owns the endpoint it always
+ * sets `OTEL_EXPORTER_OTLP_PROTOCOL` to `"http/protobuf"` and clears any per-signal
+ * `OTEL_EXPORTER_OTLP_TRACES_*` overrides that would shadow it, while preserving any
+ * caller-specified `OTEL_SERVICE_NAME`.
  */
 export function mergeTraceEnv<V>(
   callerEnv: Readonly<Record<string, V>> | undefined,
@@ -170,15 +173,16 @@ export function mergeTraceEnv<V>(
 
   if (!explicit) {
     Object.assign(merged, traceEnv, callerEnv);
+    merged.OTEL_EXPORTER_OTLP_PROTOCOL = traceEnv.OTEL_EXPORTER_OTLP_PROTOCOL;
+    delete merged.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL;
 
     return merged;
   }
 
   Object.assign(merged, callerEnv, traceEnv);
-
-  if (Object.hasOwn(callerEnv, "OTEL_EXPORTER_OTLP_PROTOCOL")) {
-    merged.OTEL_EXPORTER_OTLP_PROTOCOL = callerEnv.OTEL_EXPORTER_OTLP_PROTOCOL!;
-  }
+  delete merged.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  delete merged.OTEL_EXPORTER_OTLP_TRACES_HEADERS;
+  delete merged.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL;
 
   if (Object.hasOwn(callerEnv, "OTEL_SERVICE_NAME")) {
     merged.OTEL_SERVICE_NAME = callerEnv.OTEL_SERVICE_NAME!;

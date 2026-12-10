@@ -1056,18 +1056,20 @@ export function resolveBuiltInTracer(
 
   const warn = options?.onWarning ?? config?.onTraceWarning;
 
-  const explicitTracesUrl =
-    config?.tracesUrl?.trim() || env.BEACHSIDE_TRACES_URL?.trim() || undefined;
+  const configTracesUrl = config?.tracesUrl?.trim() || undefined;
+  const envTracesUrl = env.BEACHSIDE_TRACES_URL?.trim() || undefined;
 
   let resolvedUrl = DEFAULT_OTLP_TRACES_URL;
 
-  if (explicitTracesUrl) {
-    const parsed = resolveTraceEndpoints({ tracesUrl: explicitTracesUrl });
+  if (configTracesUrl) {
+    resolvedUrl = tracesEndpoint(configTracesUrl);
+  } else if (envTracesUrl) {
+    const parsed = resolveTraceEndpoints({ tracesUrl: envTracesUrl });
 
     if (!parsed) {
       try {
         warn?.(
-          `Invalid Beachside traces URL (${explicitTracesUrl}); running untraced (use https, or http for localhost).`,
+          `Invalid BEACHSIDE_TRACES_URL (${envTracesUrl}); running untraced (use https, or http for localhost).`,
         );
       } catch {
         // Warning callback must not fail connect.

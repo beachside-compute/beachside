@@ -413,11 +413,13 @@ function sshTargetMatches(target: SshTarget, supports: SshCapabilities): boolean
 
 function disableGuestTraceEnv(existing: Record<string, string> | undefined) {
   return {
+    ...existing,
     OTEL_SDK_DISABLED: "true",
     OTEL_EXPORTER_OTLP_ENDPOINT: "",
     OTEL_EXPORTER_OTLP_HEADERS: "",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
     TRACEPARENT: "",
-    ...existing,
   };
 }
 

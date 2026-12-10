@@ -137,7 +137,7 @@ export const RequestedConfig = z.looseObject({
 
 const MAX_CACHED_TRACE_TOKENS = 500;
 const FAILURE_CACHE_MS = 30_000;
-const MAX_FLEET_LOOKUP_PAGES = 5;
+const MAX_CACHED_LOOKUP_MISSES = 500;
 
 type CachedTraceToken = {
   id: string;
@@ -152,6 +152,7 @@ export class CloudSync {
   private readonly pending = new Map<string, Pending>();
   readonly tracked = new Map<string, Tracked>();
   private readonly traceTokens = new Map<string, CachedTraceToken>();
+  private readonly lookupMisses = new Map<string, number>();
   private oidcState: "pending" | "active" | "disabled";
   private orgTraceDefault: boolean | undefined;
   private orgTraceFailureUntilMs = 0;
@@ -175,6 +176,12 @@ export class CloudSync {
   clearTracked(): void {
     this.tracked.clear();
     this.traceTokens.clear();
+    this.lookupMisses.clear();
+  }
+
+  /** Remove any cached miss entry when a sandbox is freshly tracked. */
+  clearLookupMiss(key: string): void {
+    this.lookupMisses.delete(key);
   }
 
   /** Evict a cached sandbox-scoped trace ingest token after the sandbox is destroyed. */
@@ -257,6 +264,13 @@ export class CloudSync {
 
     if (existing) return existing;
 
+    const missUntil = this.lookupMisses.get(key);
+
+    if (missUntil !== undefined) {
+      if (Date.now() < missUntil) return undefined;
+      this.lookupMisses.delete(key);
+    }
+
     try {
       if (this.oidc && this.oidcState === "pending") {
         const exchanged = await this.oidc.provider.exchange(signal);
@@ -264,37 +278,50 @@ export class CloudSync {
         this.orgTraceDefault = exchanged.traceDefault !== false;
       }
 
-      let cursor: string | undefined;
+      const providerQuery = ProviderName.test(reference.provider) ? reference.provider : "custom";
 
-      for (let page = 0; page < MAX_FLEET_LOOKUP_PAGES; page++) {
-        const fleet = await this.client.fleet(
-          { limit: 100, ...(cursor && { cursor }) },
-          { ...(signal && { signal }), retry: { attempts: 1 }, quiet: true },
-        );
+      const fleet = await this.client.fleet(
+        { limit: 100, q: providerQuery },
+        { ...(signal && { signal }), retry: { attempts: 1 }, quiet: true },
+      );
 
-        for (const row of fleet.sandboxes) {
-          if (row.reference && identity(row.reference) === key) {
-            const entry: Tracked = {
-              sync: this,
-              id: row.id,
-              ref: row.ref,
-              name: row.name,
-            };
+      for (const row of fleet.sandboxes) {
+        if (row.reference && identity(row.reference) === key) {
+          const entry: Tracked = {
+            sync: this,
+            id: row.id,
+            ref: row.ref,
+            name: row.name,
+          };
 
-            this.tracked.set(key, entry);
+          this.tracked.set(key, entry);
 
-            return entry;
-          }
+          return entry;
         }
-
-        if (!fleet.nextCursor) break;
-        cursor = fleet.nextCursor;
       }
+
+      if (!signal?.aborted) this.recordLookupMiss(key);
     } catch (cause) {
       if (isGitHubOidcNotTrustedError(cause)) this.oidcState = "disabled";
+      else if (!signal?.aborted) this.recordLookupMiss(key);
     }
 
     return undefined;
+  }
+
+  private recordLookupMiss(key: string): void {
+    if (this.lookupMisses.has(key)) {
+      this.lookupMisses.delete(key);
+    } else {
+      while (this.lookupMisses.size >= MAX_CACHED_LOOKUP_MISSES) {
+        const oldest = this.lookupMisses.keys().next().value;
+
+        if (oldest === undefined) break;
+        this.lookupMisses.delete(oldest);
+      }
+    }
+
+    this.lookupMisses.set(key, Date.now() + FAILURE_CACHE_MS);
   }
 
   /** Report a trace warning without failing the sandbox operation. */
@@ -744,8 +771,10 @@ export function trackSandbox(
     name: registration.record.name,
   };
 
-  if (key) sync.tracked.set(key, entry);
-  else trackedHandles.set(box, entry);
+  if (key) {
+    sync.clearLookupMiss(key);
+    sync.tracked.set(key, entry);
+  } else trackedHandles.set(box, entry);
 
   return entry;
 }

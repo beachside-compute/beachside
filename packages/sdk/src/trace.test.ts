@@ -195,6 +195,7 @@ function fakeCloud(
   } = {},
 ) {
   const mintBodies: Array<{ sandboxId?: string; ttlSeconds?: number }> = [];
+  const fleetQueries: Array<string | null> = [];
   let mintCount = 0;
   let stateCreateCount = 0;
 
@@ -214,6 +215,8 @@ function fakeCloud(
       });
 
     if (url.pathname === "/api/orgs/org_test/fleet") {
+      fleetQueries.push(url.searchParams.get("q"));
+
       if (options.fleetStatus && options.fleetStatus >= 400) {
         return Response.json(
           { error: { code: "unavailable", message: "Fleet unavailable." } },
@@ -268,7 +271,7 @@ function fakeCloud(
     return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
   };
 
-  return { fetch: customFetch, mintBodies, getMintCount: () => mintCount };
+  return { fetch: customFetch, mintBodies, fleetQueries, getMintCount: () => mintCount };
 }
 
 test("generateTraceParent produces a valid non-zero W3C traceparent", () => {
@@ -723,19 +726,35 @@ test("implicit tracing never overwrites caller BYO OTLP env on create, exec, and
       OTEL_EXPORTER_OTLP_ENDPOINT: "https://my-otel.example",
     });
 
-    // Explicit trace: true overrides endpoint/headers/traceparent but preserves caller protocol & service name.
+    // Implicit exec with per-signal BYO OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: untouched.
+    await box.exec({
+      command: { kind: "argv", argv: ["echo", "byo-signal"] },
+      env: { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://my-otel.example/v1/traces" },
+    });
+    expect(captured.execEnv).toEqual({
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://my-otel.example/v1/traces",
+    });
+
+    // Explicit trace: true overrides endpoint/headers/protocol, clears per-signal _TRACES_* overrides,
+    // and preserves caller OTEL_SERVICE_NAME.
     await box.exec({
       command: { kind: "argv", argv: ["echo", "explicit"] },
       trace: true,
       env: {
         OTEL_EXPORTER_OTLP_ENDPOINT: "https://my-otel.example",
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://my-otel.example/v1/traces",
+        OTEL_EXPORTER_OTLP_TRACES_HEADERS: "x-api-key=secret",
         OTEL_EXPORTER_OTLP_PROTOCOL: "grpc",
+        OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "grpc",
         OTEL_SERVICE_NAME: "my-agent",
       },
     });
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_HEADERS).toContain("Authorization=Bearer ");
-    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("grpc");
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT).toBeUndefined();
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_TRACES_HEADERS).toBeUndefined();
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL).toBeUndefined();
     expect(captured.execEnv?.OTEL_SERVICE_NAME).toBe("my-agent");
   } finally {
     await client.close();
@@ -838,11 +857,35 @@ test("sandboxes.get resolves reopened sandbox Cloud id via fleet API and fails o
     const box = await client.sandboxes.get(ref);
     await box.exec(["echo", "reopened"]);
 
+    expect(cloud.fleetQueries).toEqual(["fake"]);
     const sandboxMint = cloud.mintBodies.find((b) => b.sandboxId === reopenedCloudId);
     expect(sandboxMint).toBeDefined();
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_HEADERS).toContain(reopenedCloudId);
   } finally {
     await client.close();
+  }
+
+  // Repeated sandboxes.get for an unrecorded reference caches the miss so fleet is queried once.
+  const emptyCloud = fakeCloud({ fleetSandboxes: [] });
+
+  const emptyClient = await Beachside.connect({
+    adapter: makeAdapter({}),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: emptyCloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    await emptyClient.sandboxes.get(ref);
+    await emptyClient.sandboxes.get(ref);
+    expect(emptyCloud.fleetQueries).toEqual(["fake"]);
+  } finally {
+    await emptyClient.close();
   }
 
   // Fleet lookup failure must fail open and never break sandboxes.get.
