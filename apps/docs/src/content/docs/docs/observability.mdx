@@ -211,16 +211,26 @@ Use `client.sandboxes.with(...)` to keep `create`, `exec`, and cleanup `destroy`
 Standard Node/TypeScript OpenTelemetry SDKs (`@opentelemetry/sdk-node`, `@opentelemetry/sdk-trace`) read `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` automatically, but do **not** automatically extract `process.env.TRACEPARENT` as the root parent context. To parent guest agent spans under Beachside's `beachside.exec` span, extract `process.env.TRACEPARENT` once at startup with `W3CTraceContextPropagator`:
 
 ```ts
-import { context } from "@opentelemetry/api";
+import { context, defaultTextMapGetter, trace } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 
 const parentContext = process.env.TRACEPARENT
   ? new W3CTraceContextPropagator().extract(
       context.active(),
       { traceparent: process.env.TRACEPARENT },
-      { keys: (c) => Object.keys(c), get: (c, k) => c[k as keyof typeof c] },
+      defaultTextMapGetter,
     )
   : context.active();
+
+await context.with(parentContext, async () => {
+  await trace.getTracer("my-agent").startActiveSpan("agent.run", async (span) => {
+    try {
+      // Agent work runs here, parented under beachside.exec.
+    } finally {
+      span.end();
+    }
+  });
+});
 ```
 
 See [`examples/pr-review/trace-extension.ts`](https://github.com/beachside-compute/beachside/blob/main/examples/pr-review/trace-extension.ts) for a complete OpenTelemetry SDK example running inside a sandbox.

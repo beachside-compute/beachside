@@ -139,7 +139,7 @@ References also work in a provider's environment variable, for example `E2B_API_
 
 ## Hosted tracing
 
-Pass `--trace` (or set `BEACHSIDE_TRACES=1`) on sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `inspect`, `suspend`, `resume`, `cp`, `push`, `cat`, `setup`, `snapshot capture`, `gc`) to record CLI and SDK operation spans to Beachside Cloud. On `create`, `exec`, `sh`, and `run`, the CLI also mints a short-lived, write-only trace ingest token and injects three OpenTelemetry environment variables into the sandbox or command so guest agent spans join the same trace:
+Pass `--trace` (or set `BEACHSIDE_TRACES=1`) on sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `inspect`, `suspend`, `resume`, `cp`, `push`, `cat`, `setup`) to record CLI and SDK operation spans to Beachside Cloud (`snapshot create` and `gc` also emit traces when enabled via `BEACHSIDE_TRACES=1`, config, or org defaults). On `create`, `exec`, `sh`, and `run`, the CLI also mints a short-lived, write-only trace ingest token and injects three OpenTelemetry environment variables into the sandbox or command so guest agent spans join the same trace:
 
 - `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.beachside.sh` (or the base endpoint from `BEACHSIDE_TRACES_URL`)
 - `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>`

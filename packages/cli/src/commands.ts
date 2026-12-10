@@ -1927,6 +1927,7 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
       `setup env ${key}`,
     );
 
+  const trace = traceFlag(flags);
   const timeout = flags.string("setup-timeout");
 
   const run: SetupRun = {
@@ -1934,7 +1935,7 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
     quiet: flags.bool("quiet-setup"),
     restored: false,
     force: flags.bool("force"),
-    env: setupEnv,
+    env: trace === false ? disableTraceEnv(setupEnv) : setupEnv,
   };
 
   if (timeout !== undefined) run.timeoutSeconds = parseDuration(timeout, "setup-timeout");
@@ -1948,7 +1949,7 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
 
       return runSetupSteps(session, box, record, run, ref);
     },
-    { flag: traceFlag(flags) },
+    { flag: trace },
   );
 
   if (failure) throw setupFailed(`${record.name}: ${failure.message}`, record.name, true);
