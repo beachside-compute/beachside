@@ -144,7 +144,7 @@ import {
   type BoardRequest,
 } from "./board";
 import { parseDuration, parsePairs, parseSize } from "./units";
-import { prepareTraceEnv, shouldTrace, traceFlag } from "./trace";
+import { disableTraceEnv, prepareTraceEnv, shouldTrace, traceFlag } from "./trace";
 
 /** Parsed command-line values for one command. */
 export class Flags {
@@ -532,14 +532,33 @@ const ProfileImage = z.looseObject({
 });
 
 const ProfileNetwork = z.looseObject({
-  network: z.string().min(1).optional(),
+  network: z.union([z.string().min(1), z.looseObject({ allow: z.array(z.string()) })]).optional(),
   networkPolicy: z.string().min(1).optional(),
 });
+
+function allowlistReachesOtlp(hosts: readonly string[]): boolean {
+  return hosts.some((host) => {
+    const normalized = host.trim().toLowerCase();
+
+    return normalized === "otlp.beachside.sh" || normalized === "*.beachside.sh";
+  });
+}
 
 function profileNetwork(profile: ResolvedProfile): string | undefined {
   const parsed = ProfileNetwork.safeParse(profile.config);
 
-  return parsed.success ? (parsed.data.network ?? parsed.data.networkPolicy) : undefined;
+  if (!parsed.success) return undefined;
+
+  if (parsed.data.network !== undefined) {
+    if (z.string().safeParse(parsed.data.network).success)
+      return z.string().parse(parsed.data.network);
+
+    const allow = z.object({ allow: z.array(z.string()) }).parse(parsed.data.network).allow;
+
+    return allowlistReachesOtlp(allow) ? "internet" : "allow";
+  }
+
+  return parsed.data.networkPolicy;
 }
 
 function profileImage(profile: ResolvedProfile): string | undefined {
@@ -1137,6 +1156,11 @@ type Caching = {
    * are withheld from the scratch build sandbox and injected on post-capture restore before startup.
    */
   deferred?: { fullEnv: Record<string, string>; grant: GrantRequest | null };
+  /**
+   * When building a cache with tracing enabled, trace env is withheld from the scratch build
+   * sandbox so the shared snapshot never keeps an ingest token, and minted on post-capture restore.
+   */
+  deferredTrace?: boolean;
 };
 
 /**
@@ -1212,13 +1236,20 @@ async function prepareCaching(
     lookup: await lookupCache(session, client, profile, plan, request.name ?? "sandbox"),
   };
 
-  useLookup(session, request, caching);
+  const traceEnabled = await shouldTrace(session, request.trace, profile);
+
+  useLookup(session, request, caching, traceEnabled);
 
   return caching;
 }
 
 /** Point the create at a hit's snapshot, or say why it builds or skips. */
-function useLookup(session: Session, request: CreateRequest, caching: Caching): void {
+function useLookup(
+  session: Session,
+  request: CreateRequest,
+  caching: Caching,
+  traceEnabled: boolean,
+): void {
   const { lookup, plan } = caching;
 
   if (lookup.kind === "hit") {
@@ -1268,8 +1299,13 @@ function useLookup(session: Session, request: CreateRequest, caching: Caching): 
     }
   }
 
+  if (traceEnabled) {
+    caching.deferredTrace = true;
+    request.trace = false;
+  }
+
   session.ctx.out.note(
-    `setup ${plan.setup}: ${lookup.previous ? "rebuilding" : "building"} the cache${caching.deferred ? " in a clean scratch sandbox (secrets and grants will be injected on restore)" : ""}`,
+    `setup ${plan.setup}: ${lookup.previous ? "rebuilding" : "building"} the cache${caching.deferred || caching.deferredTrace ? " in a clean scratch sandbox (secrets, grants and trace tokens will be injected on restore)" : ""}`,
   );
 }
 
@@ -1301,7 +1337,12 @@ async function createCached(
       caching.plan,
       request.name ?? "sandbox",
     );
-    useLookup(session, request, caching);
+    useLookup(
+      session,
+      request,
+      caching,
+      await shouldTrace(session, request.trace, caching.profile),
+    );
 
     return createSandbox(session, request);
   }
@@ -1940,13 +1981,16 @@ function cacheCapture(
       `setup ${plan.setup}: cache saved as ${captured.record.name} in ${shortDuration(captured.seconds)} (setup took ${shortDuration(buildSeconds)})`,
     );
 
-    const mustRestore = Boolean(caching.deferred) || captured.result.source.state !== "running";
+    const mustRestore =
+      Boolean(caching.deferred) ||
+      Boolean(caching.deferredTrace) ||
+      captured.result.source.state !== "running";
 
     if (!mustRestore) return;
 
-    if (caching.deferred)
+    if (caching.deferred || caching.deferredTrace)
       out.note(
-        `setup ${plan.setup}: restoring sandbox from new cache with full env and broker grants`,
+        `setup ${plan.setup}: restoring sandbox from new cache with full env, grants and trace settings`,
       );
     else
       out.note(
@@ -1992,6 +2036,25 @@ function cacheCapture(
       }
 
       restoreInput.env = { ...restoreInput.env, ...acquired.grant.env };
+    }
+
+    if (
+      caching.deferredTrace ||
+      (await shouldTrace(session, restoreRequest.trace, caching.profile))
+    ) {
+      if (!(await created.client.capabilities()).createEnv) {
+        out.note(
+          `warning: tracing skipped on create — ${caching.profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+        );
+      } else {
+        const traceEnv = await prepareTraceEnv(session, {
+          sandboxId: created.record.id,
+          ttlSeconds: restoreRequest.lifetimeSeconds,
+          network: restoreRequest.network ?? profileNetwork(caching.profile),
+        });
+
+        if (traceEnv) restoreInput.env = { ...restoreInput.env, ...traceEnv };
+      }
     }
 
     let fresh: SandboxHandle<true>;
@@ -3294,20 +3357,21 @@ export async function execCommand(session: Session, flags: Flags): Promise<numbe
   const target = await findTarget(session, onePositional(flags, "sandbox"), { cached: true });
   const input = await execInput(session, flags, argvCommand(flags));
 
-  const profile =
-    trace === undefined
-      ? await session
-          .profileNamed(target.record.profile, target.record.provider)
-          .catch(() => undefined)
-      : undefined;
+  if (trace === false) {
+    input.env = disableTraceEnv(input.env);
+  } else {
+    const profile = await session
+      .profileNamed(target.record.profile, target.record.provider)
+      .catch(() => undefined);
 
-  if (await shouldTrace(session, trace, profile)) {
-    const traceEnv = await prepareTraceEnv(session, {
-      sandboxId: target.record.cloudId ?? target.record.id,
-      network: profile ? profileNetwork(profile) : undefined,
-    });
+    if (await shouldTrace(session, trace, profile)) {
+      const traceEnv = await prepareTraceEnv(session, {
+        sandboxId: target.record.cloudId ?? target.record.id,
+        network: profile ? profileNetwork(profile) : undefined,
+      });
 
-    if (traceEnv) input.env = { ...input.env, ...traceEnv };
+      if (traceEnv) input.env = { ...input.env, ...traceEnv };
+    }
   }
 
   return finishExec(
@@ -3370,20 +3434,21 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
   const found = await findTarget(session, target, { cached: true });
   const input = await execInput(session, flags, { kind: "shell", script });
 
-  const profile =
-    trace === undefined
-      ? await session
-          .profileNamed(found.record.profile, found.record.provider)
-          .catch(() => undefined)
-      : undefined;
+  if (trace === false) {
+    input.env = disableTraceEnv(input.env);
+  } else {
+    const profile = await session
+      .profileNamed(found.record.profile, found.record.provider)
+      .catch(() => undefined);
 
-  if (await shouldTrace(session, trace, profile)) {
-    const traceEnv = await prepareTraceEnv(session, {
-      sandboxId: found.record.cloudId ?? found.record.id,
-      network: profile ? profileNetwork(profile) : undefined,
-    });
+    if (await shouldTrace(session, trace, profile)) {
+      const traceEnv = await prepareTraceEnv(session, {
+        sandboxId: found.record.cloudId ?? found.record.id,
+        network: profile ? profileNetwork(profile) : undefined,
+      });
 
-    if (traceEnv) input.env = { ...input.env, ...traceEnv };
+      if (traceEnv) input.env = { ...input.env, ...traceEnv };
+    }
   }
 
   return finishExec(

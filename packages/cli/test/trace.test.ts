@@ -93,38 +93,51 @@ beforeAll(async () => {
         );
       }
 
-      const statePrefix = "/api/orgs/org_trace/state/sandbox/";
+      const stateMatch =
+        /^\/api\/orgs\/org_trace\/state\/(sandbox|snapshot|image)(?:\/([^/]+))?$/.exec(pathname);
 
-      if (pathname === "/api/orgs/org_trace/state/sandbox" && request.method === "GET")
-        return Response.json({ refs: [...stateRecords.keys()] });
+      if (stateMatch) {
+        const [, kind, encodedRef] = stateMatch;
 
-      if (pathname.startsWith(statePrefix)) {
-        const ref = decodeURIComponent(pathname.slice(statePrefix.length));
+        if (!encodedRef && request.method === "GET") {
+          const prefix = `${kind}:`;
 
-        if (request.method === "GET") {
-          const entry = stateRecords.get(ref);
-
-          return entry
-            ? Response.json(entry)
-            : Response.json(
-                { error: { code: "not_found", message: "Not found." } },
-                { status: 404 },
-              );
+          return Response.json({
+            refs: [...stateRecords.keys()].flatMap((key) =>
+              key.startsWith(prefix) ? [key.slice(prefix.length)] : [],
+            ),
+          });
         }
 
-        if (request.method === "PUT") {
-          const version = String(++stateVersion);
-          const id = stateRecords.get(ref)?.id ?? `sbx_${"0".repeat(19)}${stateVersion % 10}`;
-          const parsed = z.object({ record: z.unknown() }).parse(body);
-          stateRecords.set(ref, { id, record: parsed.record, version });
+        if (encodedRef) {
+          const ref = decodeURIComponent(encodedRef);
+          const key = `${kind}:${ref}`;
 
-          return Response.json({ id, version });
-        }
+          if (request.method === "GET") {
+            const entry = stateRecords.get(key);
 
-        if (request.method === "DELETE") {
-          stateRecords.delete(ref);
+            return entry
+              ? Response.json(entry)
+              : Response.json(
+                  { error: { code: "not_found", message: "Not found." } },
+                  { status: 404 },
+                );
+          }
 
-          return new Response(null, { status: 204 });
+          if (request.method === "PUT") {
+            const version = String(++stateVersion);
+            const id = stateRecords.get(key)?.id ?? `sbx_${"0".repeat(19)}${stateVersion % 10}`;
+            const parsed = z.object({ record: z.unknown() }).parse(body);
+            stateRecords.set(key, { id, record: parsed.record, version });
+
+            return Response.json({ id, version });
+          }
+
+          if (request.method === "DELETE") {
+            stateRecords.delete(key);
+
+            return new Response(null, { status: 204 });
+          }
         }
       }
 
@@ -152,8 +165,14 @@ afterAll(async () => {
 });
 
 async function writeConfig(
-  extra: { trace?: boolean } = {},
-  profileExtra: { trace?: boolean } = {},
+  extra: {
+    trace?: boolean;
+    setups?: Record<string, { setup?: string[]; cache?: boolean }>;
+  } = {},
+  profileExtra: {
+    trace?: boolean;
+    config?: Record<string, string | { allow: string[] }>;
+  } = {},
 ) {
   const path = join(dir, "beachside.json");
   await writeFile(
@@ -290,7 +309,6 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
     [
       "exec",
       "traced-box",
-      "--no-trace",
       "--",
       "sh",
       "-c",
@@ -306,6 +324,23 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
   expect(headers).toBe(`Authorization=Bearer ${ingestToken}`);
   expect(traceparent).toMatch(traceparentPattern);
   expect(inspectCreateEnv.stdout).not.toContain(orgToken);
+
+  // Passing --no-trace on exec disables tracing even on a sandbox created with --trace.
+  const suppressedExec = await runCli(
+    [
+      "exec",
+      "traced-box",
+      "--no-trace",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s|%s|%s" "$OTEL_SDK_DISABLED" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT"',
+    ],
+    configPath,
+  );
+
+  expect(suppressedExec.exitCode).toBe(0);
+  expect(suppressedExec.stdout).toBe("true|||");
 
   // Now exec --trace on a sandbox created without tracing.
   const plain = await runCli(
@@ -414,7 +449,7 @@ test("mint failure warns and runs untraced without failing create or exec", asyn
   expect(executed.stderr).toContain("warning: tracing skipped");
 });
 
-test("restricted network warns that agent spans will be lost", async () => {
+test("restricted network warns on create and exec, including profile allowlists omitting otlp.beachside.sh", async () => {
   const configPath = await writeConfig();
 
   const created = await runCli(
@@ -434,6 +469,87 @@ test("restricted network warns that agent spans will be lost", async () => {
   expect(created.exitCode).toBe(0);
   expect(created.stderr).toContain("warning:");
   expect(created.stderr).toContain("otlp.beachside.sh");
+
+  // Profile with egress allowlist omitting otlp.beachside.sh warns on both create --trace and exec --trace.
+  const allowlistWithoutOtlp = await writeConfig(
+    {},
+    { config: { network: { allow: ["registry.npmjs.org"] } } },
+  );
+
+  const createdAllow = await runCli(
+    ["create", "--name", "allow-box", "--prepared", "fake-starter", "--trace"],
+    allowlistWithoutOtlp,
+  );
+
+  expect(createdAllow.exitCode).toBe(0);
+  expect(createdAllow.stderr).toContain("warning:");
+  expect(createdAllow.stderr).toContain("otlp.beachside.sh");
+
+  const execAllow = await runCli(
+    ["exec", "allow-box", "--trace", "--", "sh", "-c", "printf ok"],
+    allowlistWithoutOtlp,
+  );
+
+  expect(execAllow.exitCode).toBe(0);
+  expect(execAllow.stderr).toContain("warning:");
+  expect(execAllow.stderr).toContain("otlp.beachside.sh");
+
+  // Profile whose allowlist includes otlp.beachside.sh does not warn.
+  const allowlistWithOtlp = await writeConfig(
+    {},
+    { config: { network: { allow: ["registry.npmjs.org", "otlp.beachside.sh"] } } },
+  );
+
+  const createdAllowed = await runCli(
+    ["create", "--name", "allow-otlp-box", "--prepared", "fake-starter", "--trace"],
+    allowlistWithOtlp,
+  );
+
+  expect(createdAllowed.exitCode).toBe(0);
+  expect(createdAllowed.stderr).not.toContain("agent spans will be lost");
+});
+
+test("setup cache build with --trace keeps snapshot clean and injects trace env on restore", async () => {
+  const configPath = await writeConfig({
+    setups: {
+      cached: {
+        setup: ['printf "%s" "${OTEL_EXPORTER_OTLP_HEADERS:-clean}" > "$HOME/setup-seen.txt"'],
+        cache: true,
+      },
+    },
+  });
+
+  const built = await runCli(
+    [
+      "create",
+      "--name",
+      "cached-traced",
+      "--prepared",
+      "fake-starter",
+      "--setup",
+      "cached",
+      "--trace",
+    ],
+    configPath,
+  );
+
+  expect(built.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(1);
+
+  const inspect = await runCli(
+    [
+      "exec",
+      "cached-traced",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s" "$(cat "$HOME/setup-seen.txt")" "$OTEL_EXPORTER_OTLP_ENDPOINT"',
+    ],
+    configPath,
+  );
+
+  expect(inspect.exitCode).toBe(0);
+  expect(inspect.stdout).toBe(`clean|${DEFAULT_OTLP_ENDPOINT}`);
 });
 
 test("passing both --trace and --no-trace fails with usage error", async () => {

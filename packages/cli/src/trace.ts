@@ -14,6 +14,20 @@ import type { Session } from "./session";
 
 type TraceFlagReader = { bool(name: string): boolean };
 
+/**
+ * Environment overrides that suppress OpenTelemetry trace export for a single command when
+ * `--no-trace` is passed on a sandbox whose sandbox-wide env already carries OTLP variables.
+ */
+export function disableTraceEnv(existing: Record<string, string> | undefined) {
+  return {
+    OTEL_SDK_DISABLED: "true",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_HEADERS: "",
+    TRACEPARENT: "",
+    ...existing,
+  };
+}
+
 /** Parse `--trace` / `--no-trace`; `undefined` when neither was passed. */
 export function traceFlag(flags: TraceFlagReader): boolean | undefined {
   const on = flags.bool("trace");
@@ -119,8 +133,6 @@ export async function prepareTraceEnv(
 
     registerSecret(minted.token);
 
-    // Note: Once the built-in CLI/SDK tracer (Task G) starts a CLI root span,
-    // `generateTraceParent()` will pick up its active W3C traceparent automatically.
     const traceparent = generateTraceParent();
 
     return buildTraceEnv(minted.token, traceparent);
