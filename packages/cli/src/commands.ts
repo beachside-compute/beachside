@@ -1428,7 +1428,7 @@ export async function createCommand(session: Session, flags: Flags): Promise<num
     } else if (setup || key) {
       await withSandboxTrace(
         session,
-        caching?.deferredTrace ? "beachside.cli.create" : "beachside.cli.setup",
+        "beachside.cli.setup",
         created.record,
         async () => {
           const failure = await setUp(session, created, setup, request, undefined, caching);
@@ -1450,7 +1450,7 @@ export async function createCommand(session: Session, flags: Flags): Promise<num
 
   let created: Created;
 
-  if ((setup || key) && !caching?.deferredTrace) {
+  if (setup || key) {
     const createProfile = caching?.profile ?? (await session.profile().catch(() => undefined));
 
     if (await shouldTrace(session, createTraceFlag, createProfile)) {

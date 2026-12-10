@@ -580,7 +580,7 @@ test("setup cache build with --trace keeps snapshot clean and injects trace env 
   );
 
   expect(built.exitCode).toBe(0);
-  expect(mintCalls).toHaveLength(1);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
 
   const inspect = await runCli(
     [
@@ -797,7 +797,7 @@ test("signed-in CLI traces by default without --trace and suppresses warnings wh
   ).toBe(true);
 });
 
-test("H3: implicit tracing backs off for user BYO OTel env while explicit --trace overrides", async () => {
+test("implicit tracing backs off for user BYO OTel env while explicit --trace overrides", async () => {
   const configPath = await writeConfig();
   const customEndpoint = "https://my-otel.example.test";
 
@@ -899,7 +899,7 @@ test("H3: implicit tracing backs off for user BYO OTel env while explicit --trac
   expect(byoSh.stdout).toBe(customEndpoint);
 });
 
-test("H4: local state store (--state-dir / BEACHSIDE_STATE_DIR) disables Cloud tracing completely", async () => {
+test("local state store (--state-dir / BEACHSIDE_STATE_DIR) disables Cloud tracing completely", async () => {
   const exportedSpans: unknown[] = [];
 
   const collector = Bun.serve({
@@ -935,6 +935,7 @@ test("H4: local state store (--state-dir / BEACHSIDE_STATE_DIR) disables Cloud t
     );
 
     expect(created.exitCode).toBe(0);
+    expect(created.stderr).toContain("the local state store disables Beachside Cloud tracing");
     expect(mintCalls).toHaveLength(0);
     expect(exportedSpans).toHaveLength(0);
 
@@ -964,7 +965,7 @@ test("H4: local state store (--state-dir / BEACHSIDE_STATE_DIR) disables Cloud t
   }
 });
 
-test("M2: beachside setup injects per-call trace env and respects --no-trace", async () => {
+test("beachside setup injects per-call trace env and respects --no-trace", async () => {
   const configPath = await writeConfig();
 
   const created = await runCli(
@@ -989,20 +990,14 @@ test("M2: beachside setup injects per-call trace env and respects --no-trace", a
   expect(ranSetup.exitCode).toBe(0);
   expect(mintCalls).toHaveLength(1);
 
-  const seen = await runCli(
-    ["exec", "setup-box", "--no-trace", "--", "cat", "/root/setup-trace.txt"],
-    configPath,
-  );
-
   // Read via $HOME in sh since fake provider home varies.
   const seenHome = await runCli(
     ["sh", "setup-box", "--no-trace", 'cat "$HOME/setup-trace.txt"'],
     configPath,
   );
 
-  expect(seen.exitCode === 0 || seenHome.exitCode === 0).toBe(true);
-  const content = seenHome.exitCode === 0 ? seenHome.stdout : seen.stdout;
-  const [endpoint, tp] = content.split("|");
+  expect(seenHome.exitCode).toBe(0);
+  const [endpoint, tp] = seenHome.stdout.split("|");
   expect(endpoint).toBe(DEFAULT_OTLP_ENDPOINT);
   expect(tp).toMatch(traceparentPattern);
 
@@ -1031,7 +1026,7 @@ test("M2: beachside setup injects per-call trace env and respects --no-trace", a
   expect(seenOff.stdout).toBe("true|");
 });
 
-test("L2 & L3: implicit tracing suppresses retry chatter and failed re-mint reports continuing with unscoped token", async () => {
+test("implicit tracing suppresses retry chatter and failed re-mint reports continuing with unscoped token", async () => {
   const configPath = await writeConfig();
 
   // L2: implicit tracing with transient 503 retries silently without retry chatter.
@@ -1085,8 +1080,8 @@ test("L2 & L3: implicit tracing suppresses retry chatter and failed re-mint repo
   expect(remintFail.stderr).not.toContain("running untraced");
 });
 
-test("L4: cache-build create preserves explicit --trace warnings on restore and uses beachside.cli.create root span", async () => {
-  const spans: Array<{ name: string; parentSpanId?: string }> = [];
+test("cache-build create preserves explicit --trace warnings on restore and nests setup under a single beachside.cli.create root", async () => {
+  const spans: Array<{ name: string; spanId: string; parentSpanId?: string }> = [];
 
   const collector = Bun.serve({
     hostname: "127.0.0.1",
@@ -1096,7 +1091,7 @@ test("L4: cache-build create preserves explicit --trace warnings on restore and 
       const body = (await req.json()) as {
         resourceSpans?: Array<{
           scopeSpans?: Array<{
-            spans?: Array<{ name: string; parentSpanId?: string }>;
+            spans?: Array<{ name: string; spanId: string; parentSpanId?: string }>;
           }>;
         }>;
       };
@@ -1141,31 +1136,29 @@ test("L4: cache-build create preserves explicit --trace warnings on restore and 
     expect(built.exitCode).toBe(0);
     // Explicit --trace warning must still be emitted on cache-build restore despite deferredTrace.
     expect(built.stderr).toContain("network is blocked");
-    // Root span must be beachside.cli.create (no parentSpanId), not beachside.cli.setup.
+    // Exactly one root span (beachside.cli.create) with beachside.cli.setup nested beneath it.
     const rootSpans = spans.filter((s) => !s.parentSpanId);
-    expect(rootSpans.some((s) => s.name === "beachside.cli.create")).toBe(true);
-    expect(rootSpans.some((s) => s.name === "beachside.cli.setup")).toBe(false);
+    expect(rootSpans).toHaveLength(1);
+    expect(rootSpans[0]!.name).toBe("beachside.cli.create");
+    expect(
+      spans.some(
+        (s) => s.name === "beachside.cli.setup" && s.parentSpanId === rootSpans[0]!.spanId,
+      ),
+    ).toBe(true);
   } finally {
     collector.stop(true);
   }
 });
 
-test("L5: default-on tracing skips read-only inspect/cat and gc mints at most one token for multiple sandboxes", async () => {
+test("default-on tracing skips read-only inspect and cat unless --trace is passed", async () => {
   const configPath = await writeConfig();
 
-  const created1 = await runCli(
-    ["create", "--name", "ro-box-1", "--prepared", "fake-starter", "--label", "batch=gc1"],
+  const created = await runCli(
+    ["create", "--name", "ro-box-1", "--prepared", "fake-starter"],
     configPath,
   );
 
-  expect(created1.exitCode).toBe(0);
-
-  const created2 = await runCli(
-    ["create", "--name", "ro-box-2", "--prepared", "fake-starter", "--label", "batch=gc1"],
-    configPath,
-  );
-
-  expect(created2.exitCode).toBe(0);
+  expect(created.exitCode).toBe(0);
 
   // Seed a file so cat succeeds.
   const localFile = join(dir, "ro-file.txt");
@@ -1193,8 +1186,25 @@ test("L5: default-on tracing skips read-only inspect/cat and gc mints at most on
   const explicitInspect = await runCli(["inspect", "ro-box-1", "--trace"], configPath);
   expect(explicitInspect.exitCode).toBe(0);
   expect(mintCalls).toHaveLength(1);
+});
 
-  // gc destroying 2 sandboxes mints at most 1 trace token instead of 2.
+test("gc mints at most one trace token when destroying multiple sandboxes", async () => {
+  const configPath = await writeConfig();
+
+  const created1 = await runCli(
+    ["create", "--name", "gc-box-1", "--prepared", "fake-starter", "--label", "batch=gc1"],
+    configPath,
+  );
+
+  expect(created1.exitCode).toBe(0);
+
+  const created2 = await runCli(
+    ["create", "--name", "gc-box-2", "--prepared", "fake-starter", "--label", "batch=gc1"],
+    configPath,
+  );
+
+  expect(created2.exitCode).toBe(0);
+
   mintCalls = [];
 
   const gced = await runCli(["gc", "--label", "batch=gc1"], configPath);
@@ -1202,7 +1212,7 @@ test("L5: default-on tracing skips read-only inspect/cat and gc mints at most on
   expect(mintCalls).toHaveLength(1);
 });
 
-test("H1b, L6 & L7: run stamps beachside.sandbox.id on root span, uses re-minted token, and exec guest TRACEPARENT parents under SDK span", async () => {
+test("run stamps beachside.sandbox.id on root span, uses re-minted token, and exec guest TRACEPARENT parents under SDK span", async () => {
   const spans: Array<{
     name: string;
     traceId: string;

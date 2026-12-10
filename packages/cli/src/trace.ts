@@ -130,8 +130,9 @@ export async function usesLocalStateStore(session: Session): Promise<boolean> {
  * Merge guest OTLP trace env with user-supplied env.
  * Implicit (default-on) tracing backs off whenever the user already configured
  * `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS` (on this call or at sandbox
- * creation). Explicit `--trace` overrides endpoint/headers/traceparent while preserving
- * caller-supplied `OTEL_EXPORTER_OTLP_PROTOCOL` and `OTEL_SERVICE_NAME`.
+ * creation). Explicit `--trace` overrides endpoint/headers/traceparent (forcing
+ * `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`) while preserving caller-supplied
+ * `OTEL_SERVICE_NAME`.
  */
 export function applyGuestTraceEnv<V>(
   env: Readonly<Record<string, V>> | undefined,
@@ -147,6 +148,15 @@ export function applyGuestTraceEnv<V>(
   return mergeTraceEnv(env, traceEnv, options.explicit);
 }
 
+function warnLocalStateTracingSkipped(session: Session, flag: boolean | undefined): void {
+  if (flag === true || envTraceSetting(session.ctx.env) === true) {
+    session.noteOnce(
+      "local_state_trace_skipped",
+      "warning: tracing skipped — the local state store disables Beachside Cloud tracing; running untraced",
+    );
+  }
+}
+
 /**
  * Resolve whether tracing is enabled for this command, avoiding unnecessary org-config fetches
  * when a higher-precedence setting already decides the answer.
@@ -157,7 +167,11 @@ export async function shouldTrace(
   profile?: { trace?: boolean } | null,
   options: { remoteOrgConfig?: boolean } = {},
 ): Promise<boolean> {
-  if (await usesLocalStateStore(session)) return false;
+  if (await usesLocalStateStore(session)) {
+    warnLocalStateTracingSkipped(session, flag);
+
+    return false;
+  }
 
   if (flag !== undefined) return flag;
 
@@ -410,7 +424,11 @@ export async function withSandboxTrace<T>(
   fn: (traceEnv: TraceEnv | null, explicit: boolean) => Promise<T>,
   options: { flag?: boolean; remoteOrgConfig?: boolean; explicitOnly?: boolean } = {},
 ): Promise<T> {
-  if (await usesLocalStateStore(session)) return fn(null, false);
+  if (await usesLocalStateStore(session)) {
+    warnLocalStateTracingSkipped(session, options.flag);
+
+    return fn(null, false);
+  }
 
   const profile = await session
     .profileNamed(record.profile, record.provider)
