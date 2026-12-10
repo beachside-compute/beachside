@@ -125,6 +125,8 @@ beforeAll(async () => {
 
         if (body.name === "lost") return Response.json({ error: {} }, { status: 502 });
 
+        if (body.name === "bare") return Response.json({ secret: apiSecret }, { status: 201 });
+
         if (body.name === "taken")
           return Response.json(
             { error: { code: "conflict", message: "A token has this name." } },
@@ -581,6 +583,14 @@ test("token create shows a new org API token once, in the current org; ls and re
     outcome: "unknown",
   });
 
+  const bare = await cli(["token", "create", "bare", "--json"]);
+
+  expect(JSON.parse(bare.stdout).data).toMatchObject({
+    name: "bare",
+    role: "developer",
+    token: apiSecret,
+  });
+
   const taken = await cli(["token", "create", "taken", "--json"]);
 
   expect(JSON.parse(taken.stdout).error).toMatchObject({ code: "CONFLICT", outcome: "rejected" });
@@ -600,5 +610,5 @@ test("token commands refuse an org API token and create-only flags elsewhere, be
   const long = await cli(["token", "create", "x".repeat(65)]);
 
   expect(long.stderr).toContain("1 to 64 characters");
-  expect(seen.filter((call) => call.path.includes("/tokens"))).toEqual([]);
+  expect(seen).toEqual([]);
 });

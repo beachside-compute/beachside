@@ -25,7 +25,7 @@ const Summary = z.object({
 
 type Summary = z.infer<typeof Summary>;
 
-const Secret = z.object({ secret: z.string().startsWith("bst_") });
+const Secret = z.object({ secret: z.string().min(1) });
 const Created = z.object({ token: Summary });
 const Listed = z.object({ tokens: z.array(Summary) });
 
