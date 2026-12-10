@@ -41,7 +41,7 @@ export const Me = z.object({
 
 export type Me = z.infer<typeof Me>;
 
-/** The org commands act in: the chosen one, else the personal org, else the first. */
+/** The org commands act in: the chosen one while still a member, else the personal org. */
 export function currentOrg(me: Me, chosen: string | undefined): Org | null {
   return (
     me.orgs.find((org) => org.id === chosen) ??

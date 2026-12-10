@@ -94,7 +94,6 @@ function describeLocalRecords(counts: {
   return parts.join(", ");
 }
 
-/** The org commands act in: the chosen one while still a member, else the personal org. */
 function orgData(org: Org | null) {
   return org && { id: org.id, slug: org.slug, name: org.name, role: org.role };
 }

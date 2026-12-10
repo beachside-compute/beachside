@@ -125,6 +125,12 @@ beforeAll(async () => {
 
         if (body.name === "lost") return Response.json({ error: {} }, { status: 502 });
 
+        if (body.name === "taken")
+          return Response.json(
+            { error: { code: "conflict", message: "A token has this name." } },
+            { status: 409 },
+          );
+
         return Response.json(
           {
             token: {
@@ -574,6 +580,10 @@ test("token create shows a new org API token once, in the current org; ls and re
     code: "OUTCOME_UNKNOWN",
     outcome: "unknown",
   });
+
+  const taken = await cli(["token", "create", "taken", "--json"]);
+
+  expect(JSON.parse(taken.stdout).error).toMatchObject({ code: "CONFLICT", outcome: "rejected" });
 
   const withToken = await cli(["token", "ls"], { BEACHSIDE_TOKEN: apiSecret });
 

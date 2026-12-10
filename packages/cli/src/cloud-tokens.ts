@@ -83,11 +83,13 @@ async function failure(response: Response, what: string): Promise<CliError> {
       ? "INVALID_ARGUMENT"
       : response.status === 404
         ? "NOT_FOUND"
-        : response.status === 429
-          ? "RATE_LIMIT"
-          : response.status >= 500
-            ? "UNAVAILABLE"
-            : "INTERNAL";
+        : response.status === 409
+          ? "CONFLICT"
+          : response.status === 429
+            ? "RATE_LIMIT"
+            : response.status >= 500
+              ? "UNAVAILABLE"
+              : "INTERNAL";
 
   return new CliError(
     code,
