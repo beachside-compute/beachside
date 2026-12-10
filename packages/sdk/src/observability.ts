@@ -398,6 +398,19 @@ export class Telemetry {
   get enabled(): boolean {
     return this.options.tracing !== false;
   }
+  /** Whether the client's built-in Beachside Cloud tracer is active (no global OTel provider). */
+  get usesBuiltInTracer(): boolean {
+    return (
+      this.enabled &&
+      this.builtInTracer !== null &&
+      !(this.options.tracing && this.options.tracing.tracerProvider) &&
+      !hasRegisteredGlobalTracerProvider()
+    );
+  }
+  /** Wait briefly for queued built-in spans to flush without stalling close. */
+  async flush(maxWaitMs = 500): Promise<void> {
+    if (this.builtInTracer) await this.builtInTracer.flushBounded(maxWaitMs);
+  }
   /** Flush and release any built-in tracer resources owned by this client. */
   dispose(): void {
     if (this.builtInTracer) attempt(() => this.builtInTracer!.dispose());

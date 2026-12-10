@@ -73,6 +73,7 @@ Import from `beachside`.
 | `NetworkPolicy`                    | type      |
 | `NoExitCodeError`                  | re-export |
 | `NonzeroExitError`                 | re-export |
+| `noteBuiltInRootSandboxId`         | re-export |
 | `ObservabilityOptions`             | type      |
 | `OperationHandle`                  | type      |
 | `OperationOutcome`                 | type      |

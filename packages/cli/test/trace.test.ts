@@ -235,7 +235,7 @@ async function runCli(
   return { stdout, stderr, exitCode };
 }
 
-test("resolveTraceSetting enforces flag > profile > beachside.json > org default > false", () => {
+test("resolveTraceSetting enforces flag > env > profile > beachside.json > org default (default-on when signed in) > false", () => {
   const config = (trace?: boolean): LoadedConfig => ({
     path: "/tmp/beachside.json",
     dir: "/tmp",
@@ -264,7 +264,10 @@ test("resolveTraceSetting enforces flag > profile > beachside.json > org default
     },
   });
 
-  expect(resolveTraceSetting({ config: config(), org: org(null) })).toBe(false);
+  // Signed-out defaults to false; signed-in with unset org default defaults to true; org false opts out.
+  expect(resolveTraceSetting({ config: config() })).toBe(false);
+  expect(resolveTraceSetting({ config: config(), org: org(null) })).toBe(true);
+  expect(resolveTraceSetting({ config: config(), org: org(false) })).toBe(false);
   expect(resolveTraceSetting({ config: config(), org: org(true) })).toBe(true);
   expect(resolveTraceSetting({ config: config(false), org: org(true) })).toBe(false);
   expect(resolveTraceSetting({ config: config(true), org: org(false) })).toBe(true);
@@ -318,6 +321,7 @@ test("resolveTraceSetting enforces flag > profile > beachside.json > org default
 });
 
 test("create --trace and exec --trace inject three OTLP env vars and never leak the org token", async () => {
+  orgTraceDefault = false;
   const configPath = await writeConfig();
 
   const created = await runCli(
@@ -367,7 +371,7 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
   expect(suppressedExec.exitCode).toBe(0);
   expect(suppressedExec.stdout).toBe("true|||");
 
-  // Now exec --trace on a sandbox created without tracing.
+  // Now exec --trace on a sandbox created without tracing (orgTraceDefault is false).
   const plain = await runCli(
     ["create", "--name", "plain-box", "--prepared", "fake-starter"],
     configPath,
@@ -680,6 +684,10 @@ test("create, exec, and rm export CLI root spans with process.wait and sandbox l
 
     const runRoot = spans.find((s) => s.name === "beachside.cli.run");
 
+    const runCreate = spans.find(
+      (s) => s.name === "beachside.cli.create" && s.parentSpanId === runRoot?.spanId,
+    );
+
     const runExec = spans.find(
       (s) => s.name === "beachside.exec" && s.parentSpanId === runRoot?.spanId,
     );
@@ -701,9 +709,73 @@ test("create, exec, and rm export CLI root spans with process.wait and sandbox l
     expect(rmDestroy).toBeDefined();
 
     expect(runRoot).toBeDefined();
+    expect(runCreate).toBeDefined();
+    expect(runCreate!.traceId).toBe(runRoot!.traceId);
     expect(runExec).toBeDefined();
     expect(runDestroy).toBeDefined();
+
+    // run's guest token must be sandbox-scoped (re-minted with the claimed Cloud sandbox id).
+    const runSandboxMint = mintCalls
+      .map((call) => z.object({ sandboxId: z.string().optional() }).parse(call.body))
+      .filter((body) => body.sandboxId && /^sbx_0{19}\d$/.test(body.sandboxId));
+
+    expect(runSandboxMint.length).toBeGreaterThanOrEqual(2);
   } finally {
     collector.stop(true);
   }
+});
+
+test("signed-in CLI traces by default without --trace and suppresses warnings when implicit", async () => {
+  const configPath = await writeConfig();
+
+  // Default-on with unset org default: mint failure skips silently (no warning on stderr),
+  // whereas explicit --trace prints a warning.
+  mintStatus = 403;
+
+  const implicitMintFail = await runCli(
+    ["create", "--name", "silent-box", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(implicitMintFail.exitCode).toBe(0);
+  expect(implicitMintFail.stderr).toBe("");
+
+  const explicitMintFail = await runCli(
+    ["exec", "silent-box", "--trace", "--", "sh", "-c", "printf ok"],
+    configPath,
+  );
+
+  expect(explicitMintFail.exitCode).toBe(0);
+  expect(explicitMintFail.stderr).toContain("could not mint trace ingest token");
+
+  // With tracing healthy (no --trace or BEACHSIDE_TRACES=1), default-on tracing mints
+  // a sandbox-scoped token and injects guest OTLP env automatically.
+  mintStatus = 201;
+  mintCalls = [];
+
+  const defaultOn = await runCli(
+    [
+      "run",
+      "--prepared",
+      "fake-starter",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$TRACEPARENT"',
+    ],
+    configPath,
+    { BEACHSIDE_TRACES_URL: "https://otlp.example.test/v1/traces" },
+  );
+
+  expect(defaultOn.exitCode).toBe(0);
+  const [endpoint, traceparent] = defaultOn.stdout.split("|");
+  expect(endpoint).toBe("https://otlp.example.test");
+  expect(traceparent).toMatch(traceparentPattern);
+  expect(
+    mintCalls.some((call) =>
+      /^sbx_0{19}\d$/.test(
+        z.object({ sandboxId: z.string().optional() }).parse(call.body).sandboxId ?? "",
+      ),
+    ),
+  ).toBe(true);
 });

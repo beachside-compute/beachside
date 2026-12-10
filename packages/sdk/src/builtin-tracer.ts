@@ -32,6 +32,7 @@ const DEFAULT_FLUSH_INTERVAL_MS = 5000;
 const DEFAULT_EXPORT_TIMEOUT_MS = 5000;
 
 const onValues = ["1", "true", "on", "yes", "y"];
+const offValues = ["0", "false", "off", "no", "n"];
 
 export type OtlpAnyValue =
   | { stringValue: string }
@@ -100,7 +101,8 @@ export type ResolvedBuiltInToken = string | { token: string; expiresAt?: string 
 export interface BuiltInTracerOptions {
   url?: string;
   token?: string;
-  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>;
+  resolveToken?: (options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>;
+  isEnabled?: () => Promise<boolean>;
   serviceName?: string;
   fetch?: typeof fetch;
   batchSize?: number;
@@ -127,6 +129,19 @@ export function activeBuiltInContext(): Context | undefined {
 /** Active built-in tracer for a scoped CLI root trace, isolated from OTel globals. */
 export function activeBuiltInTracer(): BuiltInTracer | undefined {
   return builtInTracerStorage.getStore();
+}
+
+/**
+ * Stamp `beachside.sandbox.id` onto the active built-in root span (e.g. after `claimName`
+ * obtains a Beachside Cloud sandbox id inside a unified `run` or `create` trace).
+ */
+export function noteBuiltInRootSandboxId(sandboxId: string | undefined): void {
+  if (!sandboxId || !/^sbx_[0-9a-zA-Z_-]{16,32}$/.test(sandboxId)) return;
+
+  const ctx = activeBuiltInContext();
+  const span = ctx ? trace.getSpan(ctx) : undefined;
+
+  if (span && span.isRecording()) span.setAttribute("beachside.sandbox.id", sandboxId);
 }
 
 /**
@@ -662,7 +677,12 @@ export class BuiltInTracer {
   private readonly serviceName: string;
   private token: string | undefined;
   private tokenExpiresAtMs: number | undefined;
-  private readonly resolveTokenFn: (() => Promise<ResolvedBuiltInToken | undefined>) | undefined;
+  private readonly resolveTokenFn:
+    | ((options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>)
+    | undefined;
+  private forceTokenRefresh = false;
+  private readonly isEnabledFn: (() => Promise<boolean>) | undefined;
+  private enabledResolved: boolean | undefined;
   private tokenPromise: Promise<string | undefined> | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly batchSize: number;
@@ -680,6 +700,7 @@ export class BuiltInTracer {
     this.serviceName = options.serviceName ?? "beachside";
     this.token = options.token;
     this.resolveTokenFn = options.resolveToken;
+    this.isEnabledFn = options.isEnabled;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
     this.flushIntervalMs = Math.max(10, options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
@@ -777,6 +798,25 @@ export class BuiltInTracer {
     return work;
   }
 
+  /** Flush queued spans, waiting at most `maxWaitMs` so close never stalls on a slow endpoint. */
+  async flushBounded(maxWaitMs = 500): Promise<void> {
+    if (this.queue.length === 0 && !this.inFlight) return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, maxWaitMs));
+
+      if (typeof timer === "object" && "unref" in timer) timer.unref();
+    });
+
+    try {
+      await Promise.race([this.flush(), timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   /** Stop timers and trigger a fire-and-forget flush of remaining spans. */
   dispose(): void {
     if (!this.disposed) {
@@ -833,7 +873,10 @@ export class BuiltInTracer {
     if (!this.resolveTokenFn) return this.token;
 
     if (!this.tokenPromise) {
-      this.tokenPromise = this.resolveTokenFn()
+      const refresh = this.forceTokenRefresh;
+      this.forceTokenRefresh = false;
+
+      this.tokenPromise = this.resolveTokenFn(refresh ? { refresh: true } : undefined)
         .then((resolved) => {
           if (!resolved) return undefined;
 
@@ -861,6 +904,19 @@ export class BuiltInTracer {
   }
 
   private async drain(): Promise<boolean> {
+    if (this.isEnabledFn) {
+      if (this.enabledResolved === undefined) {
+        this.enabledResolved = await this.isEnabledFn().catch(() => true);
+      }
+
+      if (this.enabledResolved === false) {
+        this.queue.length = 0;
+        untrackPendingTracer(this);
+
+        return false;
+      }
+    }
+
     let progressed = false;
 
     while (this.queue.length > 0) {
@@ -888,6 +944,7 @@ export class BuiltInTracer {
         if (response.status === 401 && this.resolveTokenFn) {
           this.token = undefined;
           this.tokenExpiresAtMs = undefined;
+          this.forceTokenRefresh = true;
         }
 
         await response.body?.cancel?.().catch(() => undefined);
@@ -901,14 +958,16 @@ export class BuiltInTracer {
 }
 
 /**
- * Create a built-in tracer when `cloud.traces: true` or `BEACHSIDE_TRACES=1` is active and a
- * static token or lazy token resolver (e.g. GitHub Actions OIDC) is available, unless tracing is
- * explicitly disabled or an explicit provider is supplied.
+ * Create a built-in tracer when Beachside Cloud is enabled (static token or lazy token resolver
+ * such as GitHub Actions OIDC), unless tracing is explicitly disabled (`cloud: false`,
+ * `tracing: false`, `cloud.traces: false`, `BEACHSIDE_TRACES=0`, or `BEACHSIDE_CLOUD_REPORTING=0`
+ * without explicit `traces: true` / `BEACHSIDE_TRACES=1`) or an explicit provider is supplied.
  */
 export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,
   tracing: false | { tracerProvider?: unknown } | undefined,
-  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>,
+  resolveToken?: (options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>,
+  options?: { isEnabled?: () => Promise<boolean> },
 ): BuiltInTracer | null {
   if (cloud === false || tracing === false || (tracing && tracing.tracerProvider)) return null;
 
@@ -917,11 +976,17 @@ export function resolveBuiltInTracer(
   if (config?.traces === false) return null;
 
   const env = environment();
+  const envTraces = env.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "";
+  const explicitOn = config?.traces === true || onValues.includes(envTraces);
+  const explicitOff = config?.traces !== true && offValues.includes(envTraces);
 
-  const enabled =
-    config?.traces === true || onValues.includes(env.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "");
+  if (explicitOff) return null;
 
-  if (!enabled) return null;
+  const reportingOff = offValues.includes(
+    env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "",
+  );
+
+  if (!explicitOn && reportingOff) return null;
 
   const token = config?.token ?? env.BEACHSIDE_TOKEN;
 
@@ -950,6 +1015,7 @@ export function resolveBuiltInTracer(
   return new BuiltInTracer({
     url: explicitTracesUrl ?? DEFAULT_OTLP_TRACES_URL,
     ...(token ? { token } : { resolveToken }),
+    ...(!explicitOn && options?.isEnabled && { isEnabled: options.isEnabled }),
     ...(config?.fetch && { fetch: config.fetch }),
   });
 }

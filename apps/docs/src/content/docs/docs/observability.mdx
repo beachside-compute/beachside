@@ -173,7 +173,7 @@ To supply a provider directly, use `tracing: { tracerProvider }`. You must still
 
 ## Beachside Cloud traces
 
-To send Beachside SDK and CLI operation and phase spans (`prepare`, `submit`, `wait`, `observe`) to Beachside Cloud without installing an OpenTelemetry SDK or exporter, set `BEACHSIDE_TRACES=1` alongside `BEACHSIDE_TOKEN` (or in a trusted GitHub Actions workflow with `permissions: { id-token: write }`, where GitHub Actions OIDC authenticates automatically), or pass `cloud: { traces: true }` when connecting:
+When Beachside Cloud is enabled — via `BEACHSIDE_TOKEN`, `cloud: { token }`, or automatic GitHub Actions OIDC in a trusted workflow (`permissions: { id-token: write }`) — Beachside automatically records SDK operation and phase spans (`prepare`, `submit`, `wait`, `observe`) to Beachside Cloud (`otlp.beachside.sh`) and injects short-lived, write-only OTLP ingest credentials (`bsi_…`) into sandboxes and commands, without installing an OpenTelemetry SDK or exporter:
 
 ```ts
 import { Beachside, Image } from "beachside";
@@ -183,28 +183,22 @@ const client = await Beachside.connect({
   adapter: daytonaAdapter,
   credentials: { apiKey: process.env.DAYTONA_API_KEY! },
   config: { target: process.env.DAYTONA_TARGET ?? "us" },
-  cloud: {
-    traces: true,
-    onTraceWarning: (msg) => console.warn(msg),
-  },
 });
 
-// sandboxes.with() joins create, exec, and cleanup destroy into a single trace.
-await client.sandboxes.with(
-  { environment: Image.prepared("daytona-small"), trace: true },
-  async (box) => {
-    await box.exec({ command: { kind: "argv", argv: ["node", "agent.js"] }, trace: true });
-  },
-);
+// sandboxes.with() joins create, exec, and cleanup destroy into a single trace,
+// and injects guest OTLP env vars automatically when Beachside Cloud is enabled.
+await client.sandboxes.with({ environment: Image.prepared("daytona-small") }, async (box) => {
+  await box.exec(["node", "agent.js"]);
+});
 
 await client.close();
 ```
 
 ```sh
-BEACHSIDE_TRACES=1 BEACHSIDE_TOKEN=bst_... node app.js
+BEACHSIDE_TOKEN=bst_... node app.js
 ```
 
-Use `client.sandboxes.with(...)` to keep `create`, `exec`, and cleanup `destroy` in one trace (`beachside.sandbox.with`); calling `sandboxes.create()`, `box.exec()`, and `box.destroy()` separately without an active parent span creates separate traces for each call. Pass `trace: true` on `sandboxes.create()` / `sandboxes.with()` or `box.exec()` to mint a short-lived, write-only ingest token (`bsi_…`) and inject `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into the sandbox or command. Pass `cloud: { onTraceWarning }` to log non-fatal trace warnings (such as restricted networks or mint failures) without failing sandbox operations.
+Use `client.sandboxes.with(...)` to keep `create`, `exec`, and cleanup `destroy` in one trace (`beachside.sandbox.with`); calling `sandboxes.create()`, `box.exec()`, and `box.destroy()` separately without an active parent span creates separate traces for each call. By default, Beachside mints a short-lived, write-only ingest token (`bsi_…`, cached per sandbox for the lifetime of the client) and injects `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into sandboxes and commands. Pass `trace: false` on a specific `create()` or `exec()` call to opt out for that sandbox or command, or pass `cloud: { traces: false }`, `BEACHSIDE_TRACES=0`, or disable **Defaults → Trace sandboxes by default** in your Beachside Cloud org settings to turn default-on tracing off. Pass `cloud: { onTraceWarning }` to log non-fatal warnings when `trace: true` is explicitly requested on a restricted network or when minting fails.
 
 ### Joining agent spans inside a sandbox
 
@@ -235,9 +229,9 @@ await context.with(parentContext, async () => {
 
 See [`examples/pr-review/trace-extension.ts`](https://github.com/beachside-compute/beachside/blob/main/examples/pr-review/trace-extension.ts) for a complete OpenTelemetry SDK example running inside a sandbox.
 
-The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>` (override the endpoint with `cloud.tracesUrl` or `BEACHSIDE_TRACES_URL`; HTTPS is required except for localhost, and a custom `cloud.url` or `BEACHSIDE_CLOUD_URL` requires an explicit `tracesUrl` so self-hosted tokens are never sent to `otlp.beachside.sh`). Export is fire-and-forget: unreachable or failing endpoints never fail or slow an operation, `client.close()` triggers a non-blocking flush, and clean process exit flushes pending spans on `beforeExit` (avoid calling `process.exit()` immediately after `client.close()` if you want final spans delivered).
+The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>` (override the endpoint with `cloud.tracesUrl` or `BEACHSIDE_TRACES_URL`; HTTPS is required except for localhost, and a custom `cloud.url` or `BEACHSIDE_CLOUD_URL` requires an explicit `tracesUrl` so self-hosted tokens are never sent to `otlp.beachside.sh`). Export is best-effort: unreachable or failing endpoints never fail or slow an operation, `await client.close()` waits briefly (up to 500 ms) for queued spans to flush before resolving, and clean process exit flushes pending spans on `beforeExit`.
 
-The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing, regardless of initialization order. Set `tracing: false` or `cloud: { traces: false }` to disable built-in traces even when `BEACHSIDE_TRACES=1` is set. Beachside's own spans follow the same privacy rules: no commands, file paths, output, prompts, or credentials are recorded.
+The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing (and does not automatically inject Beachside Cloud guest trace env), regardless of initialization order. Set `tracing: false`, `cloud: { traces: false }`, or `BEACHSIDE_TRACES=0` to disable built-in traces. Beachside's own spans follow the same privacy rules: no commands, file paths, output, prompts, or credentials are recorded.
 
 ## Metrics
 
