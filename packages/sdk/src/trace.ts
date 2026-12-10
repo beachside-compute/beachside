@@ -68,7 +68,8 @@ export function clampTraceTtlSeconds(ttlSeconds: number | undefined): number | u
  * reaching `otlp.beachside.sh`, or `undefined` when outbound internet access is enabled.
  */
 export function restrictedNetworkWarning(networkPolicy: string | undefined): string | undefined {
-  if (!networkPolicy || networkPolicy === "internet") return undefined;
+  if (!networkPolicy || networkPolicy === "internet" || networkPolicy.endsWith("-default"))
+    return undefined;
 
   if (networkPolicy === "blocked")
     return 'Tracing is enabled, but network is blocked; agent spans will be lost because the sandbox cannot reach otlp.beachside.sh (use network "internet" or allow otlp.beachside.sh).';

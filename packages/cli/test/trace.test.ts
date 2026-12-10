@@ -276,6 +276,31 @@ test("resolveTraceSetting enforces flag > profile > beachside.json > org default
   ).toBe(true);
   expect(
     resolveTraceSetting({
+      env: { BEACHSIDE_TRACES: "1" },
+      profile: { trace: false },
+      config: config(false),
+      org: org(false),
+    }),
+  ).toBe(true);
+  expect(
+    resolveTraceSetting({
+      env: { BEACHSIDE_TRACES: "0" },
+      profile: { trace: true },
+      config: config(true),
+      org: org(true),
+    }),
+  ).toBe(false);
+  expect(
+    resolveTraceSetting({
+      flag: false,
+      env: { BEACHSIDE_TRACES: "1" },
+      profile: { trace: true },
+      config: config(true),
+      org: org(true),
+    }),
+  ).toBe(false);
+  expect(
+    resolveTraceSetting({
       flag: false,
       profile: { trace: true },
       config: config(true),

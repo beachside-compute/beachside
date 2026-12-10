@@ -6,6 +6,7 @@ import { NonzeroExitError } from "beachside";
 import type { ExecInput, ExecOutput, SandboxListEntry } from "beachside";
 import { DEFAULT_MODEL, modelsScript, selectGateway } from "./gateway";
 import { cloneScript, review, reviewPrompt, reviewTarget } from "./review";
+import { traceExtensionSource } from "./trace-extension";
 import {
   ensureTools,
   INSTALL_STEPS,
@@ -289,4 +290,133 @@ test("logged text has grant, ingest, GitHub and model key shapes blanked out", (
   expect(text).toBe(
     "BEACHSIDE_GRANT=bsg_[redacted] OTEL=bsi_[redacted] GH_ENTERPRISE_TOKEN=github_pat_[redacted] ghp_[redacted] sk-[redacted] keep me",
   );
+});
+
+test("review with trace:true passes trace:true and --extension to Pi, and the extension exports OTLP spans", async () => {
+  const { box, calls } = fakeBox([
+    [(args) => args[0] === "test" && args[1] === "-f" && args[2] === READY, output(0)],
+  ]);
+
+  await review(box, reviewTarget(env), selectGateway({}), signal, { trace: true });
+
+  const piCall = calls.find((call) => call.argv.includes(PI));
+  expect(piCall).toBeDefined();
+  expect(piCall!.argv).toContain("--no-extensions");
+  expect(piCall!.argv).toContain("--extension");
+  expect(piCall!.input).toMatchObject({ trace: true });
+
+  // Execute the generated extension against a local OTLP HTTP receiver.
+  interface OtlpPayload {
+    resourceSpans: Array<{
+      scopeSpans: Array<{
+        spans: Array<{
+          traceId: string;
+          parentSpanId?: string;
+          name: string;
+          attributes: Array<{
+            key: string;
+            value: {
+              stringValue?: string;
+              intValue?: string;
+              doubleValue?: number;
+              boolValue?: boolean;
+            };
+          }>;
+        }>;
+      }>;
+    }>;
+  }
+
+  const received: Array<{ auth: string | null; body: OtlpPayload }> = [];
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      // SAFETY: The test receiver only receives OTLP JSON written by `traceExtensionSource()`.
+      const body = (await request.json()) as OtlpPayload;
+      received.push({ auth: request.headers.get("authorization"), body });
+
+      return new Response("{}", { status: 200 });
+    },
+  });
+
+  const dir = await mkdtemp(join(tmpdir(), "pr-review-trace-ext-"));
+  const extPath = join(dir, "trace-extension.mjs");
+  const prevEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const prevHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
+  const prevTraceParent = process.env.TRACEPARENT;
+
+  try {
+    await Bun.write(extPath, traceExtensionSource());
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = server.url.origin;
+    process.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Bearer bsi_test_token";
+    process.env.TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+
+    type Handler = (...args: unknown[]) => void | Promise<void>;
+
+    // SAFETY: `traceExtensionSource()` exports a default function accepting `{ on(event, handler) }`.
+    const mod = (await import(`${extPath}?t=${Date.now()}`)) as {
+      default: (pi: { on: (event: string, fn: Handler) => void }) => void;
+    };
+
+    const handlers = new Map<string, Handler>();
+
+    mod.default({
+      on(event, fn) {
+        handlers.set(event, fn);
+      },
+    });
+
+    await handlers.get("agent_start")?.({});
+    await handlers.get("turn_start")?.({}, { model: { provider: "kilo", id: "deepseek-r1" } });
+    await handlers.get("message_end")?.({
+      message: {
+        role: "assistant",
+        provider: "kilo",
+        model: "deepseek-r1",
+        usage: { input: 1200, output: 340 },
+        stopReason: "toolUse",
+      },
+    });
+    await handlers.get("tool_execution_start")?.({ toolCallId: "tc-1", toolName: "bash" });
+    await handlers.get("tool_execution_end")?.({ toolCallId: "tc-1", isError: false });
+    await handlers.get("agent_end")?.({});
+
+    expect(received).toHaveLength(1);
+    expect(received[0]!.auth).toBe("Bearer bsi_test_token");
+
+    const spans = received[0]!.body.resourceSpans[0]!.scopeSpans[0]!.spans;
+
+    expect(spans.map((s) => s.name)).toEqual(["pi.model", "pi.tool.bash", "pi.run"]);
+    expect(new Set(spans.map((s) => s.traceId))).toEqual(
+      new Set(["4bf92f3577b34da6a3ce929d0e0e4736"]),
+    );
+
+    const modelSpan = spans.find((s) => s.name === "pi.model")!;
+    expect(modelSpan.attributes).toContainEqual({
+      key: "gen_ai.request.model",
+      value: { stringValue: "deepseek-r1" },
+    });
+    expect(modelSpan.attributes).toContainEqual({
+      key: "gen_ai.usage.input_tokens",
+      value: { intValue: "1200" },
+    });
+    expect(modelSpan.attributes).toContainEqual({
+      key: "gen_ai.usage.output_tokens",
+      value: { intValue: "340" },
+    });
+  } finally {
+    if (prevEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+    else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEndpoint;
+
+    if (prevHeaders === undefined) delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
+    else process.env.OTEL_EXPORTER_OTLP_HEADERS = prevHeaders;
+
+    if (prevTraceParent === undefined) delete process.env.TRACEPARENT;
+    else process.env.TRACEPARENT = prevTraceParent;
+
+    await server.stop(true);
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -12,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { z } from "zod";
 
 // Each sign-in polls the fake server at its 1 second interval.
 setDefaultTimeout(20_000);
@@ -30,6 +31,26 @@ let polls = 0;
 let sandcastleSlug = "sandcastle";
 let sessionValid = true;
 const seen: { server: string; path: string; auth: string | null }[] = [];
+
+const TokenRequest = z.object({
+  name: z.string(),
+  role: z.string(),
+  expiresInDays: z.number().nullable(),
+});
+
+const tokenRequests: z.infer<typeof TokenRequest>[] = [];
+const apiSecret = "bst_0123456789abcdefghjkmnpqrstvwxyz012345";
+
+const apiToken = {
+  id: "0123456789abcdefghjkmnpqrstvwxy",
+  name: "worker",
+  role: "developer",
+  start: apiSecret.slice(0, 10),
+  createdBy: { id: "user_1", name: "Riley Chen" },
+  createdAt: "2026-12-10T08:00:00.000Z",
+  expiresAt: "2027-03-10T08:00:00.000Z",
+  lastUsedAt: null,
+};
 
 function me() {
   return {
@@ -98,6 +119,43 @@ beforeAll(async () => {
 
       if (pathname === "/api/me") return Response.json(me());
 
+      if (pathname === "/api/orgs/org_personal/tokens" && request.method === "POST") {
+        const body = TokenRequest.parse(await request.json());
+        tokenRequests.push(body);
+
+        if (body.name === "lost") return Response.json({ error: {} }, { status: 502 });
+
+        if (body.name === "bare") return Response.json({ secret: apiSecret }, { status: 201 });
+
+        if (body.name === "taken")
+          return Response.json(
+            { error: { code: "conflict", message: "A token has this name." } },
+            { status: 409 },
+          );
+
+        return Response.json(
+          {
+            token: {
+              ...apiToken,
+              name: body.name,
+              role: body.role,
+              expiresAt: body.expiresInDays ? apiToken.expiresAt : null,
+            },
+            secret: apiSecret,
+          },
+          { status: 201 },
+        );
+      }
+
+      if (pathname === "/api/orgs/org_personal/tokens")
+        return Response.json({ tokens: [apiToken] });
+
+      if (
+        pathname === `/api/orgs/org_personal/tokens/${apiToken.id}` &&
+        request.method === "DELETE"
+      )
+        return new Response(null, { status: 204 });
+
       if (pathname === "/api/auth/sign-out") {
         sessionValid = false;
 
@@ -134,6 +192,7 @@ beforeEach(async () => {
   sandcastleSlug = "sandcastle";
   sessionValid = true;
   seen.length = 0;
+  tokenRequests.length = 0;
   dir = await mkdtemp(join(root, "case-"));
 });
 
@@ -471,3 +530,85 @@ test.skipIf(process.platform === "darwin")(
     expect(seen).toEqual([]);
   },
 );
+
+test("token create shows a new org API token once, in the current org; ls and revoke manage them", async () => {
+  await cli(["login", "--no-browser"]);
+
+  const bad = await cli(["token", "create", "worker", "--expires", "7"]);
+
+  expect(bad.code).not.toBe(0);
+  expect(bad.stderr).toContain("--expires must be 30, 90, 365 or never");
+
+  const created = await cli(["token", "create", "worker"]);
+
+  expect(created.code).toBe(0);
+  expect(created.stdout).toContain(`export BEACHSIDE_TOKEN=${apiSecret}`);
+  expect(created.stdout).toContain("in rileys-org");
+  expect(tokenRequests).toEqual([{ name: "worker", role: "developer", expiresInDays: 90 }]);
+
+  const json = await cli([
+    "token",
+    "create",
+    "ci",
+    "--role",
+    "viewer",
+    "--expires",
+    "never",
+    "--json",
+  ]);
+
+  expect(JSON.parse(json.stdout).data).toMatchObject({
+    org: { id: "org_personal", slug: "rileys-org" },
+    name: "ci",
+    role: "viewer",
+    expiresAt: null,
+    token: apiSecret,
+  });
+  expect(tokenRequests[1]).toEqual({ name: "ci", role: "viewer", expiresInDays: null });
+
+  const listed = await cli(["token", "ls"]);
+
+  expect(listed.stdout).toContain(apiToken.id);
+  expect(listed.stdout).not.toContain(apiSecret);
+
+  const revoked = await cli(["token", "revoke", apiToken.id]);
+
+  expect(revoked.code).toBe(0);
+  expect(revoked.stdout).toContain(`revoked ${apiToken.id}`);
+
+  const lost = await cli(["token", "create", "lost", "--json"]);
+
+  expect(JSON.parse(lost.stdout).error).toMatchObject({
+    code: "OUTCOME_UNKNOWN",
+    outcome: "unknown",
+  });
+
+  const bare = await cli(["token", "create", "bare", "--json"]);
+
+  expect(JSON.parse(bare.stdout).data).toMatchObject({
+    name: "bare",
+    role: "developer",
+    token: apiSecret,
+  });
+
+  const taken = await cli(["token", "create", "taken", "--json"]);
+
+  expect(JSON.parse(taken.stdout).error).toMatchObject({ code: "CONFLICT", outcome: "rejected" });
+});
+
+test("token commands refuse an org API token and create-only flags elsewhere, before any call", async () => {
+  const withToken = await cli(["token", "ls"], { BEACHSIDE_TOKEN: apiSecret });
+
+  expect(withToken.code).toBe(5);
+  expect(withToken.stderr).toContain("unset BEACHSIDE_TOKEN");
+
+  const flag = await cli(["token", "ls", "--role", "viewer"]);
+
+  expect(flag.code).not.toBe(0);
+  expect(flag.stderr).toContain("--role and --expires only apply to `beachside token create`");
+
+  const long = await cli(["token", "create", "x".repeat(65)]);
+
+  expect(long.stderr).toContain("1 to 64 characters");
+  expect(seen).toEqual([]);
+});

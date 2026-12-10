@@ -53,7 +53,7 @@ export class Scrubber {
   static readonly patterns = [
     /()eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
     /((?:authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic|token)?\s*)[^\s"',]{8,}/gi,
-    /()\b(?:e2b|dtn|bxds|sk|pk|rk|ghp|gho|ghs|github_pat|xox[abp])_[A-Za-z0-9_-]{12,}/g,
+    /()\b(?:bsi|bst|e2b|dtn|bxds|sk|pk|rk|ghp|gho|ghs|github_pat|xox[abp])_[A-Za-z0-9_-]{12,}/g,
   ];
 }
 

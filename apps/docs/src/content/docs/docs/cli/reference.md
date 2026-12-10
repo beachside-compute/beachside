@@ -764,6 +764,28 @@ beachside org ls
 beachside org use sandcastle
 ```
 
+## token
+
+Create, list or revoke your Beachside Cloud org's API tokens (BEACHSIDE_TOKEN for the SDK and CI).
+
+```sh
+beachside token create <name> [--role developer|viewer] [--expires 30|90|365|never] | ls | revoke <id>
+```
+
+| Flag                             | Description                                                        |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `--role <developer\|viewer>`     | create: what the token may do (default: developer)                 |
+| `--expires <30\|90\|365\|never>` | create: days until the token stops working, or never (default: 90) |
+
+Examples:
+
+```sh
+beachside token create my-worker
+beachside token create ci --role viewer --expires 365 --json
+beachside token ls
+beachside token revoke 0123456789abcdefghjkmnpqrstvwxy
+```
+
 ## archive
 
 Archive a sandbox's row in the Beachside Cloud fleet; the sandbox at the provider is untouched.

@@ -1054,35 +1054,58 @@ export class AdapterSandbox {
     }
 
     this.#reference = reference ? freezeReference(reference) : null;
-    instrument(this, "capabilities", client.telemetry, "beachside.capabilities");
-    instrument(this, "checkSnapshot", client.telemetry, "beachside.snapshot.check");
-    instrument(this, "checkFork", client.telemetry, "beachside.sandbox.fork.check");
-    instrument(this, "preview", client.telemetry, "beachside.sandbox.preview");
-    instrument(this, "sshTarget", client.telemetry, "beachside.sandbox.ssh_target");
-    instrument(this, "inspect", client.telemetry, "beachside.sandbox.inspect");
+    const sandboxId = () => trackedSandboxRef(this);
+
+    instrument(this, "capabilities", client.telemetry, "beachside.capabilities", { sandboxId });
+    instrument(this, "checkSnapshot", client.telemetry, "beachside.snapshot.check", { sandboxId });
+    instrument(this, "checkFork", client.telemetry, "beachside.sandbox.fork.check", { sandboxId });
+
+    instrument(this, "preview", client.telemetry, "beachside.sandbox.preview", { sandboxId });
+    instrument(this, "sshTarget", client.telemetry, "beachside.sandbox.ssh_target", { sandboxId });
+    instrument(this, "inspect", client.telemetry, "beachside.sandbox.inspect", { sandboxId });
     instrument(this, "submitExec", client.telemetry, "beachside.exec.submit", {
       effect: "possible",
+      sandboxId,
     });
-    instrument(this, "exec", client.telemetry, "beachside.exec", { effect: "applied" });
-    instrument(this, "listFiles", client.telemetry, "beachside.file.list");
-    instrument(this, "fileExists", client.telemetry, "beachside.file.exists");
+    instrument(this, "exec", client.telemetry, "beachside.exec", { effect: "applied", sandboxId });
+    instrument(this, "listFiles", client.telemetry, "beachside.file.list", { sandboxId });
+    instrument(this, "fileExists", client.telemetry, "beachside.file.exists", { sandboxId });
     instrument(this, "makeDirectory", client.telemetry, "beachside.file.mkdir", {
       effect: "applied",
+      sandboxId,
     });
     instrument(this, "removeFile", client.telemetry, "beachside.file.remove", {
       effect: "applied",
+      sandboxId,
     });
-    instrument(this, "readDirectory", client.telemetry, "beachside.file.read_directory");
-    instrument(this, "statFile", client.telemetry, "beachside.file.stat");
-    instrument(this, "copyFile", client.telemetry, "beachside.file.copy", { effect: "applied" });
-    instrument(this, "moveFile", client.telemetry, "beachside.file.move", { effect: "applied" });
+    instrument(this, "readDirectory", client.telemetry, "beachside.file.read_directory", {
+      sandboxId,
+    });
+    instrument(this, "statFile", client.telemetry, "beachside.file.stat", { sandboxId });
+    instrument(this, "copyFile", client.telemetry, "beachside.file.copy", {
+      effect: "applied",
+      sandboxId,
+    });
+    instrument(this, "moveFile", client.telemetry, "beachside.file.move", {
+      effect: "applied",
+      sandboxId,
+    });
     instrument(this, "writeFileStream", client.telemetry, "beachside.file.write_stream", {
       effect: "applied",
+      sandboxId,
     });
-    instrument(this, "readFile", client.telemetry, "beachside.file.read");
-    instrument(this, "writeFile", client.telemetry, "beachside.file.write", { effect: "applied" });
+    instrument(this, "readFile", client.telemetry, "beachside.file.read", { sandboxId });
+    instrument(this, "writeFile", client.telemetry, "beachside.file.write", {
+      effect: "applied",
+      sandboxId,
+    });
+    instrument(this, "submitDestroy", client.telemetry, "beachside.sandbox.submit_destroy", {
+      effect: "possible",
+      sandboxId,
+    });
     instrument(this, "destroy", client.telemetry, "beachside.sandbox.destroy", {
       effect: "applied",
+      sandboxId,
     });
 
     for (const [method, name] of [
@@ -1094,17 +1117,27 @@ export class AdapterSandbox {
     ] as const) {
       instrument(this, `submit${method}`, client.telemetry, `beachside.sandbox.submit_${name}`, {
         effect: "possible",
+        sandboxId,
       });
-      instrument(this, name, client.telemetry, `beachside.sandbox.${name}`, { effect: "applied" });
+      instrument(this, name, client.telemetry, `beachside.sandbox.${name}`, {
+        effect: "applied",
+        sandboxId,
+      });
     }
 
-    instrument(this.processes, "reopen", client.telemetry, "beachside.process.reopen");
+    instrument(this.processes, "reopen", client.telemetry, "beachside.process.reopen", {
+      sandboxId,
+    });
     instrument(this.terminals, "start", client.telemetry, "beachside.terminal.start", {
       effect: "possible",
+      sandboxId,
     });
-    instrument(this.terminals, "reopen", client.telemetry, "beachside.terminal.reopen");
+    instrument(this.terminals, "reopen", client.telemetry, "beachside.terminal.reopen", {
+      sandboxId,
+    });
     instrument(this.processes, "start", client.telemetry, "beachside.process.start", {
       effect: "possible",
+      sandboxId,
     });
   }
   readonly terminals = {
@@ -2015,6 +2048,7 @@ export class AdapterSandbox {
       "beachside.file.read_stream",
       this.#streamFile(path, options),
       options.signal ? AbortSignal.any([options.signal, this.client.signal]) : this.client.signal,
+      () => trackedSandboxRef(this),
     );
   }
   /** The uninstrumented stream, for calls such as a large `readFile` that own the telemetry. */
@@ -2435,7 +2469,7 @@ export class AdapterSandbox {
   ): Promise<import("@beachside/adapter").DestroyValue> {
     const destroyed = await waitFor(
       this.client.telemetry,
-      await this.submitDestroy(options),
+      await internalMethod(this.submitDestroy)(options),
       options,
     );
 
@@ -2984,6 +3018,7 @@ export class AdapterDirectClient {
           request,
           options.signal,
           async (registration) => {
+            this.telemetry.noteSandbox(registration?.id);
             let createRequest = request;
 
             if (request?.trace) {
@@ -2997,7 +3032,7 @@ export class AdapterDirectClient {
 
                 const traceEnv = await this.resolveTraceEnv(
                   {
-                    sandboxId: registration?.ref,
+                    sandboxId: registration?.id,
                     ttlSeconds: request.lifecycle?.lifetimeSeconds,
                     networkPolicy,
                   },
@@ -3049,7 +3084,11 @@ export class AdapterDirectClient {
       effect: "possible",
     });
     instrument(this, "close", this.telemetry, "beachside.close", {
+      omitRootOnSuccess: true,
       afterEnd: () => this.telemetry.dispose(),
+    });
+    instrument(this.sandboxes, "with", this.telemetry, "beachside.sandbox.with", {
+      effect: "applied",
     });
     instrument(this.sandboxes, "create", this.telemetry, "beachside.sandbox.create", {
       effect: "applied",
@@ -3213,7 +3252,13 @@ export class AdapterDirectClient {
     try {
       await acquireSandboxCredentials(this, box, credentials, signal);
     } catch (error) {
-      await cleanupOwnedSandbox(box, { status: "failed", error });
+      await cleanupOwnedSandbox(
+        box,
+        { status: "failed", error },
+        undefined,
+        undefined,
+        this.telemetry,
+      );
       throw error;
     }
 
@@ -3240,7 +3285,13 @@ export class AdapterDirectClient {
             new SandboxCredentialRevocationError(failure, box.id, box.reference),
           );
       } else {
-        await cleanupOwnedSandbox(box, { status: "failed", error });
+        await cleanupOwnedSandbox(
+          box,
+          { status: "failed", error },
+          undefined,
+          undefined,
+          this.telemetry,
+        );
       }
 
       throw error;
@@ -4147,45 +4198,49 @@ export async function connectDirect<
   const budget = connectionBudget(connectOptions, "connect");
 
   try {
-    return await telemetry.run("beachside.connect", async () => {
-      if ("bound" in options) {
-        const connection = await connectAdapter(options, {
-          config: {},
-          credentials: {},
+    return await telemetry.run(
+      "beachside.connect",
+      async () => {
+        if ("bound" in options) {
+          const connection = await connectAdapter(options, {
+            config: {},
+            credentials: {},
+            signal: budget.signal,
+            onDiagnostic: observability.onDiagnostic,
+          });
+
+          return new AdapterDirectClient(
+            options.name,
+            connection,
+            undefined,
+            observability,
+            storage,
+            observability.transfers,
+            sync,
+            builtInTracer,
+          );
+        }
+
+        const connection = await connectAdapter(options.adapter, {
+          config: options.config,
+          credentials: options.credentials,
+          onDiagnostic: options.onDiagnostic,
           signal: budget.signal,
-          onDiagnostic: observability.onDiagnostic,
         });
 
         return new AdapterDirectClient(
-          options.name,
+          options.adapter.name,
           connection,
-          undefined,
-          observability,
+          options.onReference,
+          options,
           storage,
-          observability.transfers,
+          options.transfers,
           sync,
           builtInTracer,
         );
-      }
-
-      const connection = await connectAdapter(options.adapter, {
-        config: options.config,
-        credentials: options.credentials,
-        onDiagnostic: options.onDiagnostic,
-        signal: budget.signal,
-      });
-
-      return new AdapterDirectClient(
-        options.adapter.name,
-        connection,
-        options.onReference,
-        options,
-        storage,
-        options.transfers,
-        sync,
-        builtInTracer,
-      );
-    });
+      },
+      { omitRootOnSuccess: true },
+    );
   } catch (error) {
     builtInTracer?.dispose();
     throw error;

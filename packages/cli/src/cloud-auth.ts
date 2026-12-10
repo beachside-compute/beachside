@@ -41,6 +41,16 @@ export const Me = z.object({
 
 export type Me = z.infer<typeof Me>;
 
+/** The org commands act in: the chosen one while still a member, else the personal org. */
+export function currentOrg(me: Me, chosen: string | undefined): Org | null {
+  return (
+    me.orgs.find((org) => org.id === chosen) ??
+    me.orgs.find((org) => org.personal) ??
+    me.orgs[0] ??
+    null
+  );
+}
+
 export const signInHint = "run `beachside login`";
 
 const tokenOrgs = new WeakMap<Session, Promise<string>>();

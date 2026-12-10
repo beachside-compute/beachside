@@ -161,8 +161,7 @@ test("OTLP JSON matches spec for create and all four phases (prepare, submit, wa
   await otlp.waitForSpans(
     (spans) =>
       spans.some((s) => s.name === "beachside.sandbox.create") &&
-      spans.some((s) => s.name === "beachside.observe") &&
-      spans.some((s) => s.name === "beachside.close"),
+      spans.some((s) => s.name === "beachside.observe"),
   );
 
   // Verify default endpoint and bearer auth header.
@@ -351,7 +350,7 @@ test("no forbidden fields (command, path, output, credentials) appear in OTLP JS
   await box.destroy();
   await client.close();
 
-  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.close"));
+  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.destroy"));
 
   const allBodies = otlp.requests.map((r) => r.rawBody).join("\n");
   expect(allBodies).not.toContain("CANARY");
@@ -437,7 +436,7 @@ test("an unreachable or failing OTLP endpoint never fails or slows an operation"
   }
 });
 
-test("BEACHSIDE_TRACES=1 works through the CLI cloud:false path and respects tracing:false", async () => {
+test("cloud:false and tracing:false suppress BEACHSIDE_TRACES=1 built-in traces", async () => {
   const otlp = createOtlpStub();
 
   const server = Bun.serve({
@@ -453,38 +452,62 @@ test("BEACHSIDE_TRACES=1 works through the CLI cloud:false path and respects tra
     process.env.BEACHSIDE_TOKEN = "bst_cli_token";
     process.env.BEACHSIDE_TRACES_URL = new URL("/v1/traces", server.url).href;
 
-    // The CLI calls Beachside.connect(adapter, { cloud: false }).
-    const client = await Beachside.connect({
+    // cloud: false disables sending traces to Beachside Cloud even when BEACHSIDE_TRACES=1.
+    const cloudOffClient = await Beachside.connect({
       ...fixtureAdapter(),
       config: {},
       credentials: {},
       cloud: false,
     });
 
-    const box = await client.sandboxes.create({ environment: Image.prepared("alpine") });
+    const box = await cloudOffClient.sandboxes.create({ environment: Image.prepared("alpine") });
     await box.destroy();
-    await client.close();
+    await cloudOffClient.close();
 
-    await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.create"));
-    expect(otlp.requests[0]!.headers.get("authorization")).toBe("Bearer bst_cli_token");
+    // tracing: false also suppresses built-in traces when cloud is enabled.
+    const cloudFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
 
-    // tracing: false suppresses built-in traces even when BEACHSIDE_TRACES=1.
-    const beforeCount = otlp.requests.length;
+        if (url.includes("/v1/traces")) return otlp.fetchStub(input, init);
 
-    const disabledClient = await Beachside.connect({
+        if (url.endsWith("/api/token")) {
+          return Response.json({
+            org: { id: "org_test", slug: "test-org", name: "Test Org" },
+            role: "developer",
+            name: "ci",
+          });
+        }
+
+        if ((init?.method ?? "GET").toUpperCase() === "DELETE")
+          return new Response(null, { status: 204 });
+
+        return Response.json(
+          { id: "sbx_00000000000000000000000000", version: "v1" },
+          { status: 201 },
+        );
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const tracingOffClient = await Beachside.connect({
       ...fixtureAdapter(),
       config: {},
       credentials: {},
       tracing: false,
-      cloud: false,
+      cloud: {
+        traces: true,
+        token: "bst_cli_token",
+        fetch: cloudFetch,
+      },
     });
 
-    const box2 = await disabledClient.sandboxes.create({ environment: Image.prepared("alpine") });
+    const box2 = await tracingOffClient.sandboxes.create({ environment: Image.prepared("alpine") });
     await box2.destroy();
-    await disabledClient.close();
+    await tracingOffClient.close();
 
     await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(otlp.requests.length).toBe(beforeCount);
+    expect(otlp.requests).toHaveLength(0);
   } finally {
     await server.stop(true);
   }
@@ -623,12 +646,10 @@ test("opening many clients does not accumulate process beforeExit listeners", as
   expect(process.listenerCount("beforeExit") - baseline).toBeLessThanOrEqual(1);
 
   await Promise.all(clients.map((c) => c.close()));
-  await otlp.waitForSpans(
-    (spans) => spans.filter((s) => s.name === "beachside.close").length === 15,
-  );
-  // Allow drain().finally() microtasks to untrack each flushed tracer.
+  // Allow dispose() microtasks to untrack each tracer.
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(process.listenerCount("beforeExit")).toBe(baseline);
+  expect(otlp.allSpans()).toHaveLength(0);
 });
 
 test("BuiltInTracer lazily resolves and caches a minted ingest token when no static token is set", async () => {
@@ -679,4 +700,128 @@ test("BuiltInTracer lazily resolves and caches a minted ingest token when no sta
   failingTracer.dispose();
 
   expect(failingOtlp.requests).toHaveLength(0);
+});
+
+test("sandboxes.with joins create, exec, and cleanup destroy into one trace with beachside.sandbox.id", async () => {
+  const otlp = createOtlpStub();
+  const serverSandboxId = "sbx_abcdefghijklmnopqrst";
+
+  const combinedFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+
+      if (url.includes("/v1/traces")) return otlp.fetchStub(input, init);
+
+      if (url.endsWith("/api/token")) {
+        return Response.json({
+          org: { id: "org_test", slug: "test-org", name: "Test Org" },
+          role: "developer",
+          name: "ci",
+        });
+      }
+
+      if ((init?.method ?? "GET").toUpperCase() === "DELETE")
+        return new Response(null, { status: 204 });
+
+      return Response.json({ id: serverSandboxId, version: "v1" }, { status: 201 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const client = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_test_org_token",
+      fetch: combinedFetch,
+    },
+  });
+
+  await client.sandboxes.with({ environment: Image.prepared("alpine") }, async (box) => {
+    await box
+      .exec({ command: { kind: "argv", argv: ["echo", "hi"] }, maxOutputBytes: 1024 })
+      .catch(() => undefined);
+  });
+  await client.close();
+
+  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.with"));
+
+  const spans = otlp.allSpans();
+  const root = spans.find((s) => s.name === "beachside.sandbox.with");
+  expect(root).toBeDefined();
+  expect(root!.parentSpanId).toBeUndefined();
+
+  // Every exported span in the session shares the same traceId and no standalone connect/close or
+  // orphaned phase spans leak out as separate root traces.
+  const roots = spans.filter((s) => !s.parentSpanId);
+  expect(roots.map((s) => s.name)).toEqual(["beachside.sandbox.with"]);
+  expect(new Set(spans.map((s) => s.traceId)).size).toBe(1);
+
+  const createSpan = spans.find((s) => s.name === "beachside.sandbox.create");
+  const execSpan = spans.find((s) => s.name === "beachside.exec");
+  const destroySpan = spans.find((s) => s.name === "beachside.sandbox.destroy");
+
+  expect(createSpan?.parentSpanId).toBe(root!.spanId);
+  expect(execSpan?.parentSpanId).toBe(root!.spanId);
+  expect(destroySpan?.parentSpanId).toBe(root!.spanId);
+
+  // Server-assigned Cloud sandbox id (not clientRef) is stamped on the session and all sandbox operations.
+  expect(attrValue(root!, "beachside.sandbox.id")).toBe(serverSandboxId);
+  expect(attrValue(createSpan!, "beachside.sandbox.id")).toBe(serverSandboxId);
+  expect(attrValue(execSpan!, "beachside.sandbox.id")).toBe(serverSandboxId);
+  expect(attrValue(destroySpan!, "beachside.sandbox.id")).toBe(serverSandboxId);
+
+  // Destroy's internal phases are nested under beachside.sandbox.destroy, not orphaned.
+  const destroyPhases = spans.filter((s) => s.parentSpanId === destroySpan!.spanId);
+  expect(destroyPhases.map((s) => s.name)).toContain("beachside.prepare");
+  expect(destroyPhases.map((s) => s.name)).toContain("beachside.submit");
+  expect(destroyPhases.map((s) => s.name)).toContain("beachside.wait");
+});
+
+test("BuiltInTracer omits standalone successful connect/close roots but exports errors", async () => {
+  const otlp = createOtlpStub();
+
+  // Standalone successful connect + close emits no root spans.
+  const okClient = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_test_org_token",
+      fetch: otlp.fetchStub,
+    },
+  });
+
+  await okClient.close();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(otlp.allSpans()).toHaveLength(0);
+
+  const failingAdapter = {
+    adapter: {
+      ...fixtureAdapter().adapter,
+      connect: async () => {
+        throw new Error("provider unreachable");
+      },
+    },
+  };
+
+  await expect(
+    Beachside.connect({
+      ...failingAdapter,
+      config: {},
+      credentials: {},
+      cloud: {
+        traces: true,
+        token: "bst_test_org_token",
+        fetch: otlp.fetchStub,
+      },
+    }),
+  ).rejects.toThrow();
+
+  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.connect"));
+  const connectSpan = otlp.allSpans().find((s) => s.name === "beachside.connect");
+  expect(connectSpan?.status.code).toBe(2);
 });
