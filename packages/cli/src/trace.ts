@@ -1,9 +1,9 @@
+import { runWithBuiltInRootSpan } from "beachside";
 import {
   buildTraceEnv,
   cloudCause,
   generateTraceParent,
   restrictedNetworkWarning,
-  runWithBuiltInRootSpan,
   StateClientError,
   type TraceEnv,
 } from "beachside/reporting";

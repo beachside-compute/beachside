@@ -1,4 +1,7 @@
-import { activeTraceParent } from "./observability";
+import { context, trace } from "@opentelemetry/api";
+
+/** Where the CLI signs in and the SDK sends records unless told otherwise. */
+export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
 
 /** Hosted OTLP/HTTP base endpoint for Beachside Traces. */
 export const DEFAULT_OTLP_ENDPOINT = "https://otlp.beachside.sh";
@@ -24,10 +27,18 @@ function randomNonZeroHex(byteLength: number): string {
  * Current W3C `traceparent` from an active OpenTelemetry span, or a freshly generated valid
  * `traceparent` (`00-<trace-id>-<span-id>-01`) when no span is active.
  */
-export function generateTraceParent(): string {
-  const active = activeTraceParent();
-
+export function generateTraceParent(active?: string): string {
   if (active) return active;
+
+  try {
+    const sc = trace.getSpanContext(context.active());
+
+    if (sc && trace.isSpanContextValid(sc)) {
+      return `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
+    }
+  } catch {
+    // Fall through to fresh traceparent generation when OTel context is unavailable.
+  }
 
   return `00-${randomNonZeroHex(16)}-${randomNonZeroHex(8)}-01`;
 }

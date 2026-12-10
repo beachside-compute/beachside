@@ -33,7 +33,7 @@ The review job runs on `pull_request_target` for `opened` and `ready_for_review`
 
 ## Logs
 
-The job log shows the steps, Pi's exit code and how much it printed, but not what Pi printed. The review on the pull request is the output. A pull request could talk Pi into printing its environment, which holds the grant token, and Actions logs of a public repository are public. When Pi fails, the log shows the last 20 lines of its stderr. Anything shaped like a grant, GitHub token or model key (`bsg_`, `github_pat_`, `ghp_`, `sk-`) is blanked out of everything logged.
+The job log shows the steps, Pi's exit code and how much it printed, but not what Pi printed. The review on the pull request is the output. A pull request could talk Pi into printing its environment, which holds the grant token, and Actions logs of a public repository are public. When Pi fails, the log shows the last 20 lines of its stderr. Anything shaped like a grant, trace ingest token, GitHub token or model key (`bsg_`, `bsi_`, `github_pat_`, `ghp_`, `sk-`) is blanked out of everything logged.
 
 Set `PR_REVIEW_DEBUG` to `true` to print Pi's full output, still with those shapes blanked out. Turn it off again afterwards.
 

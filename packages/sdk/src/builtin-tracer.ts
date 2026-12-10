@@ -18,7 +18,7 @@ import {
   type TimeInput,
 } from "@opentelemetry/api";
 import packageMetadata from "../package.json";
-import { DEFAULT_CLOUD_URL } from "./reporting";
+import { DEFAULT_CLOUD_URL } from "./trace";
 import { BeachsideError } from "./resource";
 
 export const DEFAULT_OTLP_TRACES_URL = "https://otlp.beachside.sh/v1/traces";
@@ -95,10 +95,12 @@ export interface OtlpExportTraceServiceRequest {
   }>;
 }
 
+export type ResolvedBuiltInToken = string | { token: string; expiresAt?: string };
+
 export interface BuiltInTracerOptions {
   url?: string;
   token?: string;
-  resolveToken?: () => Promise<string | undefined>;
+  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>;
   fetch?: typeof fetch;
   batchSize?: number;
   flushIntervalMs?: number;
@@ -144,7 +146,11 @@ export async function runWithBuiltInRootSpan<T>(
     ...(options.fetch && { fetch: options.fetch }),
   });
 
-  const span = tracer.startSpan(options.name, { kind: SpanKind.CLIENT });
+  const span = tracer.startSpan(options.name, {
+    kind: SpanKind.CLIENT,
+    attributes: { "beachside.operation.name": options.name },
+  });
+
   const sc = span.spanContext();
   const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
   const ctx = trace.setSpan(ROOT_CONTEXT, span);
@@ -567,7 +573,8 @@ function untrackPendingTracer(tracer: BuiltInTracer): void {
 export class BuiltInTracer {
   private readonly url: string;
   private token: string | undefined;
-  private readonly resolveTokenFn: (() => Promise<string | undefined>) | undefined;
+  private tokenExpiresAtMs: number | undefined;
+  private readonly resolveTokenFn: (() => Promise<ResolvedBuiltInToken | undefined>) | undefined;
   private tokenPromise: Promise<string | undefined> | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly batchSize: number;
@@ -641,20 +648,34 @@ export class BuiltInTracer {
       return this.inFlight;
     }
 
-    const work = this.drain().finally(() => {
-      this.inFlight = undefined;
+    const work = this.drain().then(
+      (progressed) => {
+        this.inFlight = undefined;
 
-      if (this.pendingFlush || this.queue.length >= this.batchSize) {
-        this.pendingFlush = false;
+        if (!progressed) {
+          this.pendingFlush = false;
 
-        if (this.queue.length > 0) void this.flush();
-        else untrackPendingTracer(this);
-      } else if (this.queue.length > 0 && !this.disposed) {
-        this.armTimer();
-      } else if (this.queue.length === 0) {
-        untrackPendingTracer(this);
-      }
-    });
+          if (this.queue.length > 0 && !this.disposed) this.armTimer();
+          else untrackPendingTracer(this);
+
+          return;
+        }
+
+        if (this.pendingFlush || this.queue.length >= this.batchSize) {
+          this.pendingFlush = false;
+
+          if (this.queue.length > 0) void this.flush();
+          else untrackPendingTracer(this);
+        } else if (this.queue.length > 0 && !this.disposed) {
+          this.armTimer();
+        } else if (this.queue.length === 0) {
+          untrackPendingTracer(this);
+        }
+      },
+      () => {
+        this.inFlight = undefined;
+      },
+    );
 
     this.inFlight = work;
 
@@ -705,16 +726,33 @@ export class BuiltInTracer {
   }
 
   private async ensureToken(): Promise<string | undefined> {
-    if (this.token) return this.token;
+    if (
+      this.token &&
+      (this.tokenExpiresAtMs === undefined || Date.now() < this.tokenExpiresAtMs - 60_000)
+    ) {
+      return this.token;
+    }
 
-    if (!this.resolveTokenFn) return undefined;
+    if (!this.resolveTokenFn) return this.token;
 
     if (!this.tokenPromise) {
       this.tokenPromise = this.resolveTokenFn()
-        .then((minted) => {
-          if (minted) this.token = minted;
+        .then((resolved) => {
+          if (!resolved) return undefined;
 
-          return minted;
+          const nextToken = typeof resolved === "string" ? resolved : resolved.token;
+
+          const nextExpiresAt =
+            typeof resolved === "string" || !resolved.expiresAt
+              ? undefined
+              : Date.parse(resolved.expiresAt);
+
+          if (nextToken) {
+            this.token = nextToken;
+            this.tokenExpiresAtMs = Number.isFinite(nextExpiresAt) ? nextExpiresAt : undefined;
+          }
+
+          return nextToken;
         })
         .catch(() => undefined)
         .finally(() => {
@@ -725,15 +763,19 @@ export class BuiltInTracer {
     return this.tokenPromise;
   }
 
-  private async drain(): Promise<void> {
+  private async drain(): Promise<boolean> {
+    let progressed = false;
+
     while (this.queue.length > 0) {
+      const token = await this.ensureToken();
+
+      if (!token) return progressed;
+
+      progressed = true;
+
       const batch = this.queue.splice(0, this.batchSize);
 
       try {
-        const token = await this.ensureToken();
-
-        if (!token) continue;
-
         const body = JSON.stringify(this.buildPayload(batch));
 
         const response = await this.fetchImpl(this.url, {
@@ -751,6 +793,8 @@ export class BuiltInTracer {
         // Fire-and-forget: export failures never throw, log, or slow operations.
       }
     }
+
+    return progressed;
   }
 }
 
@@ -762,7 +806,7 @@ export class BuiltInTracer {
 export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,
   tracing: false | { tracerProvider?: unknown } | undefined,
-  resolveToken?: () => Promise<string | undefined>,
+  resolveToken?: () => Promise<ResolvedBuiltInToken | undefined>,
 ): BuiltInTracer | null {
   if (tracing === false || (tracing && tracing.tracerProvider)) return null;
 
