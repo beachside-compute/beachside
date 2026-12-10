@@ -161,8 +161,7 @@ test("OTLP JSON matches spec for create and all four phases (prepare, submit, wa
   await otlp.waitForSpans(
     (spans) =>
       spans.some((s) => s.name === "beachside.sandbox.create") &&
-      spans.some((s) => s.name === "beachside.observe") &&
-      spans.some((s) => s.name === "beachside.close"),
+      spans.some((s) => s.name === "beachside.observe"),
   );
 
   // Verify default endpoint and bearer auth header.
@@ -351,7 +350,7 @@ test("no forbidden fields (command, path, output, credentials) appear in OTLP JS
   await box.destroy();
   await client.close();
 
-  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.close"));
+  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.destroy"));
 
   const allBodies = otlp.requests.map((r) => r.rawBody).join("\n");
   expect(allBodies).not.toContain("CANARY");
@@ -623,12 +622,10 @@ test("opening many clients does not accumulate process beforeExit listeners", as
   expect(process.listenerCount("beforeExit") - baseline).toBeLessThanOrEqual(1);
 
   await Promise.all(clients.map((c) => c.close()));
-  await otlp.waitForSpans(
-    (spans) => spans.filter((s) => s.name === "beachside.close").length === 15,
-  );
-  // Allow drain().finally() microtasks to untrack each flushed tracer.
+  // Allow dispose() microtasks to untrack each tracer.
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(process.listenerCount("beforeExit")).toBe(baseline);
+  expect(otlp.allSpans()).toHaveLength(0);
 });
 
 test("BuiltInTracer lazily resolves and caches a minted ingest token when no static token is set", async () => {
@@ -679,4 +676,120 @@ test("BuiltInTracer lazily resolves and caches a minted ingest token when no sta
   failingTracer.dispose();
 
   expect(failingOtlp.requests).toHaveLength(0);
+});
+
+test("sandboxes.with joins create, exec, and cleanup destroy into one trace with beachside.sandbox.id", async () => {
+  const otlp = createOtlpStub();
+  let registeredRef: string | undefined;
+
+  const combinedFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+
+      if (url.includes("/v1/traces")) return otlp.fetchStub(input, init);
+
+      if (url.endsWith("/api/token")) {
+        return Response.json({
+          org: { id: "org_test", slug: "test-org", name: "Test Org" },
+          role: "developer",
+          name: "ci",
+        });
+      }
+
+      const match = url.match(/\/(sbx_[0-9a-z]{26})/);
+
+      if (match && !registeredRef) registeredRef = match[1];
+
+      if ((init?.method ?? "GET").toUpperCase() === "DELETE")
+        return new Response(null, { status: 204 });
+
+      return Response.json(
+        { id: registeredRef ?? "sbx_00000000000000000000000000", version: "v1" },
+        { status: 201 },
+      );
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const client = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_test_org_token",
+      fetch: combinedFetch,
+    },
+  });
+
+  await client.sandboxes.with({ environment: Image.prepared("alpine") }, async (box) => {
+    await box
+      .exec({ command: { kind: "argv", argv: ["echo", "hi"] }, maxOutputBytes: 1024 })
+      .catch(() => undefined);
+  });
+  await client.close();
+
+  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.with"));
+
+  const spans = otlp.allSpans();
+  const root = spans.find((s) => s.name === "beachside.sandbox.with");
+  expect(root).toBeDefined();
+  expect(root!.parentSpanId).toBeUndefined();
+  expect(registeredRef).toMatch(/^sbx_[0-9a-z]{26}$/);
+
+  // Every exported span in the session shares the same traceId and no standalone connect/close or
+  // orphaned phase spans leak out as separate root traces.
+  const roots = spans.filter((s) => !s.parentSpanId);
+  expect(roots.map((s) => s.name)).toEqual(["beachside.sandbox.with"]);
+  expect(new Set(spans.map((s) => s.traceId)).size).toBe(1);
+
+  const createSpan = spans.find((s) => s.name === "beachside.sandbox.create");
+  const execSpan = spans.find((s) => s.name === "beachside.exec");
+  const destroySpan = spans.find((s) => s.name === "beachside.sandbox.destroy");
+
+  expect(createSpan?.parentSpanId).toBe(root!.spanId);
+  expect(execSpan?.parentSpanId).toBe(root!.spanId);
+  expect(destroySpan?.parentSpanId).toBe(root!.spanId);
+
+  // Cloud sandbox ref is stamped on the session and all sandbox operations.
+  expect(attrValue(root!, "beachside.sandbox.id")).toBe(registeredRef);
+  expect(attrValue(createSpan!, "beachside.sandbox.id")).toBe(registeredRef);
+  expect(attrValue(execSpan!, "beachside.sandbox.id")).toBe(registeredRef);
+  expect(attrValue(destroySpan!, "beachside.sandbox.id")).toBe(registeredRef);
+
+  // Destroy's internal phases are nested under beachside.sandbox.destroy, not orphaned.
+  const destroyPhases = spans.filter((s) => s.parentSpanId === destroySpan!.spanId);
+  expect(destroyPhases.map((s) => s.name)).toContain("beachside.prepare");
+  expect(destroyPhases.map((s) => s.name)).toContain("beachside.submit");
+  expect(destroyPhases.map((s) => s.name)).toContain("beachside.wait");
+});
+
+test("BuiltInTracer omits standalone successful connect/close roots but exports errors", async () => {
+  const otlp = createOtlpStub();
+
+  const failingAdapter = {
+    adapter: {
+      ...fixtureAdapter().adapter,
+      connect: async () => {
+        throw new Error("provider unreachable");
+      },
+    },
+  };
+
+  await expect(
+    Beachside.connect({
+      ...failingAdapter,
+      config: {},
+      credentials: {},
+      cloud: {
+        traces: true,
+        token: "bst_test_org_token",
+        fetch: otlp.fetchStub,
+      },
+    }),
+  ).rejects.toThrow();
+
+  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.connect"));
+  const connectSpan = otlp.allSpans().find((s) => s.name === "beachside.connect");
+  expect(connectSpan?.status.code).toBe(2);
 });

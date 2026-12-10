@@ -181,6 +181,17 @@ export function withBuiltInContext<T>(ctx: Context, fn: () => T): T {
   return builtInContextStorage.run(ctx, fn);
 }
 
+/** End a built-in span without exporting it (no-op for non-built-in spans). */
+export function discardBuiltInSpan(span: Span): boolean {
+  if (span instanceof BuiltInSpan) {
+    span.discard();
+
+    return true;
+  }
+
+  return false;
+}
+
 function environment(): Record<string, string | undefined> {
   // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
   return (
@@ -498,6 +509,11 @@ class BuiltInSpan implements Span {
     };
 
     this.onEnd(record);
+  }
+
+  /** Mark the span ended without enqueuing it for export. */
+  discard(): void {
+    this.ended = true;
   }
 
   isRecording(): boolean {
