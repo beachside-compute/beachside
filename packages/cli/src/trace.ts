@@ -93,6 +93,7 @@ export async function shouldTrace(
   session: Session,
   flag: boolean | undefined,
   profile?: { trace?: boolean } | null,
+  options: { remoteOrgConfig?: boolean } = {},
 ): Promise<boolean> {
   if (flag !== undefined) return flag;
 
@@ -105,6 +106,8 @@ export async function shouldTrace(
   const config = await session.config();
 
   if (config.value.trace !== undefined) return config.value.trace;
+
+  if (options.remoteOrgConfig === false) return false;
 
   const org = await session.orgConfig();
 
@@ -192,5 +195,27 @@ export async function withPreparedTrace<T>(
 
   return runWithBuiltInRootSpan({ name: spanName, token }, (traceparent) =>
     fn(buildTraceEnv(token, traceparent)),
+  );
+}
+
+/**
+ * Wrap a sandbox-scoped CLI command in a single root trace when tracing is enabled for the
+ * sandbox's profile/config/org. Runs `fn` directly when tracing is off or minting fails.
+ */
+export async function withSandboxTrace<T>(
+  session: Session,
+  spanName: string,
+  record: { id?: string; cloudId?: string; profile: string; provider: string },
+  fn: () => Promise<T>,
+  options: { remoteOrgConfig?: boolean } = {},
+): Promise<T> {
+  const profile = await session
+    .profileNamed(record.profile, record.provider)
+    .catch(() => undefined);
+
+  if (!(await shouldTrace(session, undefined, profile, options))) return fn();
+
+  return withPreparedTrace(session, spanName, { sandboxId: record.cloudId ?? record.id }, () =>
+    fn(),
   );
 }

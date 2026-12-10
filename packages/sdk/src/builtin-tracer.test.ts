@@ -825,3 +825,137 @@ test("BuiltInTracer omits standalone successful connect/close roots but exports 
   const connectSpan = otlp.allSpans().find((s) => s.name === "beachside.connect");
   expect(connectSpan?.status.code).toBe(2);
 });
+
+test("processes.start instruments handle.wait as beachside.process.wait under the active trace", async () => {
+  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
+  const otlp = createOtlpStub();
+  const base = fixtureAdapter().adapter;
+
+  const streamingAdapter = {
+    adapter: {
+      ...base,
+      async connect(input: Parameters<typeof base.connect>[0]) {
+        const session = await base.connect(input);
+
+        return {
+          ...session,
+          processes: {
+            supports: { execCapture: "text" as const },
+            async start() {
+              return {
+                async wait() {
+                  return { exitCode: 0 };
+                },
+                async detach() {},
+              };
+            },
+          },
+        };
+      },
+    },
+  };
+
+  const client = await Beachside.connect({
+    ...streamingAdapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      traces: true,
+      token: "bst_test_org_token",
+      fetch: otlp.fetchStub,
+    },
+  });
+
+  await client.sandboxes.with({ environment: Image.prepared("alpine") }, async (box) => {
+    const proc = await box.processes.start({
+      command: { kind: "argv", argv: ["echo", "hi"] },
+      maxOutputBytes: 1024,
+    });
+
+    const exit = await proc.wait();
+    const again = await proc.wait();
+
+    expect(exit.exitCode).toBe(0);
+    expect(again.exitCode).toBe(0);
+  });
+
+  await client.close();
+  await otlp.waitForSpans((spans) => spans.some((s) => s.name === "beachside.sandbox.with"));
+
+  const spans = otlp.allSpans();
+  const root = spans.find((s) => s.name === "beachside.sandbox.with");
+  const startSpan = spans.find((s) => s.name === "beachside.process.start");
+  const waitSpans = spans.filter((s) => s.name === "beachside.process.wait");
+
+  expect(root).toBeDefined();
+  expect(startSpan?.parentSpanId).toBe(root!.spanId);
+  expect(waitSpans).toHaveLength(1);
+  expect(waitSpans[0]!.parentSpanId).toBe(root!.spanId);
+});
+
+test("BuiltInTracer.flush waits for follow-up drain when an earlier flush is in flight", async () => {
+  let markFirstEntered!: () => void;
+
+  const firstEntered = new Promise<void>((resolve) => {
+    markFirstEntered = resolve;
+  });
+
+  let releaseFirst: (() => void) | undefined;
+  let calls = 0;
+  const exported: string[] = [];
+
+  const fetchStub: typeof fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      calls++;
+
+      // First export fails after blocking so its drain() exits with progressed=false; only the
+      // chained follow-up flush() can export the queued spans on the second call.
+      if (calls === 1) {
+        markFirstEntered();
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+
+        return new Response("error", { status: 500 });
+      }
+
+      // SAFETY: The stub only receives OTLP/HTTP JSON payloads produced by BuiltInTracer.
+      const payload = JSON.parse(String(init?.body ?? "{}")) as OtlpExportTraceServiceRequest;
+
+      const names = payload.resourceSpans.flatMap((rs) =>
+        rs.scopeSpans.flatMap((ss) => ss.spans.map((s) => s.name)),
+      );
+
+      exported.push(...names);
+
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    },
+    { preconnect: () => {} },
+  );
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bst_race_token",
+    fetch: fetchStub,
+    flushIntervalMs: 60_000,
+    batchSize: 100,
+  });
+
+  const first = tracer.startSpan("beachside.first");
+  first.end();
+  const firstFlush = tracer.flush();
+
+  await firstEntered;
+
+  const second = tracer.startSpan("beachside.second");
+  second.end();
+  const secondFlush = tracer.flush();
+
+  releaseFirst!();
+  await secondFlush;
+  await firstFlush;
+
+  expect(calls).toBe(2);
+  expect(exported).toEqual(["beachside.second"]);
+  tracer.dispose();
+});

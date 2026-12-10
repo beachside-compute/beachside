@@ -25,7 +25,7 @@ import {
   type SetupStep,
   type SetupStepOptions,
 } from "beachside";
-import { RecordRef, sandboxUsage } from "beachside/reporting";
+import { RecordRef, sandboxUsage, type TraceEnv } from "beachside/reporting";
 import { z } from "zod";
 import { valueAvailable, type Env, type LoadedConfig } from "./config";
 import {
@@ -146,10 +146,10 @@ import {
 import { parseDuration, parsePairs, parseSize } from "./units";
 import {
   disableTraceEnv,
-  prepareTraceEnv,
   shouldTrace,
   traceFlag,
   withPreparedTrace,
+  withSandboxTrace,
 } from "./trace";
 
 /** Parsed command-line values for one command. */
@@ -506,9 +506,9 @@ async function claimName(
     const full = { ...record, id: newSandboxId(), name };
 
     try {
-      const { version } = await store.create("sandbox", name, full);
+      const { version, cloudId } = await store.create("sandbox", name, full);
 
-      return { record: full, version };
+      return { record: cloudId ? { ...full, cloudId } : full, version };
     } catch (cause) {
       if (!(cause instanceof CliError) || cause.code !== "CONFLICT" || attempt >= 8) throw cause;
 
@@ -834,28 +834,38 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     claimed.record.board = board.record;
   }
 
-  if (await shouldTrace(session, request.trace, profile)) {
-    if (!(await client.capabilities()).createEnv) {
-      session.ctx.out.note(
-        `warning: tracing skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
-      );
-    } else {
-      const traceEnv = await prepareTraceEnv(session, {
-        sandboxId: claimed.record.cloudId ?? claimed.record.id,
-        ttlSeconds: request.lifetimeSeconds,
-        network: request.network ?? profileNetwork(profile),
-      });
+  const traceOnCreate = await shouldTrace(session, request.trace, profile);
+  const supportsCreateEnv = traceOnCreate ? (await client.capabilities()).createEnv : false;
 
-      if (traceEnv) input.env = { ...input.env, ...traceEnv };
-    }
+  if (traceOnCreate && !supportsCreateEnv) {
+    session.ctx.out.note(
+      `warning: sandbox-wide trace env skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+    );
   }
 
   let box: SandboxHandle<true>;
 
+  const runCreate = (traceEnv: TraceEnv | null) => {
+    if (traceEnv && supportsCreateEnv) input.env = { ...input.env, ...traceEnv };
+
+    return source
+      ? restoreSnapshot(session, client, source, input)
+      : client.sandboxes.create(input, { signal: session.ctx.signal });
+  };
+
   try {
-    box = source
-      ? await restoreSnapshot(session, client, source, input)
-      : await client.sandboxes.create(input, { signal: session.ctx.signal });
+    box = traceOnCreate
+      ? await withPreparedTrace(
+          session,
+          "beachside.cli.create",
+          {
+            sandboxId: claimed.record.cloudId ?? claimed.record.id,
+            ttlSeconds: request.lifetimeSeconds,
+            network: request.network ?? profileNetwork(profile),
+          },
+          (traceEnv) => runCreate(traceEnv),
+        )
+      : await runCreate(null);
   } catch (cause) {
     const report = describeError(cause);
 
@@ -1054,28 +1064,36 @@ export async function onSandbox<T>(
   session: Session,
   target: Target,
   action: (box: SandboxHandle<true>) => Promise<T>,
+  traceSpan?: string,
 ): Promise<T> {
-  let box: SandboxHandle<true> | undefined;
+  const run = async () => {
+    let box: SandboxHandle<true> | undefined;
 
-  try {
-    box = await session.reopen(target.record);
+    try {
+      box = await session.reopen(target.record);
 
-    return await action(box);
-  } catch (cause) {
-    if (!target.cached || !providerNotFound(cause) || (box && !(await gone(session, box))))
-      throw cause;
+      return await action(box);
+    } catch (cause) {
+      if (!target.cached || !providerNotFound(cause) || (box && !(await gone(session, box))))
+        throw cause;
 
-    const store = await session.store();
+      const store = await session.store();
 
-    if (store instanceof CloudStateStore) await store.cache?.drop(target.ref ?? target.record.name);
+      if (store instanceof CloudStateStore)
+        await store.cache?.drop(target.ref ?? target.record.name);
 
-    throw new CliError(
-      "NOT_FOUND",
-      `${target.record.provider} no longer has sandbox ${target.record.name}; dropped the copy of its record this machine kept`,
-      "run the command again to look it up in Beachside Cloud, or list sandboxes with `beachside ls`",
-      { sandbox: target.record.name },
-    );
-  }
+      throw new CliError(
+        "NOT_FOUND",
+        `${target.record.provider} no longer has sandbox ${target.record.name}; dropped the copy of its record this machine kept`,
+        "run the command again to look it up in Beachside Cloud, or list sandboxes with `beachside ls`",
+        { sandbox: target.record.name },
+      );
+    }
+  };
+
+  return traceSpan
+    ? withSandboxTrace(session, traceSpan, target.record, run, { remoteOrgConfig: !target.cached })
+    : run();
 }
 
 function providerNotFound(cause: unknown): boolean {
@@ -1367,12 +1385,18 @@ export async function createCommand(session: Session, flags: Flags): Promise<num
     requireSetup(created.record, setup);
     requireAddons(created.record, request.addons);
     requireBoard(created.record, request.board?.board ?? null);
+  } else if (setup || key) {
+    await withSandboxTrace(session, "beachside.cli.setup", created.record, async () => {
+      const failure = await setUp(session, created, setup, request, undefined, caching);
+
+      if (failure) throw failure;
+
+      if (key) await installAddons(session, created, request.addons, key, request.quietSetup);
+    });
   } else {
     const failure = await setUp(session, created, setup, request, undefined, caching);
 
     if (failure) throw failure;
-
-    if (key) await installAddons(session, created, request.addons, key, request.quietSetup);
   }
 
   session.ctx.out.success(
@@ -1891,7 +1915,6 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
       `setup env ${key}`,
     );
 
-  const box = await session.reopen(record);
   const timeout = flags.string("setup-timeout");
 
   const run: SetupRun = {
@@ -1904,7 +1927,11 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
 
   if (timeout !== undefined) run.timeoutSeconds = parseDuration(timeout, "setup-timeout");
 
-  const failure = await runSetupSteps(session, box, record, run, ref);
+  const failure = await withSandboxTrace(session, "beachside.cli.setup", record, async () => {
+    const box = await session.reopen(record);
+
+    return runSetupSteps(session, box, record, run, ref);
+  });
 
   if (failure) throw setupFailed(`${record.name}: ${failure.message}`, record.name, true);
 
@@ -2044,29 +2071,40 @@ function cacheCapture(
       restoreInput.env = { ...restoreInput.env, ...acquired.grant.env };
     }
 
-    if (
-      caching.deferredTrace ||
-      (await shouldTrace(session, restoreRequest.trace, caching.profile))
-    ) {
-      if (!(await created.client.capabilities()).createEnv) {
-        out.note(
-          `warning: tracing skipped on create — ${caching.profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
-        );
-      } else {
-        const traceEnv = await prepareTraceEnv(session, {
-          sandboxId: created.record.cloudId ?? created.record.id,
-          ttlSeconds: restoreRequest.lifetimeSeconds,
-          network: restoreRequest.network ?? profileNetwork(caching.profile),
-        });
+    const traceOnRestore =
+      caching.deferredTrace || (await shouldTrace(session, restoreRequest.trace, caching.profile));
 
-        if (traceEnv) restoreInput.env = { ...restoreInput.env, ...traceEnv };
-      }
+    const supportsCreateEnv = traceOnRestore
+      ? (await created.client.capabilities()).createEnv
+      : false;
+
+    if (traceOnRestore && !supportsCreateEnv) {
+      out.note(
+        `warning: sandbox-wide trace env skipped on create — ${caching.profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+      );
     }
 
     let fresh: SandboxHandle<true>;
 
+    const runRestore = (traceEnv: TraceEnv | null) => {
+      if (traceEnv && supportsCreateEnv) restoreInput.env = { ...restoreInput.env, ...traceEnv };
+
+      return restoreSnapshot(session, created.client, captured.record, restoreInput);
+    };
+
     try {
-      fresh = await restoreSnapshot(session, created.client, captured.record, restoreInput);
+      fresh = traceOnRestore
+        ? await withPreparedTrace(
+            session,
+            "beachside.cli.create",
+            {
+              sandboxId: created.record.cloudId ?? created.record.id,
+              ttlSeconds: restoreRequest.lifetimeSeconds,
+              network: restoreRequest.network ?? profileNetwork(caching.profile),
+            },
+            runRestore,
+          )
+        : await runRestore(null);
     } catch (cause) {
       if (acquired) await acquired.grant.revoke(AbortSignal.timeout(15_000)).catch(() => undefined);
 
@@ -2497,15 +2535,20 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
 
   const { record, ref } = target;
 
-  const { box, info } = await onSandbox(session, target, async (box) => {
-    const info = await box.inspect({ signal: session.ctx.signal });
+  const { box, info } = await onSandbox(
+    session,
+    target,
+    async (box) => {
+      const info = await box.inspect({ signal: session.ctx.signal });
 
-    // Host keys can change after create, so a running sandbox's are read again, never assumed.
-    if (info.state === "running" && hasHerdr(record.addons ?? []))
-      await refreshRecordedHostKeys(session, record, box, ref);
+      // Host keys can change after create, so a running sandbox's are read again, never assumed.
+      if (info.state === "running" && hasHerdr(record.addons ?? []))
+        await refreshRecordedHostKeys(session, record, box, ref);
 
-    return { box, info };
-  });
+      return { box, info };
+    },
+    "beachside.cli.inspect",
+  );
 
   const lines = [
     `name      ${record.name}`,
@@ -2560,24 +2603,29 @@ export function lifecycleCommand(action: "suspend" | "resume") {
     const reached = (state: string) =>
       action === "suspend" ? state === "suspended" || state === "stopped" : state === "running";
 
-    const { state, reference } = await onSandbox(session, target, async (box) => {
-      const { signal } = session.ctx;
+    const { state, reference } = await onSandbox(
+      session,
+      target,
+      async (box) => {
+        const { signal } = session.ctx;
 
-      try {
-        const result =
-          action === "suspend" ? await box.suspend({ signal }) : await box.resume({ signal });
+        try {
+          const result =
+            action === "suspend" ? await box.suspend({ signal }) : await box.resume({ signal });
 
-        return { state: result.observation.state, reference: box.reference };
-      } catch (cause) {
-        // Already there, as after a run whose record could not be saved: record it now.
-        if (!(cause instanceof BeachsideError) || cause.code !== "CONFLICT") throw cause;
-        const observed = await box.inspect({ signal });
+          return { state: result.observation.state, reference: box.reference };
+        } catch (cause) {
+          // Already there, as after a run whose record could not be saved: record it now.
+          if (!(cause instanceof BeachsideError) || cause.code !== "CONFLICT") throw cause;
+          const observed = await box.inspect({ signal });
 
-        if (!reached(observed.state)) throw cause;
+          if (!reached(observed.state)) throw cause;
 
-        return { state: observed.state, reference: box.reference };
-      }
-    });
+          return { state: observed.state, reference: box.reference };
+        }
+      },
+      `beachside.cli.${action}`,
+    );
 
     let updated: SandboxRecord = { ...record, status, reference: reference ?? record.reference };
     let gone = false;
@@ -2848,13 +2896,28 @@ async function removeOne(
     return removed({ name: record.name, result: "forgotten", retainedResources: [] });
   }
 
-  let box: SandboxHandle<true>;
+  const destroyWithClient = async () => {
+    let box: SandboxHandle<true>;
 
-  try {
-    box = await session.reopen(record);
-  } catch (cause) {
-    if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
+    try {
+      box = await session.reopen(record);
+    } catch (cause) {
+      if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
 
+      return { kind: "gone" as const };
+    }
+
+    if (record.addons?.length)
+      await teardownAddons(sandboxShell(box), record.addons, session.ctx.signal);
+
+    const destroyed = await box.destroy({ signal: session.ctx.signal });
+
+    return { kind: "destroyed" as const, destroyed };
+  };
+
+  const outcome = await withSandboxTrace(session, "beachside.cli.rm", record, destroyWithClient);
+
+  if (outcome.kind === "gone") {
     try {
       await forget(store, target);
     } catch (forgetCause) {
@@ -2877,9 +2940,7 @@ async function removeOne(
     return removed({ name: record.name, result: "gone", retainedResources: [] });
   }
 
-  if (record.addons?.length)
-    await teardownAddons(sandboxShell(box), record.addons, session.ctx.signal);
-  const destroyed = await box.destroy({ signal: session.ctx.signal });
+  const { destroyed } = outcome;
 
   try {
     await forget(store, target);
@@ -3510,6 +3571,8 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
   const tree = pushPath ? await pushTree(session, flags, pushPath) : undefined;
 
   request.ifNotExists = false;
+  // Capture the caller's trace flag before prepareCaching/createCached may defer it on a cache build.
+  const runTraceFlag = request.trace;
 
   const caching = await prepareCaching(session, request, setup);
   const created = await createCached(session, request, caching);
@@ -3524,55 +3587,93 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
     kept,
   });
 
-  // An unrecorded sandbox still runs nothing and is still destroyed below.
-  if (created.unrecorded) failure = unrecordedError(created);
-  else
-    try {
-      if (tree)
-        out.status.report("working", `beachside run: pushing files to ${created.record.name}`);
+  const runProfile = await session
+    .profileNamed(created.record.profile, created.record.provider)
+    .catch(() => undefined);
 
-      const pushed = tree
-        ? await upload(
-            created.box,
-            created.record.name,
-            tree,
-            defaultPushDir,
-            null,
-            signal,
-            meter(
-              out.status,
-              `beachside run: pushing files to ${created.record.name}`,
-              archiveEstimate(tree),
-            ),
-          )
-        : undefined;
+  const traceRun = await shouldTrace(session, runTraceFlag, runProfile);
 
-      if (pushed) out.note(`pushed ${pushed.files} file(s) to ${pushed.path}`);
+  const runBody = async (traceEnv: TraceEnv | null) => {
+    const execInputWithTrace = traceEnv ? { ...input, env: { ...input.env, ...traceEnv } } : input;
 
-      // Setup runs after the push, in the pushed folder, so `npm ci` finds the lockfile.
-      const setupFailure = await setUp(
-        session,
-        created,
-        setup,
-        // run always removes its sandbox below unless --keep, so setup never removes it here.
-        { ...request, rmOnFailure: false },
-        pushed?.path,
-        caching,
-      );
+    // An unrecorded sandbox still runs nothing and is still destroyed below.
+    if (created.unrecorded) failure = unrecordedError(created);
+    else
+      try {
+        if (tree)
+          out.status.report("working", `beachside run: pushing files to ${created.record.name}`);
 
-      if (setupFailure)
-        throw keep ? setupFailure : setupFailed(setupFailure.message, created.record.name, false);
-      out.status.report("working", `beachside run: running in ${created.record.name}`);
-      // The command runs in the pushed folder unless --cwd says otherwise.
-      result = await execute(
-        session,
-        created.box,
-        pushed && !input.cwd ? { ...input, cwd: pushed.path } : input,
-        flags,
-      );
-    } catch (cause) {
-      failure = cause;
+        const pushed = tree
+          ? await upload(
+              created.box,
+              created.record.name,
+              tree,
+              defaultPushDir,
+              null,
+              signal,
+              meter(
+                out.status,
+                `beachside run: pushing files to ${created.record.name}`,
+                archiveEstimate(tree),
+              ),
+            )
+          : undefined;
+
+        if (pushed) out.note(`pushed ${pushed.files} file(s) to ${pushed.path}`);
+
+        // Setup runs after the push, in the pushed folder, so `npm ci` finds the lockfile.
+        const setupFailure = await setUp(
+          session,
+          created,
+          setup,
+          // run always removes its sandbox below unless --keep, so setup never removes it here.
+          { ...request, rmOnFailure: false },
+          pushed?.path,
+          caching,
+        );
+
+        if (setupFailure)
+          throw keep ? setupFailure : setupFailed(setupFailure.message, created.record.name, false);
+        out.status.report("working", `beachside run: running in ${created.record.name}`);
+        // The command runs in the pushed folder unless --cwd says otherwise.
+        result = await execute(
+          session,
+          created.box,
+          pushed && !execInputWithTrace.cwd
+            ? { ...execInputWithTrace, cwd: pushed.path }
+            : execInputWithTrace,
+          flags,
+        );
+      } catch (cause) {
+        failure = cause;
+      }
+
+    if (!keep) {
+      out.status.report("working", `beachside run: destroying ${created.record.name}`);
+      // A fresh signal: cleanup must still run after an interrupt aborted the command.
+      await created.box.destroy();
     }
+  };
+
+  let destroyFailure: unknown;
+
+  try {
+    if (traceRun) {
+      await withPreparedTrace(
+        session,
+        "beachside.cli.run",
+        {
+          sandboxId: created.record.cloudId ?? created.record.id,
+          network: request.network ?? (runProfile ? profileNetwork(runProfile) : undefined),
+        },
+        runBody,
+      );
+    } else {
+      await runBody(null);
+    }
+  } catch (cause) {
+    destroyFailure = cause;
+  }
 
   if (keep) {
     out.note(`kept sandbox ${created.record.name}`);
@@ -3583,9 +3684,7 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
   }
 
   try {
-    out.status.report("working", `beachside run: destroying ${created.record.name}`);
-    // A fresh signal: cleanup must still run after an interrupt aborted the command.
-    await created.box.destroy();
+    if (destroyFailure) throw destroyFailure;
     await store.remove("sandbox", created.record.name);
     await revokeRecordedGrant(session, created.record);
     await revokeRecordedBoardToken(session, created.record);
@@ -3678,16 +3777,20 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
       const { record } = target;
       const dest = shellQuote(remotePath(to.path));
 
-      const result = await onSandbox(session, target, (box) =>
-        upload(
-          box,
-          record.name,
-          tree,
-          dest,
-          basename(local),
-          signal,
-          meter(out.status, `beachside cp: copying to ${record.name}`, archiveEstimate(tree)),
-        ),
+      const result = await onSandbox(
+        session,
+        target,
+        (box) =>
+          upload(
+            box,
+            record.name,
+            tree,
+            dest,
+            basename(local),
+            signal,
+            meter(out.status, `beachside cp: copying to ${record.name}`, archiveEstimate(tree)),
+          ),
+        "beachside.cli.cp",
       );
 
       out.success({ sandbox: record.name, ...result }, "");
@@ -3699,17 +3802,21 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
     const target = await findTarget(session, to.target, { cached: true });
     const { record } = target;
 
-    const bytes = await onSandbox(session, target, (box) =>
-      uploadFile(
-        box,
-        record.name,
-        local,
-        size,
-        to.path,
-        !noClobber,
-        signal,
-        meter(out.status, `beachside cp: copying to ${record.name}`, size),
-      ),
+    const bytes = await onSandbox(
+      session,
+      target,
+      (box) =>
+        uploadFile(
+          box,
+          record.name,
+          local,
+          size,
+          to.path,
+          !noClobber,
+          signal,
+          meter(out.status, `beachside cp: copying to ${record.name}`, size),
+        ),
+      "beachside.cli.cp",
     );
 
     out.success({ sandbox: record.name, path: to.path, bytes }, "");
@@ -3726,8 +3833,11 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
     const target = await findTarget(session, from!.target, { cached: true });
     const { record } = target;
 
-    const result = await onSandbox(session, target, (box) =>
-      download(box, record.name, path, local, excludes, noClobber, signal),
+    const result = await onSandbox(
+      session,
+      target,
+      (box) => download(box, record.name, path, local, excludes, noClobber, signal),
+      "beachside.cli.cp",
     );
 
     if (result.skipped.length)
@@ -3763,8 +3873,11 @@ export async function cpCommand(session: Session, flags: Flags): Promise<number>
   if (noClobber && (await stat(local).catch(() => null)))
     throw new CliError("CONFLICT", `${local} already exists`, "drop --no-clobber to overwrite it");
 
-  const bytes = await onSandbox(session, target, (box) =>
-    saveLocalFile(fileChunks(box, record.name, from!.path, signal), local, noClobber),
+  const bytes = await onSandbox(
+    session,
+    target,
+    (box) => saveLocalFile(fileChunks(box, record.name, from!.path, signal), local, noClobber),
+    "beachside.cli.cp",
   );
 
   out.success({ sandbox: record.name, path: local, bytes }, "");
@@ -3795,20 +3908,24 @@ export async function pushCommand(session: Session, flags: Flags): Promise<numbe
   const found = await findTarget(session, location?.target ?? target, { cached: true });
   const { record } = found;
 
-  const result = await onSandbox(session, found, (box) =>
-    upload(
-      box,
-      record.name,
-      tree,
-      location ? shellQuote(remotePath(location.path)) : defaultPushDir,
-      null,
-      session.ctx.signal,
-      meter(
-        session.ctx.out.status,
-        `beachside push: pushing to ${record.name}`,
-        archiveEstimate(tree),
+  const result = await onSandbox(
+    session,
+    found,
+    (box) =>
+      upload(
+        box,
+        record.name,
+        tree,
+        location ? shellQuote(remotePath(location.path)) : defaultPushDir,
+        null,
+        session.ctx.signal,
+        meter(
+          session.ctx.out.status,
+          `beachside push: pushing to ${record.name}`,
+          archiveEstimate(tree),
+        ),
       ),
-    ),
+    "beachside.cli.push",
   );
 
   session.ctx.out.success({ sandbox: record.name, ...result }, result.path);
@@ -3823,24 +3940,29 @@ export async function catCommand(session: Session, flags: Flags): Promise<number
   const target = await findTarget(session, location.target, { cached: true });
   const { out, signal } = session.ctx;
 
-  const bytes = await onSandbox(session, target, async (box) => {
-    const chunks = fileChunks(box, target.record.name, location.path, signal);
+  const bytes = await onSandbox(
+    session,
+    target,
+    async (box) => {
+      const chunks = fileChunks(box, target.record.name, location.path, signal);
 
-    if (!out.json) {
-      for await (const chunk of chunks) {
-        out.streams.stdout(chunk);
-        await out.streams.ready?.("stdout");
+      if (!out.json) {
+        for await (const chunk of chunks) {
+          out.streams.stdout(chunk);
+          await out.streams.ready?.("stdout");
+        }
+
+        return null;
       }
 
-      return null;
-    }
+      const parts: Uint8Array[] = [];
 
-    const parts: Uint8Array[] = [];
+      for await (const chunk of chunks) parts.push(chunk);
 
-    for await (const chunk of chunks) parts.push(chunk);
-
-    return new Uint8Array(Buffer.concat(parts));
-  });
+      return new Uint8Array(Buffer.concat(parts));
+    },
+    "beachside.cli.cat",
+  );
 
   if (!bytes) return 0;
 

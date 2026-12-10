@@ -8,6 +8,7 @@ import {
   UnsupportedFeatureError,
   type RecoveryReference,
 } from "./resource";
+import { trackedSandboxRef } from "./cloud-sync";
 import { activeTraceParent } from "./observability";
 
 /**
@@ -274,7 +275,7 @@ export async function acquireSandboxCredentials(
         throw credentialFailure(error, "Sandbox credential acquisition failed");
       }
     },
-    { signal },
+    { signal, sandboxId: () => trackedSandboxRef(box) },
   );
 }
 
@@ -374,7 +375,7 @@ export async function renewSandboxGrant(
         throw credentialFailure(error, "Sandbox grant renewal failed");
       }
     },
-    { signal },
+    { signal, sandboxId: () => trackedSandboxRef(box) },
   );
 
   return sandboxGrantStatus(client, box);
@@ -395,24 +396,28 @@ export function revokeSandboxCredentials(
     installed.retryRevocation = false;
     const signal = AbortSignal.timeout(brokerBudget);
     installed.revocation = client.telemetry
-      .run("beachside.credentials.revoke", async () => {
-        try {
-          if (installed.expiresAt > Date.now())
-            await raceAbort(
-              Promise.resolve().then(() =>
-                installed.revoke(
-                  signal,
-                  client.telemetry.enabled ? activeTraceParent() : undefined,
+      .run(
+        "beachside.credentials.revoke",
+        async () => {
+          try {
+            if (installed.expiresAt > Date.now())
+              await raceAbort(
+                Promise.resolve().then(() =>
+                  installed.revoke(
+                    signal,
+                    client.telemetry.enabled ? activeTraceParent() : undefined,
+                  ),
                 ),
-              ),
-              signal,
-            );
-        } catch (error) {
-          if (signal.aborted)
-            throw new BeachsideError("TIMEOUT", "Sandbox credential revocation timed out");
-          throw credentialFailure(error, "Sandbox credential revocation failed");
-        }
-      })
+                signal,
+              );
+          } catch (error) {
+            if (signal.aborted)
+              throw new BeachsideError("TIMEOUT", "Sandbox credential revocation timed out");
+            throw credentialFailure(error, "Sandbox credential revocation failed");
+          }
+        },
+        { sandboxId: () => trackedSandboxRef(box) },
+      )
       .then(
         () => {
           installed.revoke = async () => {};

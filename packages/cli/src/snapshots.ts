@@ -13,6 +13,7 @@ import { findTarget, type Flags } from "./commands";
 import { awaitingRestart, continueCapture } from "./capture";
 import { CliError, describeError, usage } from "./output";
 import type { Session } from "./session";
+import { withSandboxTrace } from "./trace";
 import {
   checkName,
   listAll,
@@ -227,14 +228,17 @@ async function createCommand(session: Session, flags: Flags, args: readonly stri
   let result: SnapshotResult;
 
   try {
-    try {
-      result = await box.snapshot({}, { signal: session.ctx.signal });
-    } catch (cause) {
-      const pending = awaitingRestart(cause);
+    result = await withSandboxTrace(session, "beachside.cli.snapshot.capture", source, async () => {
+      try {
+        return await box.snapshot({}, { signal: session.ctx.signal });
+      } catch (cause) {
+        const pending = awaitingRestart(cause);
 
-      if (!pending) throw cause;
-      result = await continueCapture(session, client, pending);
-    }
+        if (!pending) throw cause;
+
+        return continueCapture(session, client, pending);
+      }
+    });
   } catch (cause) {
     const report = describeError(cause);
 

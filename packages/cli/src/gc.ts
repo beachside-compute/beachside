@@ -10,6 +10,7 @@ import {
 } from "./commands";
 import { CliError, describeError, usage, type BatchItem } from "./output";
 import type { Session } from "./session";
+import { withSandboxTrace } from "./trace";
 import { cacheRows, deleteCaches, pruneLines } from "./cache";
 import { listAll } from "./store";
 import { revokeRecordedBoardToken } from "./board";
@@ -121,13 +122,18 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
       let result = "destroyed";
       let retainedResources: string[] = [];
 
-      try {
-        const box = await client.sandboxes.get(item.reference, { signal: session.ctx.signal });
-        retainedResources = (await box.destroy({ signal: session.ctx.signal })).retainedResources;
-      } catch (cause) {
-        if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
-        result = "gone";
-      }
+      const destroyOne = async () => {
+        try {
+          const box = await client.sandboxes.get(item.reference!, { signal: session.ctx.signal });
+          retainedResources = (await box.destroy({ signal: session.ctx.signal })).retainedResources;
+        } catch (cause) {
+          if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
+          result = "gone";
+        }
+      };
+
+      if (entry) await withSandboxTrace(session, "beachside.cli.gc", entry.record, destroyOne);
+      else await destroyOne();
 
       if (entry) {
         await revokeRecordedBoardToken(session, entry.record);

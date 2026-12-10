@@ -334,12 +334,19 @@ export class AdapterSnapshot {
     const { setupOptions, rest } = splitSetup(input);
     const resolved = await prepareSetup(setupOptions);
 
-    const box = await syncedCreate(this.client.cloudSync, rest, options.signal, async () =>
-      waitFor(
-        this.client.telemetry,
-        await internalMethod(this.submitRestore)(rest, options),
-        options,
-      ),
+    const box = await syncedCreate(
+      this.client.cloudSync,
+      rest,
+      options.signal,
+      async (registration) => {
+        this.client.telemetry.noteSandbox(registration?.id);
+
+        return waitFor(
+          this.client.telemetry,
+          await internalMethod(this.submitRestore)(rest, options),
+          options,
+        );
+      },
     );
 
     if (!this.client.session.exec) {
