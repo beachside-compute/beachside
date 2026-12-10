@@ -794,8 +794,21 @@ test("local SDK scripts fall back to beachside login session outside CI and warn
     const savedXdg = process.env.XDG_CONFIG_HOME;
     const savedCfg = process.env.BEACHSIDE_CONFIG;
 
+    const ciKeys = [
+      "CI",
+      "CONTINUOUS_INTEGRATION",
+      "GITHUB_ACTIONS",
+      "GITLAB_CI",
+      "BUILDKITE",
+      "TF_BUILD",
+    ] as const;
+
+    const savedCi = Object.fromEntries(ciKeys.map((key) => [key, process.env[key]]));
+
     try {
       delete process.env.BEACHSIDE_CONFIG;
+
+      for (const key of ciKeys) delete process.env[key];
       process.env.XDG_CONFIG_HOME = xdgDir;
 
       const client = await connect({});
@@ -811,7 +824,38 @@ test("local SDK scripts fall back to beachside login session outside CI and warn
 
       if (savedCfg === undefined) delete process.env.BEACHSIDE_CONFIG;
       else process.env.BEACHSIDE_CONFIG = savedCfg;
+
+      for (const key of ciKeys) {
+        if (savedCi[key] === undefined) delete process.env[key];
+        else process.env[key] = savedCi[key];
+      }
     }
+
+    // CLI-login sessions honor org Defaults.trace = false via tokenInfo().
+    const traceOffFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL): Promise<Response> => {
+        const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+
+        if (pathname === "/api/token") {
+          return Response.json({
+            org: { id: "org_local_1", slug: "local-org", name: "Local Org" },
+            role: "developer",
+            name: "session",
+            traceDefault: false,
+          });
+        }
+
+        return Response.json(
+          { error: { code: "not_found", message: "not found" } },
+          { status: 404 },
+        );
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const cliSync = cloudSync({ fetch: traceOffFetch, retries: 0 }, "fake", undefined, plain)!;
+
+    expect(await cliSync.isOrgTracingEnabled()).toBe(false);
 
     // Skipped in CI and when GitHub Actions OIDC env vars are present.
     expect(

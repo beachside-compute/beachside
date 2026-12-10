@@ -231,6 +231,27 @@ export async function resolveTraceStatus(
   }
 
   const loaded = await session.config();
+
+  if (reportingOff(env)) {
+    return {
+      enabled: false,
+      source: "reporting_off",
+      reason: "BEACHSIDE_CLOUD_REPORTING=0",
+      endpoint: null,
+      host: null,
+    };
+  }
+
+  if (!env.BEACHSIDE_TOKEN?.trim() && loaded.value.cloud?.reporting === false) {
+    return {
+      enabled: false,
+      source: "reporting_off",
+      reason: "cloud.reporting=false",
+      endpoint: null,
+      host: null,
+    };
+  }
+
   const fromEnv = envTraceSetting(env);
 
   let enabled: boolean | undefined;
@@ -247,22 +268,6 @@ export async function resolveTraceStatus(
     reason = fromEnv
       ? "BEACHSIDE_TRACES"
       : `BEACHSIDE_TRACES=${env.BEACHSIDE_TRACES?.trim() ?? "0"}`;
-  } else if (reportingOff(env)) {
-    return {
-      enabled: false,
-      source: "reporting_off",
-      reason: "BEACHSIDE_CLOUD_REPORTING=0",
-      endpoint: null,
-      host: null,
-    };
-  } else if (!env.BEACHSIDE_TOKEN?.trim() && loaded.value.cloud?.reporting === false) {
-    return {
-      enabled: false,
-      source: "reporting_off",
-      reason: "cloud.reporting=false",
-      endpoint: null,
-      host: null,
-    };
   } else if (options.profile?.trace !== undefined) {
     enabled = options.profile.trace;
     source = "profile";
@@ -328,9 +333,13 @@ export async function resolveTraceStatus(
         host: null,
       };
     } else {
-      enabled = true;
-      source = "org_default";
-      reason = "org default";
+      return {
+        enabled: false,
+        source: "org_default",
+        reason: "org config unavailable",
+        endpoint: null,
+        host: null,
+      };
     }
   }
 

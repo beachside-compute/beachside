@@ -154,7 +154,11 @@ export async function readCliCloudSession(
   if (
     !env.BEACHSIDE_CONFIG &&
     !env.XDG_CONFIG_HOME &&
-    (env.NODE_ENV === "test" || Boolean(env.VITEST) || Boolean(env.JEST_WORKER_ID))
+    (env.NODE_ENV === "test" ||
+      Boolean(env.VITEST) ||
+      Boolean(env.JEST_WORKER_ID) ||
+      Boolean(env.BUN_TEST_WORKER_ID) ||
+      Boolean(env.NODE_TEST_CONTEXT))
   )
     return null;
 
@@ -895,6 +899,37 @@ export function cloudSync(
       ...(signal && { signal }),
     });
 
+    let tokenInfoPromise: Promise<Awaited<ReturnType<StateClient["tokenInfo"]>>> | undefined;
+    let tokenInfoFailure: { cause: unknown; untilMs: number } | undefined;
+
+    const loadTokenInfo = (callSignal?: AbortSignal) => {
+      if (!tokenInfoPromise) {
+        if (tokenInfoFailure && Date.now() < tokenInfoFailure.untilMs) {
+          return Promise.reject(tokenInfoFailure.cause);
+        }
+
+        tokenInfoFailure = undefined;
+
+        tokenInfoPromise = client
+          .tokenInfo(callSignal ? { signal: callSignal } : undefined)
+          .catch((cause) => {
+            tokenInfoPromise = undefined;
+
+            const interrupted =
+              callSignal?.aborted ||
+              (cause instanceof StateClientError && cause.code === "INTERRUPTED");
+
+            if (!interrupted) {
+              tokenInfoFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
+            }
+
+            throw cause;
+          });
+      }
+
+      return tokenInfoPromise;
+    };
+
     return new CloudSync(
       client,
       provider,
@@ -903,6 +938,7 @@ export function cloudSync(
       option?.onTraceWarning,
       cliSession.url,
       configuredTracesUrl,
+      async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
     );
   }
 

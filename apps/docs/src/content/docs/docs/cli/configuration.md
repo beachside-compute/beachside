@@ -145,7 +145,7 @@ When signed in to Beachside Cloud, tracing is **on by default** for mutating and
 - `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>`
 - `TRACEPARENT=<w3c traceparent>`
 
-If you already pass `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS` in your sandbox or command env, default-on tracing leaves your OpenTelemetry configuration untouched; only an explicit `--trace` overrides it. Using a local state store (`--state-dir`, `BEACHSIDE_STATE_DIR`, or `"state": { "kind": "fs" }`) disables Beachside Cloud tracing completely. Setting `BEACHSIDE_CLOUD_REPORTING=0` also disables default-on Cloud tracing unless explicitly enabled with `--trace` or `BEACHSIDE_TRACES=1`.
+If you already pass `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS` in your sandbox or command env, default-on tracing leaves your OpenTelemetry configuration untouched; only an explicit `--trace` overrides it. Using a local state store (`--state-dir`, `BEACHSIDE_STATE_DIR`, or `"state": { "kind": "fs" }`) disables Beachside Cloud tracing completely. Setting `BEACHSIDE_CLOUD_REPORTING=0` disables both Beachside Cloud reporting and Beachside Cloud tracing.
 
 When a traced CLI command finishes, it prints `trace: <url>` (or `trace: <traceId>`) to `stderr` in human output, and attaches `traceId` (and `traceUrl` when known) to `--json` output. Run `beachside whoami` or `beachside doctor` to check whether tracing is on, which setting decided it, and whether the OTLP endpoint is reachable.
 
