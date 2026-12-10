@@ -1139,6 +1139,78 @@ export class AdapterSandbox {
       effect: "possible",
       sandboxId,
     });
+    instrument(this, "runSetup", client.telemetry, "beachside.sandbox.run_setup", {
+      effect: "possible",
+      sandboxId,
+    });
+  }
+  private instrumentProcess(handle: ProcessHandle<ProcessOutputFormat>): void {
+    const sandboxId = () => trackedSandboxRef(this);
+    let exited = false;
+    const originalWait = handle.wait.bind(handle);
+
+    handle.wait = (options) => {
+      if (exited) return originalWait(options);
+
+      return this.client.telemetry.run(
+        "beachside.process.wait",
+        async () => {
+          const result = await originalWait(options);
+
+          exited = true;
+
+          return result;
+        },
+        { sandboxId },
+      );
+    };
+
+    instrument(handle, "terminate", this.client.telemetry, "beachside.process.terminate", {
+      effect: "possible",
+      sandboxId,
+    });
+    instrument(handle, "signal", this.client.telemetry, "beachside.process.signal", {
+      effect: "possible",
+      sandboxId,
+    });
+    instrument(handle, "status", this.client.telemetry, "beachside.process.status", { sandboxId });
+    instrument(handle, "disconnect", this.client.telemetry, "beachside.process.disconnect", {
+      sandboxId,
+    });
+  }
+  private instrumentTerminal(handle: TerminalHandle): void {
+    const sandboxId = () => trackedSandboxRef(this);
+    let exited = false;
+    const originalWait = handle.wait.bind(handle);
+
+    handle.wait = (options) => {
+      if (exited) return originalWait(options);
+
+      return this.client.telemetry.run(
+        "beachside.terminal.wait",
+        async () => {
+          const result = await originalWait(options);
+
+          exited = true;
+
+          return result;
+        },
+        { sandboxId },
+      );
+    };
+
+    instrument(handle, "terminate", this.client.telemetry, "beachside.terminal.terminate", {
+      effect: "possible",
+      sandboxId,
+    });
+    instrument(handle, "signal", this.client.telemetry, "beachside.terminal.signal", {
+      effect: "possible",
+      sandboxId,
+    });
+    instrument(handle, "status", this.client.telemetry, "beachside.terminal.status", { sandboxId });
+    instrument(handle, "disconnect", this.client.telemetry, "beachside.terminal.disconnect", {
+      sandboxId,
+    });
   }
   readonly terminals = {
     start: (input: StartTerminalInput, options: WaitOptions = {}): Promise<TerminalHandle> => {
@@ -1159,7 +1231,13 @@ export class AdapterSandbox {
         () => control.active,
         undefined,
         { columns: input.columns, rows: input.rows },
-      ).then(terminalHandle);
+      ).then((process) => {
+        const handle = terminalHandle(process);
+
+        this.instrumentTerminal(handle);
+
+        return handle;
+      });
     },
     reopen: (
       reference: ProcessReference<"bytes">,
@@ -1177,7 +1255,13 @@ export class AdapterSandbox {
         reference,
         options,
         () => control.active,
-      ).then(terminalHandle);
+      ).then((process) => {
+        const handle = terminalHandle(process);
+
+        this.instrumentTerminal(handle);
+
+        return handle;
+      });
     },
   };
   readonly processes = {
@@ -1197,7 +1281,11 @@ export class AdapterSandbox {
         reference,
         options,
         () => control.active,
-      );
+      ).then((handle) => {
+        this.instrumentProcess(handle);
+
+        return handle;
+      });
     },
     start: <F extends ProcessOutputFormat = "text">(
       input: StartProcessInput<F>,
@@ -1215,7 +1303,11 @@ export class AdapterSandbox {
           : input,
         options,
         () => control.active,
-      );
+      ).then((handle) => {
+        this.instrumentProcess(handle);
+
+        return handle;
+      });
     },
   };
   async submitSuspend(
@@ -1462,13 +1554,15 @@ export class AdapterSandbox {
     );
   }
   async fork(request: ForkRequest = {}, options: WaitOptions = {}): Promise<SandboxHandle<true>> {
-    return syncedCreate(this.client.cloudSync, request, options.signal, async () =>
-      waitFor(
+    return syncedCreate(this.client.cloudSync, request, options.signal, async (registration) => {
+      this.client.telemetry.noteSandbox(registration?.id);
+
+      return waitFor(
         this.client.telemetry,
         await internalMethod(this.submitFork)(request, options),
         options,
-      ),
-    );
+      );
+    });
   }
   /**
    * Whether this sandbox can fork natively with these options, without any effect. Beyond the
@@ -3485,7 +3579,11 @@ export class AdapterDirectClient {
 
     if (info.state === "destroyed") throw new BeachsideError("NOT_FOUND", "Sandbox is destroyed");
 
-    return new AdapterSandbox(this, reference.nativeId, reference);
+    const box = new AdapterSandbox(this, reference.nativeId, reference);
+
+    this.telemetry.noteSandbox(trackedSandboxRef(box));
+
+    return box;
   }
   async submitBuild(
     input: ImageBuildInput,

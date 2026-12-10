@@ -283,7 +283,7 @@ export interface StateStore {
     kind: K,
     name: string,
     record: Records[K],
-  ): Promise<{ version: string }>;
+  ): Promise<{ version: string; cloudId?: string }>;
   /** Compare-and-swap on the version returned by get/create; CONFLICT on mismatch. */
   update<K extends RecordKind>(
     kind: K,

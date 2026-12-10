@@ -661,7 +661,7 @@ export class BuiltInTracer {
     if (this.inFlight) {
       this.pendingFlush = true;
 
-      return this.inFlight;
+      return this.inFlight.then(() => (this.queue.length > 0 ? this.flush() : undefined));
     }
 
     const work = this.drain().then(

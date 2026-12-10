@@ -616,9 +616,10 @@ export class Telemetry {
 
     const sandboxIdOption = options.sandboxId;
 
-    const resolvedSandboxId = safeCloudSandboxId(
-      sandboxIdOption instanceof Function ? attempt(() => sandboxIdOption()) : sandboxIdOption,
-    );
+    const resolvedSandboxId =
+      safeCloudSandboxId(
+        sandboxIdOption instanceof Function ? attempt(() => sandboxIdOption()) : sandboxIdOption,
+      ) ?? enclosing?.sandboxId;
 
     const span = !this.enabled
       ? undefined

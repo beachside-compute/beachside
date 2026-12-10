@@ -588,3 +588,122 @@ test("passing both --trace and --no-trace fails with usage error", async () => {
   expect(result.exitCode).toBe(2);
   expect(result.stderr).toContain("Pass either --trace or --no-trace, not both");
 });
+
+test("create, exec, and rm export CLI root spans with process.wait and sandbox lifecycle children", async () => {
+  const spans: Array<{ name: string; traceId: string; spanId: string; parentSpanId?: string }> = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      // SAFETY: Test stub only receives OTLP/HTTP JSON payloads from BuiltInTracer.
+      const body = (await req.json()) as {
+        resourceSpans?: Array<{
+          scopeSpans?: Array<{
+            spans?: Array<{
+              name: string;
+              traceId: string;
+              spanId: string;
+              parentSpanId?: string;
+            }>;
+          }>;
+        }>;
+      };
+
+      for (const rs of body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const span of ss.spans ?? []) spans.push(span);
+        }
+      }
+
+      return Response.json({});
+    },
+  });
+
+  try {
+    const configPath = await writeConfig();
+
+    const traceEnv = {
+      BEACHSIDE_TRACES: "1",
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    };
+
+    const created = await runCli(
+      ["create", "--name", "lifecycle-box", "--prepared", "fake-starter"],
+      configPath,
+      traceEnv,
+    );
+
+    expect(created.exitCode).toBe(0);
+    // Create must mint its trace token with the server-assigned Cloud sandbox id (20 chars), not the local 26-char ref.
+    const mintBody = z.object({ sandboxId: z.string().optional() }).parse(mintCalls[0]?.body);
+
+    expect(mintBody.sandboxId).toMatch(/^sbx_0{19}\d$/);
+
+    const inspected = await runCli(["inspect", "lifecycle-box"], configPath, traceEnv);
+
+    expect(inspected.exitCode).toBe(0);
+
+    const executed = await runCli(
+      ["exec", "lifecycle-box", "--", "sh", "-c", "printf ok"],
+      configPath,
+      traceEnv,
+    );
+
+    expect(executed.exitCode).toBe(0);
+    expect(executed.stdout).toBe("ok");
+
+    const removed = await runCli(["rm", "lifecycle-box"], configPath, traceEnv);
+
+    expect(removed.exitCode).toBe(0);
+
+    const ran = await runCli(
+      ["run", "--prepared", "fake-starter", "--", "sh", "-c", "printf hi"],
+      configPath,
+      traceEnv,
+    );
+
+    expect(ran.exitCode).toBe(0);
+    expect(ran.stdout).toBe("hi");
+
+    const createRoot = spans.find((s) => s.name === "beachside.cli.create");
+    const sandboxCreate = spans.find((s) => s.name === "beachside.sandbox.create");
+    const inspectRoot = spans.find((s) => s.name === "beachside.cli.inspect");
+    const sandboxInspect = spans.find((s) => s.name === "beachside.sandbox.inspect");
+    const execRoot = spans.find((s) => s.name === "beachside.cli.exec");
+    const execSpan = spans.find((s) => s.name === "beachside.exec");
+    const rmRoot = spans.find((s) => s.name === "beachside.cli.rm");
+
+    const rmDestroy = spans.find(
+      (s) => s.name === "beachside.sandbox.destroy" && s.parentSpanId === rmRoot?.spanId,
+    );
+
+    const runRoot = spans.find((s) => s.name === "beachside.cli.run");
+
+    const runExec = spans.find(
+      (s) => s.name === "beachside.exec" && s.parentSpanId === runRoot?.spanId,
+    );
+
+    const runDestroy = spans.find(
+      (s) => s.name === "beachside.sandbox.destroy" && s.parentSpanId === runRoot?.spanId,
+    );
+
+    expect(createRoot).toBeDefined();
+    expect(sandboxCreate?.parentSpanId).toBe(createRoot!.spanId);
+
+    expect(inspectRoot).toBeDefined();
+    expect(sandboxInspect?.parentSpanId).toBe(inspectRoot!.spanId);
+
+    expect(execRoot).toBeDefined();
+    expect(execSpan?.parentSpanId).toBe(execRoot!.spanId);
+
+    expect(rmRoot).toBeDefined();
+    expect(rmDestroy).toBeDefined();
+
+    expect(runRoot).toBeDefined();
+    expect(runExec).toBeDefined();
+    expect(runDestroy).toBeDefined();
+  } finally {
+    collector.stop(true);
+  }
+});
