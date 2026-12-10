@@ -37,6 +37,8 @@ The job log shows the steps, Pi's exit code and how much it printed, but not wha
 
 Set `PR_REVIEW_DEBUG` to `true` to print Pi's full output, still with those shapes blanked out. Turn it off again afterwards.
 
+Set `BEACHSIDE_TRACES=1` (with `BEACHSIDE_TOKEN` or trusted GitHub Actions OIDC) to export Beachside SDK spans and Pi model/tool spans (via [`trace-extension.ts`](trace-extension.ts)) to Beachside Cloud.
+
 The log is not the only way out: Pi could also be talked into writing the token in the review, or sending it over the network. That is why the grant only reads code, posts reviews and calls the model, and expires after 30 minutes. A spend limit on the gateway key caps the rest.
 
 ## Model gateway

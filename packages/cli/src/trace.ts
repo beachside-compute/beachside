@@ -210,8 +210,14 @@ export async function withPreparedTrace<T>(
   const existing = activePreparedTrace.getStore();
 
   if (existing) {
-    return runWithBuiltInRootSpan({ name: spanName, token: existing.token }, (traceparent) =>
-      fn(buildTraceEnv(existing.token, traceparent, existing.baseEndpoint)),
+    return runWithBuiltInRootSpan(
+      {
+        name: spanName,
+        token: existing.token,
+        serviceName: "beachside-cli",
+        ...(options.sandboxId && { sandboxId: options.sandboxId }),
+      },
+      (traceparent) => fn(buildTraceEnv(existing.token, traceparent, existing.baseEndpoint)),
     );
   }
 
@@ -224,8 +230,15 @@ export async function withPreparedTrace<T>(
   const url = `${baseEndpoint.replace(/\/+$/, "")}/v1/traces`;
 
   return activePreparedTrace.run({ token, baseEndpoint }, () =>
-    runWithBuiltInRootSpan({ name: spanName, token, url }, (traceparent) =>
-      fn(buildTraceEnv(token, traceparent, baseEndpoint)),
+    runWithBuiltInRootSpan(
+      {
+        name: spanName,
+        token,
+        url,
+        serviceName: "beachside-cli",
+        ...(options.sandboxId && { sandboxId: options.sandboxId }),
+      },
+      (traceparent) => fn(buildTraceEnv(token, traceparent, baseEndpoint)),
     ),
   );
 }
