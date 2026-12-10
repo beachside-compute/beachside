@@ -272,9 +272,11 @@ function tracesEndpoint(value: string): string {
     );
   }
 
-  const normalized = url.href.replace(/\/+$/, "");
+  const cleanPath = url.pathname.replace(/\/+$/, "");
 
-  return normalized.endsWith("/v1/traces") ? normalized : `${normalized}/v1/traces`;
+  url.pathname = cleanPath.endsWith("/v1/traces") ? cleanPath : `${cleanPath}/v1/traces`;
+
+  return url.href;
 }
 
 function randomHex(byteLength: number): string {

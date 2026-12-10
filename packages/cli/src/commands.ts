@@ -3711,8 +3711,9 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
     } else {
       await runBody(null);
     }
-  } catch {
-    // `failure` and `destroyFailure` are handled below so cleanup and reporting keep their exact order.
+  } catch (cause) {
+    // Only swallow the sentinels rethrown from `runBody` so cleanup and reporting keep their exact order.
+    if (cause !== failure && cause !== destroyFailure) throw cause;
   }
 
   if (keep) {
