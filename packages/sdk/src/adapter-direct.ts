@@ -82,6 +82,7 @@ import {
 import {
   buildTraceEnv,
   generateTraceParent,
+  resolveTraceEndpoints,
   restrictedNetworkWarning,
   type TraceEnv,
 } from "./trace";
@@ -1144,6 +1145,10 @@ export class AdapterSandbox {
       sandboxId,
     });
   }
+  /** Owning client's CloudSync, used to isolate tracked sandbox records per client. */
+  get syncClient(): CloudSync | null {
+    return this.client.cloudSync;
+  }
   private instrumentProcess(handle: ProcessHandle<ProcessOutputFormat>): void {
     const sandboxId = () => trackedSandboxRef(this);
     let exited = false;
@@ -1942,7 +1947,7 @@ export class AdapterSandbox {
     const { trace: _trace, ...rest } = input;
 
     const traceEnv = await this.client.resolveTraceEnv(
-      { sandboxId: trackedSandboxRef(this) ?? this.id },
+      { sandboxId: trackedSandboxRef(this) },
       signal,
     );
 
@@ -1965,7 +1970,7 @@ export class AdapterSandbox {
 
     if (!Array.isArray(input) && "command" in input && input.trace) {
       const traceEnv = await this.client.resolveTraceEnv(
-        { sandboxId: trackedSandboxRef(this) ?? this.id },
+        { sandboxId: trackedSandboxRef(this) },
         options.signal,
       );
 
@@ -3213,6 +3218,19 @@ export class AdapterDirectClient {
 
     if (!this.cloudSync) return null;
 
+    const endpoints = resolveTraceEndpoints({
+      tracesUrl: this.cloudSync.tracesUrl,
+      cloudUrl: this.cloudSync.cloudUrl,
+    });
+
+    if (!endpoints) {
+      this.cloudSync.warnTrace(
+        "Tracing skipped: set cloud.tracesUrl or BEACHSIDE_TRACES_URL when using a custom cloud.url; running untraced.",
+      );
+
+      return null;
+    }
+
     try {
       const minted = await this.cloudSync.mintTraceToken(
         { sandboxId: input.sandboxId, ttlSeconds: input.ttlSeconds },
@@ -3227,7 +3245,11 @@ export class AdapterDirectClient {
         return null;
       }
 
-      return buildTraceEnv(minted.token, generateTraceParent(activeTraceParent()));
+      return buildTraceEnv(
+        minted.token,
+        generateTraceParent(activeTraceParent()),
+        endpoints.baseEndpoint,
+      );
     } catch (cause) {
       this.cloudSync.warnTrace(
         `Tracing skipped: could not mint trace ingest token (${cause instanceof Error ? cause.message : String(cause)}); running untraced.`,
@@ -4174,6 +4196,7 @@ export class AdapterDirectClient {
     if (!this.closePromise) {
       this.closed = true;
       processControls.delete(this);
+      this.cloudSync?.clearTracked();
       this.closePromise = this.connection.close();
     }
 

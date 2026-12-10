@@ -5,13 +5,14 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from "@opentelemetry/sdk-trace";
-import { Beachside, Image } from "./index";
+import { Beachside, Image, runWithBuiltInRootSpan } from "./index";
 import {
   BuiltInTracer,
   DEFAULT_OTLP_TRACES_URL,
   type OtlpExportTraceServiceRequest,
   type OtlpSpan,
 } from "./builtin-tracer";
+import { resolveTraceEndpoints } from "./trace";
 import { fixtureAdapter } from "../../sdk-qualification/observability/adapter";
 
 type CapturedRequest = {
@@ -958,4 +959,164 @@ test("BuiltInTracer.flush waits for follow-up drain when an earlier flush is in 
   expect(calls).toBe(2);
   expect(exported).toEqual(["beachside.second"]);
   tracer.dispose();
+});
+
+test("BuiltInTracer.flushOnExit untracks on failed resolveToken so beforeExit never loops", async () => {
+  const beforeCount = process.listenerCount("beforeExit");
+  let resolves = 0;
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    resolveToken: async () => {
+      resolves++;
+
+      return undefined;
+    },
+    flushIntervalMs: 60_000,
+    batchSize: 100,
+  });
+
+  const span = tracer.startSpan("beachside.sandbox.create");
+  span.end();
+
+  expect(process.listenerCount("beforeExit")).toBeGreaterThanOrEqual(beforeCount);
+
+  tracer.flushOnExit();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  expect(resolves).toBe(1);
+  expect(process.listenerCount("beforeExit")).toBe(beforeCount);
+});
+
+test("BuiltInTracer invalidates cached resolveToken on HTTP 401 and ignores post-dispose spans", async () => {
+  let tokenVersion = 0;
+  const seenAuth: string[] = [];
+
+  const fetchStub: typeof fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const headers = new Headers(init?.headers);
+      const auth = headers.get("authorization") ?? "";
+
+      seenAuth.push(auth);
+
+      if (seenAuth.length === 1) return new Response("unauthorized", { status: 401 });
+
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    },
+    { preconnect: () => {} },
+  );
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    resolveToken: async () => ({
+      token: `bsi_v${++tokenVersion}`,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    }),
+    fetch: fetchStub,
+    flushIntervalMs: 60_000,
+    batchSize: 100,
+  });
+
+  const first = tracer.startSpan("beachside.first");
+  first.end();
+  await tracer.flush();
+
+  const second = tracer.startSpan("beachside.second");
+  second.end();
+  await tracer.flush();
+
+  expect(seenAuth).toEqual(["Bearer bsi_v1", "Bearer bsi_v2"]);
+
+  const beforeDispose = process.listenerCount("beforeExit");
+
+  tracer.dispose();
+
+  const afterDispose = tracer.startSpan("beachside.late");
+  afterDispose.end();
+
+  expect(process.listenerCount("beforeExit")).toBe(beforeDispose);
+});
+
+test("runWithBuiltInRootSpan nests child calls on the same traceId instead of starting a second root", async () => {
+  const otlp = createOtlpStub();
+
+  await runWithBuiltInRootSpan(
+    {
+      name: "beachside.cli.run",
+      token: "bsi_outer",
+      url: "http://127.0.0.1:4318/v1/traces",
+      fetch: otlp.fetchStub,
+    },
+    async () => {
+      await runWithBuiltInRootSpan(
+        {
+          name: "beachside.cli.create",
+          token: "bsi_inner",
+          url: "http://127.0.0.1:4318/v1/traces",
+          fetch: otlp.fetchStub,
+        },
+        async () => {},
+      );
+    },
+  );
+
+  const spans = otlp.allSpans();
+  const outer = spans.find((s) => s.name === "beachside.cli.run");
+  const inner = spans.find((s) => s.name === "beachside.cli.create");
+
+  expect(outer).toBeDefined();
+  expect(inner).toBeDefined();
+  expect(inner!.traceId).toBe(outer!.traceId);
+  expect(inner!.parentSpanId).toBe(outer!.spanId);
+});
+
+test("resolveTraceEndpoints respects explicit tracesUrl and guards self-hosted cloudUrl", () => {
+  expect(resolveTraceEndpoints({ tracesUrl: "https://otlp.staging.example/v1/traces" })).toEqual({
+    tracesUrl: "https://otlp.staging.example/v1/traces",
+    baseEndpoint: "https://otlp.staging.example",
+  });
+
+  expect(resolveTraceEndpoints({ cloudUrl: "https://cloud.selfhosted.example" })).toBeNull();
+
+  expect(
+    resolveTraceEndpoints({
+      cloudUrl: "https://cloud.selfhosted.example",
+      tracesUrl: "https://otlp.selfhosted.example",
+    }),
+  ).toEqual({
+    tracesUrl: "https://otlp.selfhosted.example/v1/traces",
+    baseEndpoint: "https://otlp.selfhosted.example",
+  });
+
+  expect(resolveTraceEndpoints({ tracesUrl: "http://insecure.example/v1/traces" })).toBeNull();
+});
+
+test("BuiltInTracer handles epoch-ms and non-finite start/end times safely", async () => {
+  const otlp = createOtlpStub();
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bst_time_token",
+    fetch: otlp.fetchStub,
+    flushIntervalMs: 60_000,
+    batchSize: 100,
+  });
+
+  const epochMs = 1_770_000_000_123;
+  const s1 = tracer.startSpan("beachside.epoch", { startTime: epochMs });
+  s1.end(epochMs + 50);
+
+  const s2 = tracer.startSpan("beachside.nonfinite", { startTime: Number.NaN });
+  s2.end(Number.POSITIVE_INFINITY);
+
+  await tracer.flush();
+  tracer.dispose();
+
+  const spans = otlp.allSpans();
+  const epochSpan = spans.find((s) => s.name === "beachside.epoch");
+  const nonFiniteSpan = spans.find((s) => s.name === "beachside.nonfinite");
+
+  expect(epochSpan?.startTimeUnixNano).toBe("1770000000123000000");
+  expect(epochSpan?.endTimeUnixNano).toBe("1770000000173000000");
+  expect(nonFiniteSpan?.startTimeUnixNano).toMatch(/^\d+$/);
 });

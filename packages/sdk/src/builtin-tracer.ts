@@ -137,6 +137,40 @@ export async function runWithBuiltInRootSpan<T>(
   options: { name: string; token: string; url?: string; fetch?: typeof fetch },
   fn: (traceparent: string) => Promise<T>,
 ): Promise<T> {
+  const existingTracer = activeBuiltInTracer();
+  const existingCtx = activeBuiltInContext();
+
+  if (existingTracer && existingCtx) {
+    const child = existingTracer.startSpan(
+      options.name,
+      {
+        kind: SpanKind.CLIENT,
+        attributes: { "beachside.operation.name": options.name },
+      },
+      existingCtx,
+    );
+
+    const sc = child.spanContext();
+    const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
+    const childCtx = trace.setSpan(existingCtx, child);
+
+    try {
+      const result = await builtInContextStorage.run(childCtx, () => fn(traceparent));
+
+      child.setStatus({ code: SpanStatusCode.OK });
+
+      return result;
+    } catch (cause) {
+      child.setStatus({
+        code: SpanStatusCode.ERROR,
+        message: cause instanceof Error ? cause.name : "Error",
+      });
+      throw cause;
+    } finally {
+      child.end();
+    }
+  }
+
   const env = environment();
   const url = options.url ?? (env.BEACHSIDE_TRACES_URL || DEFAULT_OTLP_TRACES_URL);
 
@@ -303,12 +337,24 @@ function nowUnixNano(): bigint {
 function timeInputToUnixNano(time: TimeInput | undefined, fallback: () => bigint): bigint {
   if (time === undefined) return fallback();
 
-  if (typeof time === "number") return BigInt(Math.round(time * 1_000_000));
+  if (typeof time === "number") {
+    if (!Number.isFinite(time)) return fallback();
+    const ms = Math.trunc(time);
+    const fracNanos = Math.round((time - ms) * 1_000_000);
 
-  if (time instanceof Date) return BigInt(time.getTime()) * 1_000_000n;
+    return BigInt(ms) * 1_000_000n + BigInt(fracNanos);
+  }
+
+  if (time instanceof Date) {
+    const ms = time.getTime();
+
+    return Number.isFinite(ms) ? BigInt(ms) * 1_000_000n : fallback();
+  }
 
   if (Array.isArray(time)) {
     const [sec, nano] = time;
+
+    if (!Number.isFinite(sec) || !Number.isFinite(nano)) return fallback();
 
     return BigInt(Math.trunc(sec)) * 1_000_000_000n + BigInt(Math.trunc(nano));
   }
@@ -601,6 +647,7 @@ export class BuiltInTracer {
   private inFlight: Promise<void> | undefined;
   private pendingFlush = false;
   private disposed = false;
+  private exiting = false;
 
   constructor(options: BuiltInTracerOptions) {
     this.url = tracesEndpoint(options.url ?? DEFAULT_OTLP_TRACES_URL);
@@ -614,7 +661,10 @@ export class BuiltInTracer {
 
   /** Called by the shared process beforeExit hook when this tracer still holds queued spans. */
   flushOnExit(): void {
+    this.exiting = true;
+
     if (this.queue.length > 0 && !this.inFlight) void this.flush();
+    else if (this.queue.length === 0) untrackPendingTracer(this);
   }
 
   startSpan(name: string, options: SpanOptions = {}, parent?: Context): Span {
@@ -671,7 +721,7 @@ export class BuiltInTracer {
         if (!progressed) {
           this.pendingFlush = false;
 
-          if (this.queue.length > 0 && !this.disposed) this.armTimer();
+          if (this.queue.length > 0 && !this.disposed && !this.exiting) this.armTimer();
           else untrackPendingTracer(this);
 
           return;
@@ -682,9 +732,11 @@ export class BuiltInTracer {
 
           if (this.queue.length > 0) void this.flush();
           else untrackPendingTracer(this);
-        } else if (this.queue.length > 0 && !this.disposed) {
+        } else if (this.queue.length > 0 && (this.disposed || this.exiting)) {
+          void this.flush();
+        } else if (this.queue.length > 0) {
           this.armTimer();
-        } else if (this.queue.length === 0) {
+        } else {
           untrackPendingTracer(this);
         }
       },
@@ -710,6 +762,8 @@ export class BuiltInTracer {
   }
 
   private enqueue(span: OtlpSpan): void {
+    if (this.disposed) return;
+
     if (this.queue.length >= MAX_QUEUE_SIZE) this.queue.shift();
     this.queue.push(span);
     trackPendingTracer(this);
@@ -720,7 +774,7 @@ export class BuiltInTracer {
       return;
     }
 
-    if (!this.disposed) this.armTimer();
+    this.armTimer();
   }
 
   private armTimer(): void {
@@ -803,6 +857,11 @@ export class BuiltInTracer {
           body,
           signal: AbortSignal.timeout(this.timeoutMs),
         });
+
+        if (response.status === 401 && this.resolveTokenFn) {
+          this.token = undefined;
+          this.tokenExpiresAtMs = undefined;
+        }
 
         await response.body?.cancel?.().catch(() => undefined);
       } catch {

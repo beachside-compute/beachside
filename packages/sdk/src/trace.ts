@@ -6,6 +6,71 @@ export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
 /** Hosted OTLP/HTTP base endpoint for Beachside Traces. */
 export const DEFAULT_OTLP_ENDPOINT = "https://otlp.beachside.sh";
 
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]"
+  );
+}
+
+/**
+ * Resolve the OTLP traces URL (`/v1/traces`) and base endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`)
+ * from an explicit traces URL and control-plane URL. Returns `null` when a non-default,
+ * non-loopback control plane is configured without an explicit traces URL (so self-hosted
+ * ingest tokens are never sent to hosted `otlp.beachside.sh`), or when an explicit traces URL
+ * is invalid / plaintext non-loopback HTTP.
+ */
+export function resolveTraceEndpoints(options: {
+  tracesUrl?: string;
+  cloudUrl?: string;
+}): { tracesUrl: string; baseEndpoint: string } | null {
+  const explicit = options.tracesUrl?.trim();
+
+  if (explicit) {
+    let parsed: URL;
+
+    try {
+      parsed = new URL(explicit);
+    } catch {
+      return null;
+    }
+
+    if (
+      parsed.protocol !== "https:" &&
+      !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))
+    )
+      return null;
+
+    const normalized = parsed.href.replace(/\/+$/, "");
+    const tracesUrl = normalized.endsWith("/v1/traces") ? normalized : `${normalized}/v1/traces`;
+    const baseEndpoint = tracesUrl.replace(/\/v1\/traces$/, "");
+
+    return { tracesUrl, baseEndpoint };
+  }
+
+  const cloudUrl = options.cloudUrl?.trim();
+
+  if (cloudUrl) {
+    let parsed: URL;
+
+    try {
+      parsed = new URL(cloudUrl);
+    } catch {
+      return null;
+    }
+
+    if (parsed.origin !== new URL(DEFAULT_CLOUD_URL).origin && !isLoopbackHost(parsed.hostname))
+      return null;
+  }
+
+  return {
+    tracesUrl: `${DEFAULT_OTLP_ENDPOINT}/v1/traces`,
+    baseEndpoint: DEFAULT_OTLP_ENDPOINT,
+  };
+}
+
 /** Environment variables injected into a sandbox or command when tracing is enabled. */
 export type TraceEnv = {
   OTEL_EXPORTER_OTLP_ENDPOINT: string;

@@ -127,6 +127,7 @@ export const RequestedConfig = z.looseObject({
 /** Register-first creates, confirms and deletes after destroy, with updates kept in memory. */
 export class CloudSync {
   private readonly pending = new Map<string, Pending>();
+  readonly tracked = new Map<string, Tracked>();
   private oidcState: "pending" | "active" | "disabled";
   /** The size and region the connection's config asks for; reported when the sandbox's own are unknown. */
   requested?: Requested;
@@ -137,8 +138,15 @@ export class CloudSync {
     private readonly onPending?: (event: CloudPendingEvent) => void,
     private readonly oidc?: OidcMode,
     private readonly onTraceWarning?: (message: string) => void,
+    readonly cloudUrl?: string,
+    readonly tracesUrl?: string,
   ) {
     this.oidcState = oidc && !oidc.explicit ? "pending" : "active";
+  }
+
+  /** Drop in-memory tracked sandbox references when the owning client closes. */
+  clearTracked(): void {
+    this.tracked.clear();
   }
 
   /** Report a trace warning without failing the sandbox operation. */
@@ -395,11 +403,14 @@ export function cloudSync(
     return { retries, timeoutMs };
   };
 
+  const configuredTracesUrl = option?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
+
   if (token) {
     const { retries, timeoutMs } = validateRetryOptions();
+    const url = cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
 
     const client: StateClient = new StateClient({
-      url: cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL)),
+      url,
       findOrg: async () => (await client.tokenInfo()).org.id,
       token: () => token,
       retry: { attempts: retries + 1, timeoutMs },
@@ -408,7 +419,15 @@ export function cloudSync(
       ...(signal && { signal }),
     });
 
-    return new CloudSync(client, provider, option?.onPending, undefined, option?.onTraceWarning);
+    return new CloudSync(
+      client,
+      provider,
+      option?.onPending,
+      undefined,
+      option?.onTraceWarning,
+      url,
+      configuredTracesUrl,
+    );
   }
 
   if (option?.githubActionsOidc === false) return null;
@@ -461,12 +480,14 @@ export function cloudSync(
     option?.onPending,
     { provider: oidc, explicit },
     option?.onTraceWarning,
+    url,
+    configuredTracesUrl,
   );
 }
 
 /**
  * The cloud record of each sandbox created or forked here, by the provider's identity for it, so
- * a handle reopened with `sandboxes.get` finds the record too.
+ * a handle reopened with `sandboxes.get` on the same client finds the record too.
  */
 type Tracked = {
   sync: CloudSync;
@@ -475,8 +496,6 @@ type Tracked = {
   name: string;
   record?: ObservedSandboxRecord;
 };
-
-const tracked = new Map<string, Tracked>();
 
 /** Sandboxes without a provider reference, which cannot be reopened anyway. */
 const trackedHandles = new WeakMap<AdapterSandbox, Tracked>();
@@ -501,16 +520,19 @@ export function trackSandbox(
     name: registration.record.name,
   };
 
-  if (key) tracked.set(key, entry);
+  if (key) sync.tracked.set(key, entry);
   else trackedHandles.set(box, entry);
 
   return entry;
 }
 
 function trackedEntry(box: AdapterSandbox): Tracked | undefined {
+  const sync = box.syncClient;
+
+  if (!sync) return undefined;
   const key = identity(box.reference);
 
-  return key ? tracked.get(key) : trackedHandles.get(box);
+  return key ? sync.tracked.get(key) : trackedHandles.get(box);
 }
 
 /** The Beachside Cloud sandbox id recorded for `box` when created through this client, if any. */
@@ -551,12 +573,15 @@ async function observeUsage(
 
 /** After a confirmed destroy: delete the sandbox's record, if one was made here. */
 export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
+  const sync = box.syncClient;
+
+  if (!sync) return;
   const key = identity(box.reference);
-  const entry = key ? tracked.get(key) : trackedHandles.get(box);
+  const entry = key ? sync.tracked.get(key) : trackedHandles.get(box);
 
   if (!entry) return;
 
-  if (key) tracked.delete(key);
+  if (key) sync.tracked.delete(key);
   else trackedHandles.delete(box);
   await entry.sync.removed(entry.ref, entry.name);
 }

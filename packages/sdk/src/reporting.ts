@@ -7,6 +7,7 @@ export {
   buildTraceEnv,
   clampTraceTtlSeconds,
   generateTraceParent,
+  resolveTraceEndpoints,
   restrictedNetworkWarning,
   type TraceEnv,
 } from "./trace";
