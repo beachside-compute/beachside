@@ -388,6 +388,7 @@ export class WaitAbortedError<
       destroyOutcome ? "applied" : "possible",
       outcome,
     );
+    // The constructor name stays WaitAbortedError. AbortError is the instance name on purpose.
     this.name = "AbortError";
     this.cause = reason;
   }
