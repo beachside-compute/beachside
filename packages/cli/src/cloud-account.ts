@@ -29,6 +29,7 @@ import {
 } from "./secrets";
 import type { Session } from "./session";
 import { FsStateStore } from "./store";
+import { formatTraceStatus, resolveTraceStatus } from "./trace";
 
 export const orgActions = ["ls", "use"] as const;
 
@@ -235,7 +236,7 @@ async function saveSignIn(
         cloud: {
           url,
           token: saved,
-          ...(org && { org: org.id }),
+          ...(org && { org: org.id, orgSlug: org.slug }),
           ...(previous?.reporting !== undefined && { reporting: previous.reporting }),
         },
       };
@@ -511,15 +512,22 @@ export async function whoamiCommand(session: Session, flags: Flags): Promise<num
   const me = await fetchMe(session, url, token);
   const org = currentOrg(me, config.org);
 
+  const traces = await resolveTraceStatus(session, {
+    signedIn: true,
+    hasActiveOrg: Boolean(org),
+  });
+
   session.ctx.out.success(
     {
       url,
       user: { id: me.user.id, email: me.user.email, name: me.user.name },
       org: orgData(org),
+      traces,
     },
     [
       `${me.user.email}${me.user.name ? ` (${me.user.name})` : ""} on ${url}`,
       org ? `org: ${org.name} (${org.slug}), ${org.role}` : "org: none",
+      formatTraceStatus(traces, "whoami"),
     ].join("\n"),
   );
 
@@ -581,7 +589,9 @@ export async function orgCommand(session: Session, flags: Flags): Promise<number
 
       if (!cloud.success) throw new CliError("UNAUTHENTICATED", "Not signed in", signInHint);
 
-      return cloud.data.org === org.id ? null : { ...raw, cloud: { ...cloud.data, org: org.id } };
+      return cloud.data.org === org.id && cloud.data.orgSlug === org.slug
+        ? null
+        : { ...raw, cloud: { ...cloud.data, org: org.id, orgSlug: org.slug } };
     });
 
     session.ctx.out.success(

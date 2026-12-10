@@ -71,6 +71,7 @@ import {
 import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
+  readCliCloudSession,
   RequestedConfig,
   resolveTrackedSandbox,
   sandboxLifecycle,
@@ -115,8 +116,10 @@ import {
   waitFor,
   noteOperation,
   noteRetainedResources,
+  activeTraceId,
   activeTraceParent,
   parseTraceParent,
+  recordedTraceId,
   type ObservabilityOptions,
 } from "./observability";
 import { resolveBuiltInTracer, type BuiltInTracer } from "./builtin-tracer";
@@ -1186,6 +1189,10 @@ export class AdapterSandbox {
       effect: "possible",
       sandboxId,
     });
+  }
+  /** Active or originating W3C trace ID for this sandbox, when tracing is enabled. */
+  get traceId(): string | undefined {
+    return activeTraceId() ?? recordedTraceId(this);
   }
   /** Owning client's CloudSync, used to isolate tracked sandbox records per client. */
   get syncClient(): CloudSync | null {
@@ -4452,9 +4459,13 @@ export async function connectDirect<
 
   const connectOptions = "bound" in options ? observability : options;
 
+  const cliSession = await readCliCloudSession(connectOptions.cloud);
+
   const sync = cloudSync(
     connectOptions.cloud,
     "bound" in options ? options.name : options.adapter.name,
+    undefined,
+    cliSession,
   );
 
   const onTraceWarning =
@@ -4462,8 +4473,16 @@ export async function connectDirect<
       ? connectOptions.cloud.onTraceWarning
       : undefined;
 
+  const builtInTracerConfig =
+    connectOptions.cloud === false
+      ? false
+      : {
+          ...connectOptions.cloud,
+          ...(sync?.cloudUrl && !connectOptions.cloud?.url && { url: sync.cloudUrl }),
+        };
+
   const builtInTracer = resolveBuiltInTracer(
-    connectOptions.cloud,
+    builtInTracerConfig,
     connectOptions.tracing,
     sync
       ? (opts) =>
@@ -4487,7 +4506,8 @@ export async function connectDirect<
 
   const explicitCloudTraces =
     connectOptions.cloud !== false &&
-    (connectOptions.cloud?.traces === true || ["1", "true", "on", "yes", "y"].includes(envTraces));
+    ((connectOptions.cloud?.trace ?? connectOptions.cloud?.traces) === true ||
+      ["1", "true", "on", "yes", "y"].includes(envTraces));
 
   const telemetry = new Telemetry(
     connectOptions,

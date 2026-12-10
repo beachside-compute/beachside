@@ -96,6 +96,19 @@ export interface DiagnosticContext {
   submissionId?: string;
   operationState?: "pending" | "completed" | "rejected" | "failed" | "unknown";
   recoveryAvailable: boolean;
+  traceId?: string;
+}
+
+const recordedTraceIds = new WeakMap<object, string>();
+
+export function noteTraceId(value: unknown, traceId: string | undefined): void {
+  if (!traceId || !value || typeof value !== "object") return;
+
+  if (!recordedTraceIds.has(value)) recordedTraceIds.set(value, traceId);
+}
+
+export function recordedTraceId(value: unknown): string | undefined {
+  return value && typeof value === "object" ? recordedTraceIds.get(value) : undefined;
 }
 
 const retainedCounts = new WeakMap<object, number>();
@@ -163,7 +176,7 @@ function safeCloudSandboxId(value: unknown): string | undefined {
 }
 
 /** Pure correlation data; the original handle/error retains recovery authority. */
-export function diagnosticContext(value: unknown): Readonly<DiagnosticContext> {
+export function diagnosticContext(value?: unknown): Readonly<DiagnosticContext> {
   const record: DiagnosticContext = { recoveryAvailable: false };
 
   try {
@@ -211,6 +224,10 @@ export function diagnosticContext(value: unknown): Readonly<DiagnosticContext> {
         record.recoveryAvailable = certifiedRecoveryAvailable(ref);
       }
     }
+
+    const traceId = recordedTraceId(value) ?? activeTraceId();
+
+    if (traceId) record.traceId = traceId;
   } catch {
     // Malformed objects/getters are not a diagnostic failure path.
   }
@@ -258,6 +275,18 @@ function attempt<T>(work: () => T): T | undefined {
   } catch {
     return undefined;
   }
+}
+
+export function activeTraceId(): string | undefined {
+  return attempt(() => {
+    const sc =
+      trace.getSpanContext(activeBuiltInContext() ?? ROOT_CONTEXT) ??
+      trace.getSpanContext(context.active());
+
+    if (!sc || !trace.isSpanContextValid(sc)) return;
+
+    return sc.traceId;
+  });
 }
 
 export function activeTraceParent(): string | undefined {
@@ -812,6 +841,12 @@ export class Telemetry {
 
     const recording = attempt(() => span.isRecording()) ?? false;
 
+    const spanTraceId = attempt(() => {
+      const sc = span.spanContext();
+
+      return trace.isSpanContextValid(sc) ? sc.traceId : undefined;
+    });
+
     const state: CallState = {
       name,
       operationType,
@@ -850,6 +885,7 @@ export class Telemetry {
       if (useBuiltIn) attempt(() => withBuiltInContext(active, invoke));
       else attempt(() => context.with(active, invoke));
       const result = await (promise ?? invoke());
+      noteTraceId(result, spanTraceId);
       noteBytes(result);
 
       if (recording)
@@ -941,6 +977,7 @@ export class Telemetry {
 
       return result;
     } catch (error) {
+      noteTraceId(error, spanTraceId);
       classify(error);
 
       if (recording)

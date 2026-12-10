@@ -154,7 +154,9 @@ import {
   activePreparedTraceEnv,
   applyGuestTraceEnv,
   disableTraceEnv,
+  formatTraceStatus,
   isExplicitTrace,
+  resolveTraceStatus,
   shouldTrace,
   traceFlag,
   withPreparedTrace,
@@ -4206,6 +4208,7 @@ export async function doctorCommand(session: Session): Promise<number> {
   const store = await session.store();
   const count = (await listAll(store, "sandbox")).length;
   const docs = setup?.docs ?? null;
+  const traces = await resolveTraceStatus(session, { profile, probe: !session.ctx.flags.offline });
 
   session.ctx.out.success(
     {
@@ -4216,6 +4219,7 @@ export async function doctorCommand(session: Session): Promise<number> {
       credentials,
       create: plan,
       sandboxesInStore: count,
+      traces,
       capabilities,
       docs,
     },
@@ -4226,6 +4230,7 @@ export async function doctorCommand(session: Session): Promise<number> {
       `credentials  ${credentials.status === "ok" ? "accepted" : `${credentials.status}: ${credentials.reason}`}`,
       `create       ${plan.status}${plan.status === "supported" ? "" : `: ${plan.reason}`}`,
       `store        ${count} sandbox record(s)`,
+      formatTraceStatus(traces, "doctor"),
       ...(docs && plan.status !== "supported" ? [`docs         ${docs}`] : []),
     ].join("\n"),
   );

@@ -54,6 +54,8 @@ export type CloudSyncOptions = {
    * Cloud is enabled (subject to the org's default trace setting); set `false` or
    * `BEACHSIDE_TRACES=0` to turn off.
    */
+  trace?: boolean;
+  /** @deprecated Use `trace`. */
   traces?: boolean;
   /** OTLP traces endpoint override; defaults to `BEACHSIDE_TRACES_URL`, then `https://otlp.beachside.sh/v1/traces`. */
   tracesUrl?: string;
@@ -76,6 +78,204 @@ type Pending = { name: string; op: "put" | "delete"; record?: ObservedSandboxRec
 export type CloudRegistration = { id: string; ref: string; record: ObservedSandboxRecord };
 
 const offValues = ["0", "false", "off", "no", "n"];
+
+function isCI(env: Record<string, string | undefined>): boolean {
+  return [
+    env.CI,
+    env.CONTINUOUS_INTEGRATION,
+    env.GITHUB_ACTIONS,
+    env.GITLAB_CI,
+    env.BUILDKITE,
+    env.TF_BUILD,
+  ].some((value) => Boolean(value && value !== "0" && value !== "false"));
+}
+
+const EnvRefPattern = /^env:([A-Za-z_][A-Za-z0-9_]*)$/;
+
+const StoredCliConfig = z.looseObject({
+  cloud: z
+    .looseObject({
+      url: z.string().min(1),
+      token: z.string().min(1),
+      org: z.string().min(1).optional(),
+      reporting: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+/** Resolved local `beachside login` session from `~/.config/beachside/beachside.json`. */
+export type CliCloudSession = {
+  url: string;
+  token: string;
+  org: string;
+};
+
+const warnedCliSessionRefs = new Set<string>();
+
+function warnCliSessionOnce(
+  key: string,
+  message: string,
+  onTraceWarning: ((message: string) => void) | undefined,
+): void {
+  if (!onTraceWarning || warnedCliSessionRefs.has(key)) return;
+  warnedCliSessionRefs.add(key);
+
+  try {
+    onTraceWarning(message);
+  } catch {
+    // Warning callbacks must not break connect.
+  }
+}
+
+/**
+ * Outside CI and GitHub Actions OIDC, fall back to the CLI's stored `beachside login` session in
+ * `~/.config/beachside/beachside.json` (respecting `BEACHSIDE_CONFIG` and `XDG_CONFIG_HOME`) when
+ * no `cloud.token` or `BEACHSIDE_TOKEN` is set and the stored token is a plain value or `env:` ref.
+ * Keychain and vault references are not resolved; a one-time `onTraceWarning` hint is emitted.
+ * Returns `null` cleanly in non-Node runtimes (e.g. Cloudflare Workers).
+ */
+export async function readCliCloudSession(
+  option: false | CloudSyncOptions | undefined,
+  env: Record<string, string | undefined> = environment(),
+): Promise<CliCloudSession | null> {
+  if (option === false) return null;
+
+  if (offValues.includes(env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "")) return null;
+
+  if (option?.token || env.BEACHSIDE_TOKEN?.trim()) return null;
+
+  if (option?.githubActionsOidc === true || option?.org?.trim() || env.BEACHSIDE_ORG?.trim())
+    return null;
+
+  if (isCI(env) || isGitHubActionsOidcAvailable(env)) return null;
+
+  // Never implicitly pick up a developer's personal ~/.config/beachside/beachside.json inside unit
+  // test runners unless the test explicitly pointed XDG_CONFIG_HOME or BEACHSIDE_CONFIG at a fixture.
+  if (
+    !env.BEACHSIDE_CONFIG &&
+    !env.XDG_CONFIG_HOME &&
+    (env.NODE_ENV === "test" || Boolean(env.VITEST) || Boolean(env.JEST_WORKER_ID))
+  )
+    return null;
+
+  let readFile: (path: string, encoding: "utf8") => Promise<string>;
+  let homedir: () => string;
+  let join: (...paths: string[]) => string;
+  let resolvePath: (...paths: string[]) => string;
+
+  try {
+    const [fsMod, osMod, pathMod] = await Promise.all([
+      import("node:fs/promises"),
+      import("node:os"),
+      import("node:path"),
+    ]);
+
+    readFile = fsMod.readFile;
+    homedir = osMod.homedir;
+    join = pathMod.join;
+    resolvePath = pathMod.resolve;
+  } catch {
+    return null;
+  }
+
+  let home: string;
+
+  try {
+    home = env.HOME || homedir();
+  } catch {
+    return null;
+  }
+
+  if (!home && !env.XDG_CONFIG_HOME && !env.BEACHSIDE_CONFIG) return null;
+
+  const expandHome = (p: string) => (p === "~" || p.startsWith("~/") ? join(home, p.slice(1)) : p);
+
+  const configHome = join(env.XDG_CONFIG_HOME || join(home, ".config"), "beachside");
+  const chosen = env.BEACHSIDE_CONFIG;
+  const configPath = resolvePath(expandHome(chosen ?? join(configHome, "beachside.json")));
+
+  let rawText: string;
+
+  try {
+    rawText = await readFile(configPath, "utf8");
+  } catch {
+    return null;
+  }
+
+  let parsedJson: unknown;
+
+  try {
+    parsedJson = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+
+  const parsed = StoredCliConfig.safeParse(parsedJson);
+
+  if (!parsed.success || !parsed.data.cloud) return null;
+
+  const stored = parsed.data.cloud;
+
+  if (stored.reporting === false) return null;
+
+  let storedOrigin: string;
+
+  try {
+    storedOrigin = cloudOrigin(stored.url);
+  } catch {
+    return null;
+  }
+
+  const requestedUrl = option?.url ?? (env.BEACHSIDE_CLOUD_URL || undefined);
+
+  if (requestedUrl) {
+    try {
+      if (cloudOrigin(requestedUrl) !== storedOrigin) return null;
+    } catch {
+      return null;
+    }
+  }
+
+  const rawToken = stored.token.trim();
+
+  if (!rawToken) return null;
+
+  const lower = rawToken.toLowerCase();
+
+  if (lower.startsWith("keychain://")) {
+    warnCliSessionOnce(
+      `${configPath}:${rawToken}`,
+      "signed in via keychain; set BEACHSIDE_TOKEN or run `beachside token create`",
+      option?.onTraceWarning,
+    );
+
+    return null;
+  }
+
+  if (lower.startsWith("op://") || lower.startsWith("bws://") || lower.startsWith("pass://")) {
+    warnCliSessionOnce(
+      `${configPath}:${rawToken}`,
+      "signed in via vault reference; set BEACHSIDE_TOKEN or run `beachside token create`",
+      option?.onTraceWarning,
+    );
+
+    return null;
+  }
+
+  let resolvedToken = rawToken;
+  const envMatch = EnvRefPattern.exec(rawToken);
+
+  if (envMatch) {
+    const envVal = env[envMatch[1]!]?.trim();
+
+    if (!envVal) return null;
+    resolvedToken = envVal;
+  }
+
+  if (!stored.org) return null;
+
+  return { url: storedOrigin, token: resolvedToken, org: stored.org };
+}
 
 function environment(): Record<string, string | undefined> {
   // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
@@ -591,11 +791,12 @@ function registrationError(cause: unknown, usingOidc = false): BeachsideError {
   );
 }
 
-/** The connection's sync, or null when it is off or no static token or GitHub Actions OIDC is available. */
+/** The connection's sync, or null when it is off or no static token, CLI login session, or GitHub Actions OIDC is available. */
 export function cloudSync(
   option: false | CloudSyncOptions | undefined,
   provider: string,
   signal?: AbortSignal,
+  cliSession?: CliCloudSession | null,
 ): CloudSync | null {
   if (option === false) return null;
   const env = environment();
@@ -678,6 +879,30 @@ export function cloudSync(
       url,
       configuredTracesUrl,
       async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
+    );
+  }
+
+  if (cliSession) {
+    const { retries, timeoutMs } = validateRetryOptions();
+
+    const client: StateClient = new StateClient({
+      url: cliSession.url,
+      org: cliSession.org,
+      token: () => cliSession.token,
+      retry: { attempts: retries + 1, timeoutMs },
+      ...(option?.onRetry && { onRetry: option.onRetry }),
+      ...(option?.fetch && { fetch: option.fetch }),
+      ...(signal && { signal }),
+    });
+
+    return new CloudSync(
+      client,
+      provider,
+      option?.onPending,
+      undefined,
+      option?.onTraceWarning,
+      cliSession.url,
+      configuredTracesUrl,
     );
   }
 

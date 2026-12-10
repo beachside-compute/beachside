@@ -176,6 +176,12 @@ export const CloudConfig = z.strictObject({
     .max(64)
     .optional()
     .describe("The current org's id, set by `beachside org use`"),
+  orgSlug: z
+    .string()
+    .min(1)
+    .max(64)
+    .optional()
+    .describe("The current org's slug, set by `beachside login` and `beachside org use`"),
   reporting: z
     .boolean()
     .optional()

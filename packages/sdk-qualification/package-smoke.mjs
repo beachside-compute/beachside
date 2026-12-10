@@ -42,7 +42,7 @@ const forbidden = new Set([
 function run(command, args, cwd, env = {}) {
   const result = spawnSync(command, args, {
     cwd,
-    env: { ...process.env, ...env },
+    env: { ...process.env, BEACHSIDE_CLOUD_REPORTING: "0", ...env },
     encoding: "utf8",
     maxBuffer: 4 * 1024 * 1024,
   });

@@ -878,6 +878,12 @@
           "minLength": 1,
           "maxLength": 64
         },
+        "orgSlug": {
+          "description": "The current org's slug, set by `beachside login` and `beachside org use`",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
         "reporting": {
           "description": "Legacy setting; use `\"state\": { \"kind\": \"fs\" }` or `--state-dir` to keep CLI state local",
           "type": "boolean"

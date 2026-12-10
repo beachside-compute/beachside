@@ -133,7 +133,7 @@ beachside create [--name <name>] [--image <oci-ref> | --prepared <id> | --snapsh
 | `--board-agent <name>`       | The sandbox's name on the board (default: the sandbox name)                                                                                                              |
 | `--board-ttl <duration>`     | How long the board token lasts (default: --ttl, else 7d)                                                                                                                 |
 | `--create-board`             | Create the --board first if it does not exist (at a terminal, create asks instead)                                                                                       |
-| `--trace`                    | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into the sandbox                                                                    |
+| `--trace`                    | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into the sandbox (on by default when signed in; pass --no-trace to disable)         |
 | `--no-trace`                 | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                                                                          |
 | `--if-not-exists`            | Return the named sandbox if it is still alive instead of failing                                                                                                         |
 | `--rm-on-failure`            | Remove the sandbox if its setup fails, instead of keeping it to look at                                                                                                  |
@@ -202,10 +202,10 @@ Show a sandbox's state, expiry and reference.
 beachside inspect <sandbox>
 ```
 
-| Flag         | Description                                                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud                                       |
-| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults |
+| Flag         | Description                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 
@@ -221,10 +221,10 @@ Suspend a sandbox on a provider that supports it; it keeps its state.
 beachside suspend <sandbox>
 ```
 
-| Flag         | Description                                                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud                                       |
-| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults |
+| Flag         | Description                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 
@@ -240,10 +240,10 @@ Resume a suspended sandbox.
 beachside resume <sandbox>
 ```
 
-| Flag         | Description                                                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud                                       |
-| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults |
+| Flag         | Description                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 
@@ -259,12 +259,12 @@ Destroy sandboxes and remove their records.
 beachside rm <sandbox>... | --all [--force]
 ```
 
-| Flag         | Description                                                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `--all`      | Every sandbox in this store                                                                     |
-| `--force`    | Also destroy sandboxes this CLI did not create, or drop unreachable records                     |
-| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud                                       |
-| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults |
+| Flag         | Description                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--all`      | Every sandbox in this store                                                                                          |
+| `--force`    | Also destroy sandboxes this CLI did not create, or drop unreachable records                                          |
+| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 
@@ -302,18 +302,18 @@ Run a command in a sandbox; exits with the command's exit code.
 beachside exec <sandbox> [--cwd <dir>] [--env K=V]... [--stdin] -- <command> [args...]
 ```
 
-| Flag                   | Description                                                                                            |
-| ---------------------- | ------------------------------------------------------------------------------------------------------ |
-| `--cwd <dir>`          | Working directory in the sandbox                                                                       |
-| `--env <K=V>`          | Environment variable for this command (repeatable; K alone copies it from here)                        |
-| `--env-file <path>`    | Read K=V lines into this command's environment (repeatable; --env wins)                                |
-| `--stdin`              | Send this process's stdin to the command                                                               |
-| `--stdin-file <path>`  | Send a local file as the command's stdin                                                               |
-| `--timeout <duration>` | Execution deadline, e.g. 90s or 10m (default 300s)                                                     |
-| `--max-output <size>`  | Captured output limit for buffered and --json output, e.g. 1m                                          |
-| `--no-stream`          | Print the output when the command ends instead of as it arrives                                        |
-| `--trace`              | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command |
-| `--no-trace`           | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults        |
+| Flag                   | Description                                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--cwd <dir>`          | Working directory in the sandbox                                                                                                                                  |
+| `--env <K=V>`          | Environment variable for this command (repeatable; K alone copies it from here)                                                                                   |
+| `--env-file <path>`    | Read K=V lines into this command's environment (repeatable; --env wins)                                                                                           |
+| `--stdin`              | Send this process's stdin to the command                                                                                                                          |
+| `--stdin-file <path>`  | Send a local file as the command's stdin                                                                                                                          |
+| `--timeout <duration>` | Execution deadline, e.g. 90s or 10m (default 300s)                                                                                                                |
+| `--max-output <size>`  | Captured output limit for buffered and --json output, e.g. 1m                                                                                                     |
+| `--no-stream`          | Print the output when the command ends instead of as it arrives                                                                                                   |
+| `--trace`              | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace`           | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                                                                   |
 
 Exits with the remote command's exit code; failures of the CLI itself exit 125.
 
@@ -332,18 +332,18 @@ Run a shell script in a sandbox; exits with its exit code.
 beachside sh <sandbox> '<script>' | beachside sh <sandbox> -- '<script>' | beachside sh <sandbox> - < script.sh
 ```
 
-| Flag                   | Description                                                                                            |
-| ---------------------- | ------------------------------------------------------------------------------------------------------ |
-| `--cwd <dir>`          | Working directory in the sandbox                                                                       |
-| `--env <K=V>`          | Environment variable for this command (repeatable; K alone copies it from here)                        |
-| `--env-file <path>`    | Read K=V lines into this command's environment (repeatable; --env wins)                                |
-| `--stdin`              | Send this process's stdin to the command                                                               |
-| `--stdin-file <path>`  | Send a local file as the command's stdin                                                               |
-| `--timeout <duration>` | Execution deadline, e.g. 90s or 10m (default 300s)                                                     |
-| `--max-output <size>`  | Captured output limit for buffered and --json output, e.g. 1m                                          |
-| `--no-stream`          | Print the output when the command ends instead of as it arrives                                        |
-| `--trace`              | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command |
-| `--no-trace`           | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults        |
+| Flag                   | Description                                                                                                                                                       |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--cwd <dir>`          | Working directory in the sandbox                                                                                                                                  |
+| `--env <K=V>`          | Environment variable for this command (repeatable; K alone copies it from here)                                                                                   |
+| `--env-file <path>`    | Read K=V lines into this command's environment (repeatable; --env wins)                                                                                           |
+| `--stdin`              | Send this process's stdin to the command                                                                                                                          |
+| `--stdin-file <path>`  | Send a local file as the command's stdin                                                                                                                          |
+| `--timeout <duration>` | Execution deadline, e.g. 90s or 10m (default 300s)                                                                                                                |
+| `--max-output <size>`  | Captured output limit for buffered and --json output, e.g. 1m                                                                                                     |
+| `--no-stream`          | Print the output when the command ends instead of as it arrives                                                                                                   |
+| `--trace`              | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace`           | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                                                                   |
 
 Exits with the remote command's exit code; failures of the CLI itself exit 125.
 
@@ -395,7 +395,7 @@ beachside run [create flags] [exec flags] [--keep] [--push <path>] -- <command> 
 | `--board-agent <name>`       | The sandbox's name on the board (default: the sandbox name)                                                                                                              |
 | `--board-ttl <duration>`     | How long the board token lasts (default: --ttl, else 7d)                                                                                                                 |
 | `--create-board`             | Create the --board first if it does not exist (at a terminal, create asks instead)                                                                                       |
-| `--trace`                    | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command                                                                   |
+| `--trace`                    | Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command (on by default when signed in; pass --no-trace to disable)        |
 | `--no-trace`                 | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                                                                          |
 | `--cwd <dir>`                | Working directory in the sandbox                                                                                                                                         |
 | `--stdin`                    | Send this process's stdin to the command                                                                                                                                 |
@@ -479,19 +479,19 @@ Run setup in an existing sandbox, list named setups, or fork an org setup locall
 beachside setup <sandbox> [--setup <name|path>]... [--setup-cmd <shell>]... [--force] | setup ls | setup fork <name> [--force] | setup cache ls|rm <setup>|prune [--dry-run]
 ```
 
-| Flag                         | Description                                                                                                    |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `--setup <name\|path>`       | Run a named setup from beachside.json or a local script once the sandbox starts (repeatable, comma-separated)  |
-| `--setup-cmd <shell>`        | Run a shell line as a setup step, after --setup (repeatable)                                                   |
-| `--startup <path>`           | Run a local script every time the sandbox comes up without its processes, such as after a restore (repeatable) |
-| `--startup-cmd <shell>`      | Run a shell line as a startup step (repeatable)                                                                |
-| `--no-default-setup`         | Skip the setups the profile lists by default                                                                   |
-| `--quiet-setup`              | Show setup step names and failures, not their output                                                           |
-| `--setup-timeout <duration>` | Overall limit for setup and startup, e.g. 45m (default 30m; each step 10m)                                     |
-| `--force`                    | Run every step even if already recorded, or overwrite an existing local setup on `setup fork`                  |
-| `--dry-run`                  | setup cache rm and prune: list what would be deleted and change nothing                                        |
-| `--trace`                    | Record CLI/SDK traces for this command to Beachside Cloud                                                      |
-| `--no-trace`                 | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                |
+| Flag                         | Description                                                                                                          |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--setup <name\|path>`       | Run a named setup from beachside.json or a local script once the sandbox starts (repeatable, comma-separated)        |
+| `--setup-cmd <shell>`        | Run a shell line as a setup step, after --setup (repeatable)                                                         |
+| `--startup <path>`           | Run a local script every time the sandbox comes up without its processes, such as after a restore (repeatable)       |
+| `--startup-cmd <shell>`      | Run a shell line as a startup step (repeatable)                                                                      |
+| `--no-default-setup`         | Skip the setups the profile lists by default                                                                         |
+| `--quiet-setup`              | Show setup step names and failures, not their output                                                                 |
+| `--setup-timeout <duration>` | Overall limit for setup and startup, e.g. 45m (default 30m; each step 10m)                                           |
+| `--force`                    | Run every step even if already recorded, or overwrite an existing local setup on `setup fork`                        |
+| `--dry-run`                  | setup cache rm and prune: list what would be deleted and change nothing                                              |
+| `--trace`                    | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace`                 | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 
@@ -514,13 +514,13 @@ Copy files or directories to or from a sandbox.
 beachside cp [-r] <src> <dst>   (one side is <sandbox>:/path)
 ```
 
-| Flag               | Description                                                                                     |
-| ------------------ | ----------------------------------------------------------------------------------------------- |
-| `--no-clobber`     | Fail instead of overwriting an existing file                                                    |
-| `-r, --recursive`  | Copy directories as one tar archive (needs tar in the sandbox)                                  |
-| `--exclude <glob>` | Skip matching paths (repeatable; a pattern without / matches any name)                          |
-| `--trace`          | Record CLI/SDK traces for this command to Beachside Cloud                                       |
-| `--no-trace`       | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults |
+| Flag               | Description                                                                                                          |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--no-clobber`     | Fail instead of overwriting an existing file                                                                         |
+| `-r, --recursive`  | Copy directories as one tar archive (needs tar in the sandbox)                                                       |
+| `--exclude <glob>` | Skip matching paths (repeatable; a pattern without / matches any name)                                               |
+| `--trace`          | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace`       | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 
@@ -539,12 +539,12 @@ Send a local folder's git-tracked and unignored files into a sandbox.
 beachside push <sandbox>[:/dir] [path]   (default: . to ~/work in the sandbox)
 ```
 
-| Flag                | Description                                                                                     |
-| ------------------- | ----------------------------------------------------------------------------------------------- |
-| `--exclude <glob>`  | Skip matching paths (repeatable; a pattern without / matches any name)                          |
-| `--include-ignored` | Send every file, not only git-tracked and unignored ones                                        |
-| `--trace`           | Record CLI/SDK traces for this command to Beachside Cloud                                       |
-| `--no-trace`        | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults |
+| Flag                | Description                                                                                                          |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `--exclude <glob>`  | Skip matching paths (repeatable; a pattern without / matches any name)                                               |
+| `--include-ignored` | Send every file, not only git-tracked and unignored ones                                                             |
+| `--trace`           | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace`        | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 
@@ -562,10 +562,10 @@ Print a file from a sandbox.
 beachside cat <sandbox>:/path
 ```
 
-| Flag         | Description                                                                                     |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud                                       |
-| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults |
+| Flag         | Description                                                                                                          |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `--trace`    | Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable) |
+| `--no-trace` | Disable tracing for this command, overriding BEACHSIDE_TRACES, profile, config and org defaults                      |
 
 Examples:
 

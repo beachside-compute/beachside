@@ -292,7 +292,7 @@ const createFlags = {
   trace: {
     type: "boolean",
     description:
-      "Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into the sandbox",
+      "Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into the sandbox (on by default when signed in; pass --no-trace to disable)",
   },
   "no-trace": {
     type: "boolean",
@@ -338,7 +338,7 @@ const execFlags = {
   trace: {
     type: "boolean",
     description:
-      "Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command",
+      "Record CLI/SDK traces to Beachside Cloud and inject OTLP trace environment variables into this command (on by default when signed in; pass --no-trace to disable)",
   },
   "no-trace": {
     type: "boolean",
@@ -350,7 +350,8 @@ const execFlags = {
 const sandboxTraceFlags = {
   trace: {
     type: "boolean",
-    description: "Record CLI/SDK traces for this command to Beachside Cloud",
+    description:
+      "Record CLI/SDK traces for this command to Beachside Cloud (on by default when signed in; pass --no-trace to disable)",
   },
   "no-trace": {
     type: "boolean",
@@ -1619,6 +1620,9 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       } catch {
         /* Analytics cannot affect the command result. */
       }
+
+      if (!out.json && out.trace)
+        io.streams.stderr(redact(`trace: ${out.trace.traceUrl ?? out.trace.traceId}\n`));
 
       if (!out.json && io.stderrTerminal === true && updateState.notice)
         io.streams.stderr(`${formatUpdateNotice(updateState.notice)}\n`);
