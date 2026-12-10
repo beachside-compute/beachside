@@ -1,6 +1,6 @@
 ---
 title: Tracing, metrics and safe diagnostics
-description: Trace and measure SDK work with your application's OpenTelemetry, Sentry or Datadog setup.
+description: Trace sandboxes automatically with Beachside Cloud or bring your own OpenTelemetry, Sentry or Datadog setup.
 ---
 
 import { Code, Tabs, TabItem } from "@astrojs/starlight/components";
@@ -12,9 +12,126 @@ import capture from "../../../../examples/observability-sentry-capture.ts?raw";
 import datadogOtlp from "../../../../examples/observability-datadog-otlp.ts?raw";
 import metricsExample from "../../../../examples/observability-metrics.ts?raw";
 
-Beachside uses OpenTelemetry to record spans: timed records of SDK calls and their outcomes. When you call the SDK inside an active request or job span, its spans appear as children of that span. Your application sets up tracing, chooses which traces to sample, exports them and shuts tracing down. Importing Beachside does not set up telemetry.
+Beachside uses OpenTelemetry to record spans: timed records of SDK calls and their outcomes. When Beachside Cloud is configured, SDK and sandbox traces go to Beachside Cloud automatically with nothing extra to install. If your application already configures its own tracing (a global OpenTelemetry provider on the host, or `OTEL_EXPORTER_OTLP_*` environment variables in the guest), your setup wins automatically.
+
+## Beachside Cloud traces: nothing to install
+
+With a Beachside Cloud token (`BEACHSIDE_TOKEN` or `cloud: { token }`), a CLI sign-in (`beachside login`), or a trusted GitHub Actions workflow (`permissions: { id-token: write }`), tracing is **on by default**. You do not need to install an OpenTelemetry SDK or exporter:
+
+```ts
+import { Beachside, Image } from "beachside";
+import { daytonaAdapter } from "@beachside/daytona";
+
+const client = await Beachside.connect({
+  adapter: daytonaAdapter,
+  credentials: { apiKey: process.env.DAYTONA_API_KEY! },
+  config: { target: process.env.DAYTONA_TARGET ?? "us" },
+});
+
+// sandboxes.with() joins create, exec, and cleanup destroy into a single trace,
+// and injects guest OTLP env vars automatically when Beachside Cloud is enabled.
+await client.sandboxes.with({ environment: Image.prepared("daytona-small") }, async (box) => {
+  await box.exec(["node", "agent.js"]);
+});
+
+await client.close();
+```
+
+```sh
+BEACHSIDE_TOKEN=bst_... node app.js
+```
+
+Open **Operations → Traces** in [Beachside Cloud](https://cloud.beachsidecompute.com) to inspect the trace.
+
+### How default-on tracing works
+
+- **Enabled automatically when signed in.** A fresh install connected to Beachside Cloud records SDK operation and phase spans (`prepare`, `submit`, `wait`, `observe`) to `https://otlp.beachside.sh/v1/traces` and mints a short-lived, write-only ingest token (`bsi_…`, cached per sandbox for the lifetime of the client) to inject `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into sandboxes and commands. Use `client.sandboxes.with(...)` to keep `create`, `exec`, and cleanup `destroy` in one trace (`beachside.sandbox.with`); calling `sandboxes.create()`, `box.exec()`, and `box.destroy()` separately without an active parent span creates separate traces for each call.
+- **User or org can turn it off.** Pass `trace: false` on a specific `create()` or `exec()` call to opt out for that sandbox or command; pass `cloud: { traces: false }`, `tracing: false`, or `BEACHSIDE_TRACES=0` to disable it for a client or process; or set **Defaults → Trace sandboxes by default** to **Off** in your Beachside Cloud org settings. Pass `cloud: { onTraceWarning }` to log non-fatal warnings when `trace: true` is explicitly requested on a restricted network or when minting fails.
+- **Your own tracing setup overrides Cloud tracing by default.** The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing (and does not automatically inject Cloud guest trace env), regardless of initialization order. Likewise, if a sandbox or command already defines `OTEL_EXPORTER_OTLP_*` environment variables for the guest, Beachside leaves your guest tracing configuration untouched.
+
+The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>` (override the endpoint with `cloud.tracesUrl` or `BEACHSIDE_TRACES_URL`; HTTPS is required except for localhost, and a custom `cloud.url` or `BEACHSIDE_CLOUD_URL` requires an explicit `tracesUrl` so self-hosted tokens are never sent to `otlp.beachside.sh`). Export is best-effort: unreachable or failing endpoints never fail or slow an operation, `await client.close()` waits briefly (up to 500 ms) for queued spans to flush before resolving, and clean process exit flushes pending spans on `beforeExit`. Beachside's own spans follow the same privacy rules as the rest of the SDK: no commands, file paths, output, prompts, or credentials are recorded.
+
+### Joining agent spans inside a sandbox
+
+Standard Node/TypeScript OpenTelemetry SDKs (`@opentelemetry/sdk-node`, `@opentelemetry/sdk-trace`) read `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` automatically, but do **not** automatically extract `process.env.TRACEPARENT` as the root parent context. To parent guest agent spans under Beachside's `beachside.exec` span, extract `process.env.TRACEPARENT` once at startup with `W3CTraceContextPropagator`:
+
+```ts
+import { context, defaultTextMapGetter, trace } from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
+
+const parentContext = process.env.TRACEPARENT
+  ? new W3CTraceContextPropagator().extract(
+      context.active(),
+      { traceparent: process.env.TRACEPARENT },
+      defaultTextMapGetter,
+    )
+  : context.active();
+
+await context.with(parentContext, async () => {
+  await trace.getTracer("my-agent").startActiveSpan("agent.run", async (span) => {
+    try {
+      // Agent work runs here, parented under beachside.exec.
+    } finally {
+      span.end();
+    }
+  });
+});
+```
+
+See [`examples/pr-review/trace-extension.ts`](https://github.com/beachside-compute/beachside/blob/main/examples/pr-review/trace-extension.ts) for a complete OpenTelemetry SDK example running inside a sandbox.
+
+## Cloudflare Workers
+
+When running Beachside inside a Cloudflare Worker, three platform details apply:
+
+1. **Enable `nodejs_compat`.** The SDK imports `node:async_hooks` for async trace context propagation, so add `"nodejs_compat"` to `compatibility_flags` in `wrangler.jsonc`:
+
+```jsonc
+{
+  "compatibility_flags": ["nodejs_compat"],
+}
+```
+
+2. **Pass the token explicitly from `env`.** Store your org API token as a Worker secret (`wrangler secret put BEACHSIDE_TOKEN`) and pass `cloud: { token: env.BEACHSIDE_TOKEN }` to `Beachside.connect()`. Workers does not populate `process.env` unless you also enable `nodejs_compat_populate_process_env`.
+3. **Flush spans inside `ctx.waitUntil()`.** Workers has no Node `beforeExit` event, and module-scoped clients do not keep 5-second background flush timers alive after a response is returned. Flush before the invocation ends with `ctx.waitUntil(client.flush())` for a shared module-scoped client, or `ctx.waitUntil(client.close())` for a per-request client:
+
+```ts
+import { Beachside, Image } from "beachside";
+import { daytonaAdapter } from "@beachside/daytona";
+
+interface Env {
+  DAYTONA_API_KEY: string;
+  BEACHSIDE_TOKEN: string;
+}
+
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+export default {
+  async fetch(_request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const client = await Beachside.connect({
+      adapter: daytonaAdapter,
+      credentials: { apiKey: env.DAYTONA_API_KEY },
+      config: { target: "us" },
+      cloud: { token: env.BEACHSIDE_TOKEN },
+    });
+
+    try {
+      await client.sandboxes.with({ environment: Image.prepared("daytona-small") }, async (box) => {
+        await box.exec(["node", "-e", "console.log('ok')"]);
+      });
+      return new Response("ok");
+    } finally {
+      ctx.waitUntil(client.close());
+    }
+  },
+};
+```
 
 ## Already using telemetry
+
+When you call the SDK inside an active request or job span from your own telemetry setup, Beachside spans appear as children of that span. Your application owns the provider, sampling, export and shutdown.
 
 ### OpenTelemetry
 
@@ -170,68 +287,6 @@ await client.close();
 ```
 
 To supply a provider directly, use `tracing: { tracerProvider }`. You must still configure a compatible async context manager to connect spans across asynchronous calls. A shared client reads the active context separately for each call. `client.close()` releases SDK resources; your application must flush and shut down its tracing provider. Disabling SDK tracing does not disable other instrumentation.
-
-## Beachside Cloud traces
-
-When Beachside Cloud is enabled — via `BEACHSIDE_TOKEN`, `cloud: { token }`, or automatic GitHub Actions OIDC in a trusted workflow (`permissions: { id-token: write }`) — Beachside automatically records SDK operation and phase spans (`prepare`, `submit`, `wait`, `observe`) to Beachside Cloud (`otlp.beachside.sh`) and injects short-lived, write-only OTLP ingest credentials (`bsi_…`) into sandboxes and commands, without installing an OpenTelemetry SDK or exporter:
-
-```ts
-import { Beachside, Image } from "beachside";
-import { daytonaAdapter } from "@beachside/daytona";
-
-const client = await Beachside.connect({
-  adapter: daytonaAdapter,
-  credentials: { apiKey: process.env.DAYTONA_API_KEY! },
-  config: { target: process.env.DAYTONA_TARGET ?? "us" },
-});
-
-// sandboxes.with() joins create, exec, and cleanup destroy into a single trace,
-// and injects guest OTLP env vars automatically when Beachside Cloud is enabled.
-await client.sandboxes.with({ environment: Image.prepared("daytona-small") }, async (box) => {
-  await box.exec(["node", "agent.js"]);
-});
-
-await client.close();
-```
-
-```sh
-BEACHSIDE_TOKEN=bst_... node app.js
-```
-
-Use `client.sandboxes.with(...)` to keep `create`, `exec`, and cleanup `destroy` in one trace (`beachside.sandbox.with`); calling `sandboxes.create()`, `box.exec()`, and `box.destroy()` separately without an active parent span creates separate traces for each call. By default, Beachside mints a short-lived, write-only ingest token (`bsi_…`, cached per sandbox for the lifetime of the client) and injects `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, and `TRACEPARENT` into sandboxes and commands. Pass `trace: false` on a specific `create()` or `exec()` call to opt out for that sandbox or command, or pass `cloud: { traces: false }`, `BEACHSIDE_TRACES=0`, or disable **Defaults → Trace sandboxes by default** in your Beachside Cloud org settings to turn default-on tracing off. Pass `cloud: { onTraceWarning }` to log non-fatal warnings when `trace: true` is explicitly requested on a restricted network or when minting fails.
-
-### Joining agent spans inside a sandbox
-
-Standard Node/TypeScript OpenTelemetry SDKs (`@opentelemetry/sdk-node`, `@opentelemetry/sdk-trace`) read `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` automatically, but do **not** automatically extract `process.env.TRACEPARENT` as the root parent context. To parent guest agent spans under Beachside's `beachside.exec` span, extract `process.env.TRACEPARENT` once at startup with `W3CTraceContextPropagator`:
-
-```ts
-import { context, defaultTextMapGetter, trace } from "@opentelemetry/api";
-import { W3CTraceContextPropagator } from "@opentelemetry/core";
-
-const parentContext = process.env.TRACEPARENT
-  ? new W3CTraceContextPropagator().extract(
-      context.active(),
-      { traceparent: process.env.TRACEPARENT },
-      defaultTextMapGetter,
-    )
-  : context.active();
-
-await context.with(parentContext, async () => {
-  await trace.getTracer("my-agent").startActiveSpan("agent.run", async (span) => {
-    try {
-      // Agent work runs here, parented under beachside.exec.
-    } finally {
-      span.end();
-    }
-  });
-});
-```
-
-See [`examples/pr-review/trace-extension.ts`](https://github.com/beachside-compute/beachside/blob/main/examples/pr-review/trace-extension.ts) for a complete OpenTelemetry SDK example running inside a sandbox.
-
-The built-in tracer batches Beachside's own spans and posts OTLP/HTTP JSON to `https://otlp.beachside.sh/v1/traces` with `Authorization: Bearer <token>` (override the endpoint with `cloud.tracesUrl` or `BEACHSIDE_TRACES_URL`; HTTPS is required except for localhost, and a custom `cloud.url` or `BEACHSIDE_CLOUD_URL` requires an explicit `tracesUrl` so self-hosted tokens are never sent to `otlp.beachside.sh`). Export is best-effort: unreachable or failing endpoints never fail or slow an operation, `await client.close()` waits briefly (up to 500 ms) for queued spans to flush before resolving, and clean process exit flushes pending spans on `beforeExit`.
-
-The built-in tracer is never registered as the global OpenTelemetry provider. At the start of each operation, if your application has a tracer provider registered globally (or supplied via `tracing: { tracerProvider }`), your provider wins and the built-in tracer records nothing (and does not automatically inject Beachside Cloud guest trace env), regardless of initialization order. Set `tracing: false`, `cloud: { traces: false }`, or `BEACHSIDE_TRACES=0` to disable built-in traces. Beachside's own spans follow the same privacy rules: no commands, file paths, output, prompts, or credentials are recorded.
 
 ## Metrics
 
