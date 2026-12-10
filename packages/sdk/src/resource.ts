@@ -311,6 +311,7 @@ export type DirectBeachsideClient = Pick<
   | "volumes"
   | "operations"
   | "recover"
+  | "flush"
   | "close"
 >;
 

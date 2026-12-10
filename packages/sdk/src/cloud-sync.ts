@@ -121,11 +121,23 @@ type OidcMode = { provider: GitHubOidcTokenProvider; explicit: boolean };
 
 type Requested = { resources?: { vcpus?: number; memoryMiB?: number }; region?: string };
 
-/** The `resources` and `region` fields of an adapter config, where it has them. */
+/** The `resources`, `region`, `lifecycle` and `network` fields of an adapter config, where it has them. */
 export const RequestedConfig = z.looseObject({
   resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).partial().optional(),
   region: z.string().optional().catch(undefined),
+  lifecycle: z
+    .object({ lifetimeSeconds: z.number().int().positive().safe().optional() })
+    .optional()
+    .catch(undefined),
+  network: z
+    .object({ allow: z.array(z.string()) })
+    .optional()
+    .catch(undefined),
 });
+
+const MAX_CACHED_TRACE_TOKENS = 500;
+const FAILURE_CACHE_MS = 30_000;
+const MAX_CACHED_LOOKUP_MISSES = 500;
 
 type CachedTraceToken = {
   id: string;
@@ -140,8 +152,10 @@ export class CloudSync {
   private readonly pending = new Map<string, Pending>();
   readonly tracked = new Map<string, Tracked>();
   private readonly traceTokens = new Map<string, CachedTraceToken>();
+  private readonly lookupMisses = new Map<string, number>();
   private oidcState: "pending" | "active" | "disabled";
   private orgTraceDefault: boolean | undefined;
+  private orgTraceFailureUntilMs = 0;
   /** The size and region the connection's config asks for; reported when the sandbox's own are unknown. */
   requested?: Requested;
 
@@ -162,6 +176,12 @@ export class CloudSync {
   clearTracked(): void {
     this.tracked.clear();
     this.traceTokens.clear();
+    this.lookupMisses.clear();
+  }
+
+  /** Remove any cached miss entry when a sandbox is freshly tracked. */
+  clearLookupMiss(key: string): void {
+    this.lookupMisses.delete(key);
   }
 
   /** Evict a cached sandbox-scoped trace ingest token after the sandbox is destroyed. */
@@ -179,6 +199,8 @@ export class CloudSync {
 
     if (this.orgTraceDefault !== undefined) return this.orgTraceDefault;
 
+    if (Date.now() < this.orgTraceFailureUntilMs) return true;
+
     if (this.oidc) {
       const peeked = this.oidc.provider.peek();
 
@@ -193,6 +215,7 @@ export class CloudSync {
 
         if (this.oidcState === "pending") this.oidcState = "active";
         this.orgTraceDefault = exchanged.traceDefault !== false;
+        this.orgTraceFailureUntilMs = 0;
 
         return this.orgTraceDefault;
       } catch (cause) {
@@ -202,6 +225,8 @@ export class CloudSync {
           return false;
         }
 
+        if (!signal?.aborted) this.orgTraceFailureUntilMs = Date.now() + FAILURE_CACHE_MS;
+
         return true;
       }
     }
@@ -209,14 +234,94 @@ export class CloudSync {
     if (this.loadTokenTraceDefault) {
       try {
         this.orgTraceDefault = await this.loadTokenTraceDefault(signal);
+        this.orgTraceFailureUntilMs = 0;
 
         return this.orgTraceDefault;
       } catch {
+        if (!signal?.aborted) this.orgTraceFailureUntilMs = Date.now() + FAILURE_CACHE_MS;
+
         return true;
       }
     }
 
     return true;
+  }
+
+  /**
+   * Best-effort lookup of a reopened sandbox in the org's fleet by provider reference so
+   * `trackedSandboxRef(box)` resolves, `beachside.sandbox.id` is stamped on spans, and guest
+   * tokens are minted with `{ sandboxId }`. Fails open and returns `undefined` on any error.
+   */
+  async lookupByReference(
+    reference: SandboxReference,
+    signal?: AbortSignal,
+  ): Promise<Tracked | undefined> {
+    if (this.oidcState === "disabled") return undefined;
+    const key = identity(reference);
+
+    if (!key) return undefined;
+    const existing = this.tracked.get(key);
+
+    if (existing) return existing;
+
+    const missUntil = this.lookupMisses.get(key);
+
+    if (missUntil !== undefined) {
+      if (Date.now() < missUntil) return undefined;
+      this.lookupMisses.delete(key);
+    }
+
+    try {
+      if (this.oidc && this.oidcState === "pending") {
+        const exchanged = await this.oidc.provider.exchange(signal);
+        this.oidcState = "active";
+        this.orgTraceDefault = exchanged.traceDefault !== false;
+      }
+
+      const providerQuery = ProviderName.test(reference.provider) ? reference.provider : "custom";
+
+      const fleet = await this.client.fleet(
+        { limit: 100, q: providerQuery },
+        { ...(signal && { signal }), retry: { attempts: 1 }, quiet: true },
+      );
+
+      for (const row of fleet.sandboxes) {
+        if (row.reference && identity(row.reference) === key) {
+          const entry: Tracked = {
+            sync: this,
+            id: row.id,
+            ref: row.ref,
+            name: row.name,
+          };
+
+          this.tracked.set(key, entry);
+
+          return entry;
+        }
+      }
+
+      if (!signal?.aborted) this.recordLookupMiss(key);
+    } catch (cause) {
+      if (isGitHubOidcNotTrustedError(cause)) this.oidcState = "disabled";
+      else if (!signal?.aborted) this.recordLookupMiss(key);
+    }
+
+    return undefined;
+  }
+
+  private recordLookupMiss(key: string): void {
+    if (this.lookupMisses.has(key)) {
+      this.lookupMisses.delete(key);
+    } else {
+      while (this.lookupMisses.size >= MAX_CACHED_LOOKUP_MISSES) {
+        const oldest = this.lookupMisses.keys().next().value;
+
+        if (oldest === undefined) break;
+        this.lookupMisses.delete(oldest);
+      }
+    }
+
+    this.lookupMisses.set(key, Date.now() + FAILURE_CACHE_MS);
   }
 
   /** Report a trace warning without failing the sandbox operation. */
@@ -277,6 +382,17 @@ export class CloudSync {
     const expiresAtMs = Date.parse(minted.expiresAt);
 
     if (Number.isFinite(expiresAtMs)) {
+      if (this.traceTokens.has(cacheKey)) {
+        this.traceTokens.delete(cacheKey);
+      } else {
+        while (this.traceTokens.size >= MAX_CACHED_TRACE_TOKENS) {
+          const oldest = this.traceTokens.keys().next().value;
+
+          if (oldest === undefined) break;
+          this.traceTokens.delete(oldest);
+        }
+      }
+
       this.traceTokens.set(cacheKey, {
         id: minted.id,
         token: minted.token,
@@ -513,13 +629,29 @@ export function cloudSync(
     const url = cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
 
     let tokenInfoPromise: Promise<Awaited<ReturnType<StateClient["tokenInfo"]>>> | undefined;
+    let tokenInfoFailure: { cause: unknown; untilMs: number } | undefined;
 
     const loadTokenInfo = (callSignal?: AbortSignal) => {
       if (!tokenInfoPromise) {
+        if (tokenInfoFailure && Date.now() < tokenInfoFailure.untilMs) {
+          return Promise.reject(tokenInfoFailure.cause);
+        }
+
+        tokenInfoFailure = undefined;
+
         tokenInfoPromise = client
           .tokenInfo(callSignal ? { signal: callSignal } : undefined)
           .catch((cause) => {
             tokenInfoPromise = undefined;
+
+            const interrupted =
+              callSignal?.aborted ||
+              (cause instanceof StateClientError && cause.code === "INTERRUPTED");
+
+            if (!interrupted) {
+              tokenInfoFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
+            }
+
             throw cause;
           });
       }
@@ -639,8 +771,10 @@ export function trackSandbox(
     name: registration.record.name,
   };
 
-  if (key) sync.tracked.set(key, entry);
-  else trackedHandles.set(box, entry);
+  if (key) {
+    sync.clearLookupMiss(key);
+    sync.tracked.set(key, entry);
+  } else trackedHandles.set(box, entry);
 
   return entry;
 }
@@ -657,6 +791,22 @@ function trackedEntry(box: AdapterSandbox): Tracked | undefined {
 /** The Beachside Cloud sandbox id recorded for `box` when created through this client, if any. */
 export function trackedSandboxRef(box: AdapterSandbox): string | undefined {
   return trackedEntry(box)?.id;
+}
+
+/** Resolve and cache the Beachside Cloud record for a reopened sandbox, failing open on errors. */
+export async function resolveTrackedSandbox(
+  box: AdapterSandbox,
+  signal?: AbortSignal,
+): Promise<Tracked | undefined> {
+  const existing = trackedEntry(box);
+
+  if (existing) return existing;
+
+  const sync = box.syncClient;
+
+  if (!sync || !box.reference) return undefined;
+
+  return sync.lookupByReference(box.reference, signal);
 }
 
 /** After a confirmed suspend or resume: report it, if the sandbox's record was made here. */

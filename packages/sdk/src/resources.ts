@@ -1,6 +1,7 @@
 import { syncedCreate } from "./cloud-sync";
 import { freezeReference } from "./freeze-reference";
 import { instrument, internalMethod, waitFor } from "./observability";
+import { hasUserOtelEnv, mergeTraceEnv } from "./trace";
 import { type EnvValue, splitEnv } from "./secrets";
 import { applySetup, prepareSetup } from "./setup-flow";
 import { hasSetupKeys, splitSetup, type SetupCreateOptions } from "./setup";
@@ -96,6 +97,11 @@ export type RestoreInput = Omit<RestoreRequest, "networkPolicy" | "lifetimeSecon
     lifecycle?: { lifetimeSeconds?: number };
     /** @deprecated Use `network`. */
     networkPolicy?: string;
+    /**
+     * Controls guest OTLP trace environment injection for the restored sandbox using a fresh
+     * sandbox-scoped Beachside Cloud ingest token.
+     */
+    trace?: boolean;
   };
 
 export type WaitOptions = ReadOptions & { pollMs?: number };
@@ -341,9 +347,61 @@ export class AdapterSnapshot {
       async (registration) => {
         this.client.telemetry.noteSandbox(registration?.id);
 
+        const isPlainObject =
+          rest !== undefined &&
+          rest !== null &&
+          Object.prototype.toString.call(rest) === "[object Object]";
+
+        if (!isPlainObject) {
+          return waitFor(
+            this.client.telemetry,
+            await internalMethod(this.submitRestore)(rest, options),
+            options,
+          );
+        }
+
+        const { trace: traceOption, ...restoreRest } = rest;
+        let restoreRequest: typeof restoreRest = restoreRest;
+
+        const explicitTrace = traceOption === true;
+
+        const wantTrace =
+          explicitTrace || (traceOption !== false && this.client.shouldAutoTraceGuest());
+
+        if (wantTrace && (explicitTrace || !hasUserOtelEnv(restoreRest.env))) {
+          const networkPolicy =
+            restoreRest.network ??
+            restoreRest.networkPolicy ??
+            this.client.session.defaultNetworkPolicy;
+
+          const traceEnv = await this.client.resolveTraceEnv(
+            {
+              sandboxId: registration?.id,
+              ttlSeconds:
+                restoreRest.lifecycle?.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
+              networkPolicy,
+              explicit: explicitTrace,
+            },
+            options.signal,
+          );
+
+          if (traceEnv) {
+            if (this.client.session.snapshotRestore?.options?.env) {
+              restoreRequest = {
+                ...restoreRest,
+                env: mergeTraceEnv(restoreRest.env, traceEnv, explicitTrace),
+              };
+            } else if (explicitTrace) {
+              this.client.cloudSync?.warnTrace(
+                "Tracing env skipped on restore: this provider does not support restore-time env; pass trace: true on exec() instead.",
+              );
+            }
+          }
+        }
+
         return waitFor(
           this.client.telemetry,
-          await internalMethod(this.submitRestore)(rest, options),
+          await internalMethod(this.submitRestore)(restoreRequest, options),
           options,
         );
       },

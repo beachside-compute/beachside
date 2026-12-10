@@ -385,11 +385,15 @@ interface CallState {
 /** Internal direct SDK instrumentation; never configures OTel globals. */
 export class Telemetry {
   private readonly owner = Symbol("beachside.call");
+  private warnedExternalOtel = false;
+  private warnedExplicitSplit = false;
   constructor(
     options: ObservabilityOptions = {},
     private readonly mode: "direct" = "direct",
     private readonly provider = "custom",
     private readonly builtInTracer: BuiltInTracer | null = null,
+    private readonly onTraceWarning?: (message: string) => void,
+    private readonly explicitCloudTraces = false,
   ) {
     this.options = { tracing: options.tracing, metrics: options.metrics };
   }
@@ -397,6 +401,38 @@ export class Telemetry {
   /** Tracing (spans and trace propagation); metrics are controlled separately. */
   get enabled(): boolean {
     return this.options.tracing !== false;
+  }
+  /** Whether an external OTel TracerProvider (explicit or global) is active instead of the built-in tracer. */
+  get hasExternalTracerProvider(): boolean {
+    return Boolean(
+      (this.options.tracing && this.options.tracing.tracerProvider) ||
+      (attempt(() => hasRegisteredGlobalTracerProvider()) ?? false),
+    );
+  }
+  /** Emit a one-time warning when Cloud tracing defers to or splits with an external OTel provider. */
+  noteExternalOtelWarning(explicit = this.explicitCloudTraces): void {
+    if (!this.enabled || !this.onTraceWarning || !this.hasExternalTracerProvider) return;
+
+    if (explicit) {
+      if (this.warnedExplicitSplit) return;
+      this.warnedExplicitSplit = true;
+      this.warnedExternalOtel = true;
+      attempt(() =>
+        this.onTraceWarning!(
+          "An external OpenTelemetry TracerProvider is registered alongside explicit Cloud tracing: host SDK spans go to your OTel provider while guest sandbox spans go to Beachside Cloud.",
+        ),
+      );
+
+      return;
+    }
+
+    if (!this.builtInTracer || this.warnedExternalOtel) return;
+    this.warnedExternalOtel = true;
+    attempt(() =>
+      this.onTraceWarning!(
+        "Beachside Cloud host tracing is deferred because an external OpenTelemetry TracerProvider is registered; SDK spans are routed to your OTel provider instead.",
+      ),
+    );
   }
   /** Whether the client's built-in Beachside Cloud tracer is active (no global OTel provider). */
   get usesBuiltInTracer(): boolean {
@@ -410,6 +446,10 @@ export class Telemetry {
   /** Wait briefly for queued built-in spans to flush without stalling close. */
   async flush(maxWaitMs = 500): Promise<void> {
     if (this.builtInTracer) await this.builtInTracer.flushBounded(maxWaitMs);
+  }
+  /** Flush all queued built-in spans until complete (bounded by each export request's timeout). */
+  async flushAll(): Promise<void> {
+    if (this.builtInTracer) await this.builtInTracer.flush();
   }
   /** Flush and release any built-in tracer resources owned by this client. */
   dispose(): void {
@@ -603,6 +643,10 @@ export class Telemetry {
       (builtInEnclosing !== undefined ||
         (otelEnclosing === undefined &&
           !(attempt(() => hasRegisteredGlobalTracerProvider()) ?? false)));
+
+    if (this.enabled && this.builtInTracer !== null && !useBuiltIn) {
+      this.noteExternalOtelWarning();
+    }
 
     const parent = options.parent ?? (useBuiltIn ? (builtInActive ?? otelActive) : otelActive);
     const parentSpanContext = attempt(() => trace.getSpanContext(parent));

@@ -35,7 +35,7 @@ export type ProcessChunk<F extends ProcessOutputFormat> = F extends "bytes"
 
 export type StartProcessInput<F extends ProcessOutputFormat = ProcessOutputFormat> = Pick<
   ExecInput,
-  "command" | "cwd" | "env" | "maxOutputBytes" | "deadlineSeconds"
+  "command" | "cwd" | "env" | "maxOutputBytes" | "deadlineSeconds" | "trace"
 > & { stdin?: "closed" | "pipe"; output?: { mode: "stream"; format?: F } } & (F extends "bytes"
     ? { output: { mode: "stream"; format: "bytes" } }
     : object);
@@ -122,7 +122,8 @@ export type ProcessReference<F extends ProcessOutputFormat = ProcessOutputFormat
   "output"
 > & { output: F };
 
-export type StartTerminalInput = Pick<ExecInput, "command" | "cwd" | "env"> & TerminalDimensions;
+export type StartTerminalInput = Pick<ExecInput, "command" | "cwd" | "env" | "trace"> &
+  TerminalDimensions;
 
 export interface TerminalHandle extends Omit<ProcessHandle<"bytes">, "output" | "closeStdin"> {
   output(options?: { signal?: AbortSignal }): AsyncIterable<Uint8Array>;

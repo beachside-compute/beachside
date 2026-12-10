@@ -17,10 +17,10 @@ function isLoopbackHost(hostname: string): boolean {
 
 /**
  * Resolve the OTLP traces URL (`/v1/traces`) and base endpoint (`OTEL_EXPORTER_OTLP_ENDPOINT`)
- * from an explicit traces URL and control-plane URL. Returns `null` when a non-default,
- * non-loopback control plane is configured without an explicit traces URL (so self-hosted
- * ingest tokens are never sent to hosted `otlp.beachside.sh`), or when an explicit traces URL
- * is invalid / plaintext non-loopback HTTP.
+ * from an explicit traces URL and control-plane URL. Returns `null` when any non-default
+ * control plane (including loopback dev URLs) is configured without an explicit traces URL (so
+ * self-hosted or local dev ingest tokens are never sent to hosted `otlp.beachside.sh`), or when
+ * an explicit traces URL is invalid / plaintext non-loopback HTTP.
  */
 export function resolveTraceEndpoints(options: {
   tracesUrl?: string;
@@ -76,8 +76,7 @@ export function resolveTraceEndpoints(options: {
       return null;
     }
 
-    if (parsed.origin !== new URL(DEFAULT_CLOUD_URL).origin && !isLoopbackHost(parsed.hostname))
-      return null;
+    if (parsed.origin !== new URL(DEFAULT_CLOUD_URL).origin) return null;
   }
 
   return {
@@ -90,6 +89,8 @@ export function resolveTraceEndpoints(options: {
 export type TraceEnv = {
   OTEL_EXPORTER_OTLP_ENDPOINT: string;
   OTEL_EXPORTER_OTLP_HEADERS: string;
+  OTEL_EXPORTER_OTLP_PROTOCOL: string;
+  OTEL_SERVICE_NAME: string;
   TRACEPARENT: string;
 };
 
@@ -123,36 +124,135 @@ export function generateTraceParent(active?: string): string {
   return `00-${randomNonZeroHex(16)}-${randomNonZeroHex(8)}-01`;
 }
 
-/** Build the three OTLP environment variables placed into a traced sandbox or command. */
+/** Build the OTLP environment variables placed into a traced sandbox or command. */
 export function buildTraceEnv(
   ingestToken: string,
   traceparent: string,
   endpoint = DEFAULT_OTLP_ENDPOINT,
+  serviceName = "beachside-sandbox",
 ): TraceEnv {
   return {
     OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
     OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${ingestToken}`,
+    OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
+    OTEL_SERVICE_NAME: serviceName,
     TRACEPARENT: traceparent,
   };
 }
 
-/** Clamp a sandbox lifetime to the control plane's trace ingest token TTL bounds (60s..86400s). */
-export function clampTraceTtlSeconds(ttlSeconds: number | undefined): number | undefined {
-  if (ttlSeconds === undefined || !Number.isFinite(ttlSeconds)) return undefined;
+/** True when the caller already supplied BYO OTLP destination or headers in their env. */
+export function hasUserOtelEnv<V>(env: Readonly<Record<string, V>> | undefined): boolean {
+  if (!env) return false;
 
-  return Math.min(86_400, Math.max(60, Math.round(ttlSeconds)));
+  return (
+    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_ENDPOINT") ||
+    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_HEADERS") ||
+    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") ||
+    Object.hasOwn(env, "OTEL_EXPORTER_OTLP_TRACES_HEADERS")
+  );
+}
+
+/**
+ * Merge Beachside guest trace env with caller env. When Beachside owns the endpoint it always
+ * sets `OTEL_EXPORTER_OTLP_PROTOCOL` to `"http/protobuf"` and clears any per-signal
+ * `OTEL_EXPORTER_OTLP_TRACES_*` overrides that would shadow it, while preserving any
+ * caller-specified `OTEL_SERVICE_NAME`.
+ */
+export function mergeTraceEnv<V>(
+  callerEnv: Readonly<Record<string, V>> | undefined,
+  traceEnv: TraceEnv,
+  explicit: boolean,
+): Record<string, V | string> {
+  const merged: Record<string, V | string> = Object.create(null);
+
+  if (!callerEnv) {
+    Object.assign(merged, traceEnv);
+
+    return merged;
+  }
+
+  if (!explicit) {
+    Object.assign(merged, traceEnv, callerEnv);
+    merged.OTEL_EXPORTER_OTLP_PROTOCOL = traceEnv.OTEL_EXPORTER_OTLP_PROTOCOL;
+    delete merged.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL;
+
+    return merged;
+  }
+
+  Object.assign(merged, callerEnv, traceEnv);
+  delete merged.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  delete merged.OTEL_EXPORTER_OTLP_TRACES_HEADERS;
+  delete merged.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL;
+
+  if (Object.hasOwn(callerEnv, "OTEL_SERVICE_NAME")) {
+    merged.OTEL_SERVICE_NAME = callerEnv.OTEL_SERVICE_NAME!;
+  }
+
+  return merged;
+}
+
+/**
+ * Clamp a sandbox lifetime to the control plane's trace ingest token TTL bounds (`60s..86400s`).
+ * Lifetimes longer than `86400s` (or unset) return `undefined` so the server applies its 7-day
+ * persistent sandbox token ceiling instead of shortening the token to 24 hours.
+ */
+export function clampTraceTtlSeconds(ttlSeconds: number | undefined): number | undefined {
+  if (ttlSeconds === undefined || !Number.isFinite(ttlSeconds) || ttlSeconds > 86_400)
+    return undefined;
+
+  return Math.max(60, Math.round(ttlSeconds));
+}
+
+function allowlistMatchesHost(allowlist: readonly string[], targetHost: string): boolean {
+  const normalizedTarget = targetHost.toLowerCase();
+
+  for (const rawEntry of allowlist) {
+    const entry = rawEntry.trim().toLowerCase();
+
+    if (!entry) continue;
+
+    if (entry === normalizedTarget) return true;
+
+    if (entry.startsWith("*.")) {
+      const suffix = entry.slice(1);
+
+      if (normalizedTarget.length > suffix.length && normalizedTarget.endsWith(suffix)) return true;
+    }
+  }
+
+  return false;
+}
+
+function targetTraceHost(tracesUrl: string | undefined): string {
+  if (tracesUrl) {
+    try {
+      return new URL(tracesUrl).hostname;
+    } catch {
+      // Fall through to default OTLP host.
+    }
+  }
+
+  return new URL(DEFAULT_OTLP_ENDPOINT).hostname;
 }
 
 /**
  * Warning when tracing is enabled on a restricted network policy that may prevent spans from
- * reaching `otlp.beachside.sh`, or `undefined` when outbound internet access is enabled.
+ * reaching the target OTLP endpoint, or `undefined` when outbound internet access is enabled or
+ * the configured allowlist permits the target OTLP host.
  */
-export function restrictedNetworkWarning(networkPolicy: string | undefined): string | undefined {
+export function restrictedNetworkWarning(
+  networkPolicy: string | undefined,
+  options?: { allowlist?: readonly string[]; tracesUrl?: string },
+): string | undefined {
   if (!networkPolicy || networkPolicy === "internet" || networkPolicy.endsWith("-default"))
     return undefined;
 
-  if (networkPolicy === "blocked")
-    return 'Tracing is enabled, but network is blocked; agent spans will be lost because the sandbox cannot reach otlp.beachside.sh (use network "internet" or allow otlp.beachside.sh).';
+  const host = targetTraceHost(options?.tracesUrl);
 
-  return `Tracing is enabled with restricted network (${networkPolicy}); agent spans will be lost unless otlp.beachside.sh is allowed.`;
+  if (networkPolicy === "blocked")
+    return `Tracing is enabled, but network is blocked; agent spans will be lost because the sandbox cannot reach ${host} (use network "internet" or allow ${host}).`;
+
+  if (options?.allowlist?.length && allowlistMatchesHost(options.allowlist, host)) return undefined;
+
+  return `Tracing is enabled with restricted network (${networkPolicy}); agent spans will be lost unless ${host} is allowed.`;
 }

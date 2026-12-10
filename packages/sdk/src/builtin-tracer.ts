@@ -18,7 +18,7 @@ import {
   type TimeInput,
 } from "@opentelemetry/api";
 import packageMetadata from "../package.json";
-import { DEFAULT_CLOUD_URL } from "./trace";
+import { DEFAULT_CLOUD_URL, resolveTraceEndpoints } from "./trace";
 import { BeachsideError } from "./resource";
 
 export const DEFAULT_OTLP_TRACES_URL = "https://otlp.beachside.sh/v1/traces";
@@ -103,6 +103,8 @@ export interface BuiltInTracerOptions {
   token?: string;
   resolveToken?: (options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>;
   isEnabled?: () => Promise<boolean>;
+  enabledFailureTtlMs?: number;
+  onWarning?: (message: string) => void;
   serviceName?: string;
   fetch?: typeof fetch;
   batchSize?: number;
@@ -115,6 +117,7 @@ export interface BuiltInTracesConfig {
   traces?: boolean;
   tracesUrl?: string;
   token?: string;
+  onTraceWarning?: (message: string) => void;
   fetch?: typeof fetch;
 }
 
@@ -683,6 +686,10 @@ export class BuiltInTracer {
   private forceTokenRefresh = false;
   private readonly isEnabledFn: (() => Promise<boolean>) | undefined;
   private enabledResolved: boolean | undefined;
+  private enabledRetryAfterMs = 0;
+  private readonly enabledFailureTtlMs: number;
+  private readonly onWarning: ((message: string) => void) | undefined;
+  private readonly warnedCauses = new Set<string>();
   private tokenPromise: Promise<string | undefined> | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly batchSize: number;
@@ -701,10 +708,23 @@ export class BuiltInTracer {
     this.token = options.token;
     this.resolveTokenFn = options.resolveToken;
     this.isEnabledFn = options.isEnabled;
+    this.enabledFailureTtlMs = Math.max(0, options.enabledFailureTtlMs ?? 30_000);
+    this.onWarning = options.onWarning;
     this.fetchImpl = options.fetch ?? globalThis.fetch;
     this.batchSize = Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE);
     this.flushIntervalMs = Math.max(10, options.flushIntervalMs ?? DEFAULT_FLUSH_INTERVAL_MS);
     this.timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_EXPORT_TIMEOUT_MS);
+  }
+
+  private warnOnce(key: string, message: string): void {
+    if (!this.onWarning || this.warnedCauses.has(key)) return;
+    this.warnedCauses.add(key);
+
+    try {
+      this.onWarning(message);
+    } catch {
+      // A failing warning callback must never break span export or SDK operations.
+    }
   }
 
   /** Called by the shared process beforeExit hook when this tracer still holds queued spans. */
@@ -903,10 +923,30 @@ export class BuiltInTracer {
     return this.tokenPromise;
   }
 
+  private async postBatch(body: string, token: string): Promise<Response> {
+    return this.fetchImpl(this.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+  }
+
+  private warnForStatus(status: number): void {
+    this.warnOnce(`http_${status}`, `Beachside trace export rejected (HTTP ${status}).`);
+  }
+
   private async drain(): Promise<boolean> {
     if (this.isEnabledFn) {
-      if (this.enabledResolved === undefined) {
-        this.enabledResolved = await this.isEnabledFn().catch(() => true);
+      if (this.enabledResolved === undefined && Date.now() >= this.enabledRetryAfterMs) {
+        try {
+          this.enabledResolved = await this.isEnabledFn();
+        } catch {
+          this.enabledRetryAfterMs = Date.now() + this.enabledFailureTtlMs;
+        }
       }
 
       if (this.enabledResolved === false) {
@@ -922,7 +962,16 @@ export class BuiltInTracer {
     while (this.queue.length > 0) {
       const token = await this.ensureToken();
 
-      if (!token) return progressed;
+      if (!token) {
+        if (this.resolveTokenFn) {
+          this.warnOnce(
+            "token_unavailable",
+            "Beachside trace export skipped: could not obtain a trace ingest token.",
+          );
+        }
+
+        return progressed;
+      }
 
       progressed = true;
 
@@ -930,26 +979,39 @@ export class BuiltInTracer {
 
       try {
         const body = JSON.stringify(this.buildPayload(batch));
-
-        const response = await this.fetchImpl(this.url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${token}`,
-          },
-          body,
-          signal: AbortSignal.timeout(this.timeoutMs),
-        });
+        let response = await this.postBatch(body, token);
 
         if (response.status === 401 && this.resolveTokenFn) {
+          await response.body?.cancel?.().catch(() => undefined);
           this.token = undefined;
           this.tokenExpiresAtMs = undefined;
           this.forceTokenRefresh = true;
+
+          const refreshed = await this.ensureToken();
+
+          if (refreshed) {
+            response = await this.postBatch(body, refreshed);
+
+            if (!response.ok) this.warnForStatus(response.status);
+          } else {
+            this.warnOnce(
+              "http_401",
+              "Beachside trace export rejected (HTTP 401) and token refresh failed.",
+            );
+
+            continue;
+          }
+        } else if (!response.ok) {
+          this.warnForStatus(response.status);
         }
 
         await response.body?.cancel?.().catch(() => undefined);
-      } catch {
-        // Fire-and-forget: export failures never throw, log, or slow operations.
+      } catch (cause) {
+        // Fire-and-forget: export failures never throw or slow operations, but warn once.
+        this.warnOnce(
+          "network_error",
+          `Beachside trace export failed (${cause instanceof Error ? cause.message : String(cause)}).`,
+        );
       }
     }
 
@@ -967,7 +1029,7 @@ export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,
   tracing: false | { tracerProvider?: unknown } | undefined,
   resolveToken?: (options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>,
-  options?: { isEnabled?: () => Promise<boolean> },
+  options?: { isEnabled?: () => Promise<boolean>; onWarning?: (message: string) => void },
 ): BuiltInTracer | null {
   if (cloud === false || tracing === false || (tracing && tracing.tracerProvider)) return null;
 
@@ -992,11 +1054,33 @@ export function resolveBuiltInTracer(
 
   if (!token && !resolveToken) return null;
 
-  const explicitTracesUrl =
-    config?.tracesUrl?.trim() || env.BEACHSIDE_TRACES_URL?.trim() || undefined;
+  const warn = options?.onWarning ?? config?.onTraceWarning;
 
-  if (!explicitTracesUrl) {
-    // Never send a self-hosted control plane's org token to hosted otlp.beachside.sh implicitly.
+  const configTracesUrl = config?.tracesUrl?.trim() || undefined;
+  const envTracesUrl = env.BEACHSIDE_TRACES_URL?.trim() || undefined;
+
+  let resolvedUrl = DEFAULT_OTLP_TRACES_URL;
+
+  if (configTracesUrl) {
+    resolvedUrl = tracesEndpoint(configTracesUrl);
+  } else if (envTracesUrl) {
+    const parsed = resolveTraceEndpoints({ tracesUrl: envTracesUrl });
+
+    if (!parsed) {
+      try {
+        warn?.(
+          `Invalid BEACHSIDE_TRACES_URL (${envTracesUrl}); running untraced (use https, or http for localhost).`,
+        );
+      } catch {
+        // Warning callback must not fail connect.
+      }
+
+      return null;
+    }
+
+    resolvedUrl = parsed.tracesUrl;
+  } else {
+    // Never send a self-hosted or local dev control plane's token to hosted otlp.beachside.sh implicitly.
     const configuredCloudUrl = config?.url ?? (env.BEACHSIDE_CLOUD_URL || undefined);
 
     if (configuredCloudUrl) {
@@ -1013,9 +1097,10 @@ export function resolveBuiltInTracer(
   }
 
   return new BuiltInTracer({
-    url: explicitTracesUrl ?? DEFAULT_OTLP_TRACES_URL,
-    ...(token ? { token } : { resolveToken }),
+    url: resolvedUrl,
+    ...(resolveToken ? { resolveToken } : { token }),
     ...(!explicitOn && options?.isEnabled && { isEnabled: options.isEnabled }),
+    ...(warn && { onWarning: warn }),
     ...(config?.fetch && { fetch: config.fetch }),
   });
 }

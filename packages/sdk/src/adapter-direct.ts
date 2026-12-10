@@ -72,6 +72,7 @@ import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
   RequestedConfig,
+  resolveTrackedSandbox,
   sandboxLifecycle,
   syncedCreate,
   trackedSandboxRef,
@@ -82,6 +83,8 @@ import {
 import {
   buildTraceEnv,
   generateTraceParent,
+  hasUserOtelEnv,
+  mergeTraceEnv,
   resolveTraceEndpoints,
   restrictedNetworkWarning,
   type TraceEnv,
@@ -410,11 +413,13 @@ function sshTargetMatches(target: SshTarget, supports: SshCapabilities): boolean
 
 function disableGuestTraceEnv(existing: Record<string, string> | undefined) {
   return {
+    ...existing,
     OTEL_SDK_DISABLED: "true",
     OTEL_EXPORTER_OTLP_ENDPOINT: "",
     OTEL_EXPORTER_OTLP_HEADERS: "",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
     TRACEPARENT: "",
-    ...existing,
   };
 }
 
@@ -1232,27 +1237,38 @@ export class AdapterSandbox {
       this.client.ensureOpen();
       const control = processControl(this.client, this.id);
 
-      return startProcess(
-        this.client,
-        sandboxInput(this.id, this.reference),
-        {
-          command: input.command,
-          cwd: input.cwd,
-          env: commandEnvironment(this.client, this, input.env),
-          stdin: "pipe",
-          output: { mode: "stream", format: "bytes" },
-        },
-        options,
-        () => control.active,
-        undefined,
-        { columns: input.columns, rows: input.rows },
-      ).then((process) => {
-        const handle = terminalHandle(process);
+      const launch = (tracedEnv: Record<string, string> | undefined) =>
+        startProcess(
+          this.client,
+          sandboxInput(this.id, this.reference),
+          {
+            command: input.command,
+            cwd: input.cwd,
+            env: commandEnvironment(this.client, this, tracedEnv),
+            stdin: "pipe",
+            output: { mode: "stream", format: "bytes" },
+          },
+          options,
+          () => control.active,
+          undefined,
+          { columns: input.columns, rows: input.rows },
+        ).then((process) => {
+          const handle = terminalHandle(process);
 
-        this.instrumentTerminal(handle);
+          this.instrumentTerminal(handle);
 
-        return handle;
-      });
+          return handle;
+        });
+
+      if (input.trace === false) return launch(disableGuestTraceEnv(input.env));
+
+      if (
+        input.trace !== true &&
+        (!this.client.shouldAutoTraceGuest() || hasUserOtelEnv(input.env))
+      )
+        return launch(input.env);
+
+      return this.resolveCommandTraceEnv(input.env, input.trace, options.signal).then(launch);
     },
     reopen: (
       reference: ProcessReference<"bytes">,
@@ -1310,19 +1326,31 @@ export class AdapterSandbox {
 
       const control = processControl(this.client, this.id);
 
-      return startProcess(
-        this.client,
-        sandboxInput(this.id, this.reference),
-        hasSandboxCredentials(this.client, this)
-          ? { ...input, env: commandEnvironment(this.client, this, input.env) }
-          : input,
-        options,
-        () => control.active,
-      ).then((handle) => {
-        this.instrumentProcess(handle);
+      const launch = (tracedEnv: Record<string, string> | undefined) => {
+        const hasEnv = tracedEnv !== undefined || hasSandboxCredentials(this.client, this);
 
-        return handle;
-      });
+        return startProcess(
+          this.client,
+          sandboxInput(this.id, this.reference),
+          hasEnv ? { ...input, env: commandEnvironment(this.client, this, tracedEnv) } : input,
+          options,
+          () => control.active,
+        ).then((handle) => {
+          this.instrumentProcess(handle);
+
+          return handle;
+        });
+      };
+
+      if (input.trace === false) return launch(disableGuestTraceEnv(input.env));
+
+      if (
+        input.trace !== true &&
+        (!this.client.shouldAutoTraceGuest() || hasUserOtelEnv(input.env))
+      )
+        return launch(input.env);
+
+      return this.resolveCommandTraceEnv(input.env, input.trace, options.signal).then(launch);
     },
   };
   async submitSuspend(
@@ -1568,16 +1596,42 @@ export class AdapterSandbox {
       { ...options, resource: reference },
     );
   }
-  async fork(request: ForkRequest = {}, options: WaitOptions = {}): Promise<SandboxHandle<true>> {
-    return syncedCreate(this.client.cloudSync, request, options.signal, async (registration) => {
-      this.client.telemetry.noteSandbox(registration?.id);
+  async fork(
+    request: ForkRequest & { trace?: boolean } = {},
+    options: WaitOptions = {},
+  ): Promise<SandboxHandle<true>> {
+    const { trace: traceOption, ...forkRequest } = request;
 
-      return waitFor(
-        this.client.telemetry,
-        await internalMethod(this.submitFork)(request, options),
-        options,
-      );
-    });
+    return syncedCreate(
+      this.client.cloudSync,
+      forkRequest,
+      options.signal,
+      async (registration) => {
+        this.client.telemetry.noteSandbox(registration?.id);
+
+        const explicitTrace = traceOption === true;
+
+        const wantTrace =
+          explicitTrace || (traceOption !== false && this.client.shouldAutoTraceGuest());
+
+        if (wantTrace && registration?.id) {
+          await this.client.resolveTraceEnv(
+            {
+              sandboxId: registration.id,
+              ttlSeconds: forkRequest.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
+              explicit: explicitTrace,
+            },
+            options.signal,
+          );
+        }
+
+        return waitFor(
+          this.client.telemetry,
+          await internalMethod(this.submitFork)(forkRequest, options),
+          options,
+        );
+      },
+    );
   }
   /**
    * Whether this sandbox can fork natively with these options, without any effect. Beyond the
@@ -1949,45 +2003,40 @@ export class AdapterSandbox {
       throw new BeachsideError("UNAVAILABLE", "SSH target is unavailable");
     }
   }
-  private async withTraceExec(
-    input: ExecInput | readonly string[],
+  private async resolveCommandTraceEnv(
+    env: Record<string, string> | undefined,
+    traceOption: boolean | undefined,
     signal?: AbortSignal,
-  ): Promise<ExecInput | readonly string[]> {
-    if (!Array.isArray(input) && "command" in input && input.trace === false) {
-      const { trace: _trace, ...rest } = input;
+  ): Promise<Record<string, string> | undefined> {
+    if (traceOption === false) return disableGuestTraceEnv(env);
 
-      return { ...rest, env: disableGuestTraceEnv(rest.env) };
-    }
+    const explicit = traceOption === true;
 
-    const explicit = !Array.isArray(input) && "command" in input && input.trace === true;
-
-    if (!explicit && !this.client.shouldAutoTraceGuest()) return input;
+    if (!explicit && (!this.client.shouldAutoTraceGuest() || hasUserOtelEnv(env))) return env;
 
     const traceEnv = await this.client.resolveTraceEnv(
       { sandboxId: trackedSandboxRef(this), explicit },
       signal,
     );
 
-    if (!traceEnv) {
-      if (!Array.isArray(input) && "command" in input && "trace" in input) {
-        const { trace: _trace, ...rest } = input;
+    if (!traceEnv) return env;
 
-        return rest;
-      }
-
-      return input;
-    }
-
+    return mergeTraceEnv(env, traceEnv, explicit);
+  }
+  private async withTraceExec(
+    input: ExecInput | readonly string[],
+    signal?: AbortSignal,
+  ): Promise<ExecInput | readonly string[]> {
     if (Array.isArray(input) || !("command" in input)) {
-      return { command: { kind: "argv", argv: [...input] }, env: { ...traceEnv } };
+      const tracedEnv = await this.resolveCommandTraceEnv(undefined, undefined, signal);
+
+      return tracedEnv ? { command: { kind: "argv", argv: [...input] }, env: tracedEnv } : input;
     }
 
-    const { trace: _trace, ...rest } = input;
+    const { trace: traceOption, ...rest } = input;
+    const tracedEnv = await this.resolveCommandTraceEnv(rest.env, traceOption, signal);
 
-    return {
-      ...rest,
-      env: explicit ? { ...rest.env, ...traceEnv } : { ...traceEnv, ...rest.env },
-    };
+    return tracedEnv !== undefined ? { ...rest, env: tracedEnv } : rest;
   }
   async submitExec(
     input: ExecInput | readonly string[],
@@ -2000,21 +2049,8 @@ export class AdapterSandbox {
 
     if (request.maxOutputBytes > max) unsupported("requested output limit");
 
-    let env = request.env;
     const traceOption = !Array.isArray(input) && "command" in input ? input.trace : undefined;
-
-    if (traceOption === false) {
-      env = disableGuestTraceEnv(env);
-    } else if (traceOption === true || this.client.shouldAutoTraceGuest()) {
-      const explicit = traceOption === true;
-
-      const traceEnv = await this.client.resolveTraceEnv(
-        { sandboxId: trackedSandboxRef(this), explicit },
-        options.signal,
-      );
-
-      if (traceEnv) env = explicit ? { ...env, ...traceEnv } : { ...traceEnv, ...env };
-    }
+    const env = await this.resolveCommandTraceEnv(request.env, traceOption, options.signal);
 
     return this.client.submit(
       "exec",
@@ -2872,8 +2908,13 @@ export class AdapterDirectClient {
     /** Beachside Cloud sync for this connection's creates, forks and destroys; null when off. */
     readonly cloudSync: CloudSync | null = null,
     builtInTracer: BuiltInTracer | null = null,
+    telemetry?: Telemetry,
+    /** Adapter setup default sandbox lifetime, if configured. */
+    readonly defaultLifetimeSeconds?: number,
+    /** Adapter setup egress allowlist, if configured. */
+    readonly defaultNetworkAllowlist?: readonly string[],
   ) {
-    this.telemetry = new Telemetry(observability, "direct", provider, builtInTracer);
+    this.telemetry = telemetry ?? new Telemetry(observability, "direct", provider, builtInTracer);
     const managers = resourceManagers(this);
     this.snapshots = managers.snapshots;
     this.volumes = managers.volumes;
@@ -3165,7 +3206,7 @@ export class AdapterDirectClient {
             const wantTrace =
               explicitTrace || (request?.trace !== false && this.shouldAutoTraceGuest());
 
-            if (wantTrace) {
+            if (wantTrace && (explicitTrace || !hasUserOtelEnv(request?.env))) {
               if (!this.session.supports.createEnv) {
                 if (explicitTrace) {
                   this.cloudSync?.warnTrace(
@@ -3179,7 +3220,7 @@ export class AdapterDirectClient {
                 const traceEnv = await this.resolveTraceEnv(
                   {
                     sandboxId: registration?.id,
-                    ttlSeconds: request?.lifecycle?.lifetimeSeconds,
+                    ttlSeconds: request?.lifecycle?.lifetimeSeconds ?? this.defaultLifetimeSeconds,
                     networkPolicy,
                     explicit: explicitTrace,
                   },
@@ -3189,9 +3230,7 @@ export class AdapterDirectClient {
                 if (traceEnv) {
                   createRequest = {
                     ...request,
-                    env: explicitTrace
-                      ? { ...request?.env, ...traceEnv }
-                      : { ...traceEnv, ...request?.env },
+                    env: mergeTraceEnv(request?.env, traceEnv, explicitTrace),
                   };
                 }
               }
@@ -3272,7 +3311,18 @@ export class AdapterDirectClient {
     signal?: AbortSignal,
   ): Promise<TraceEnv | null> {
     const explicit = input.explicit ?? true;
-    const networkWarning = restrictedNetworkWarning(input.networkPolicy);
+
+    const endpoints = this.cloudSync
+      ? resolveTraceEndpoints({
+          tracesUrl: this.cloudSync.tracesUrl,
+          cloudUrl: this.cloudSync.cloudUrl,
+        })
+      : null;
+
+    const networkWarning = restrictedNetworkWarning(input.networkPolicy, {
+      allowlist: this.defaultNetworkAllowlist,
+      tracesUrl: endpoints?.baseEndpoint ?? this.cloudSync?.tracesUrl,
+    });
 
     if (networkWarning) {
       if (!explicit) return null;
@@ -3281,12 +3331,11 @@ export class AdapterDirectClient {
 
     if (!this.cloudSync) return null;
 
-    if (!explicit && !(await this.cloudSync.isOrgTracingEnabled(signal))) return null;
+    if (explicit && this.telemetry.hasExternalTracerProvider) {
+      this.telemetry.noteExternalOtelWarning(true);
+    }
 
-    const endpoints = resolveTraceEndpoints({
-      tracesUrl: this.cloudSync.tracesUrl,
-      cloudUrl: this.cloudSync.cloudUrl,
-    });
+    if (!explicit && !(await this.cloudSync.isOrgTracingEnabled(signal))) return null;
 
     if (!endpoints) {
       if (explicit) {
@@ -3673,6 +3722,10 @@ export class AdapterDirectClient {
     if (info.state === "destroyed") throw new BeachsideError("NOT_FOUND", "Sandbox is destroyed");
 
     const box = new AdapterSandbox(this, reference.nativeId, reference);
+
+    if (this.cloudSync && !trackedSandboxRef(box)) {
+      await resolveTrackedSandbox(box, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+    }
 
     this.telemetry.noteSandbox(trackedSandboxRef(box));
 
@@ -4261,6 +4314,11 @@ export class AdapterDirectClient {
     }
   }
 
+  /** Flush queued built-in trace spans (for example inside `ctx.waitUntil(client.flush())`). */
+  async flush(): Promise<void> {
+    await this.telemetry.flushAll();
+  }
+
   async close(options: CloseOptions = {}): Promise<void> {
     const budget = connectionBudget(options, "close");
 
@@ -4362,29 +4420,62 @@ export async function connectDirect<
     "bound" in options ? options.name : options.adapter.name,
   );
 
+  const onTraceWarning =
+    connectOptions.cloud && connectOptions.cloud.onTraceWarning
+      ? connectOptions.cloud.onTraceWarning
+      : undefined;
+
   const builtInTracer = resolveBuiltInTracer(
     connectOptions.cloud,
     connectOptions.tracing,
     sync
       ? (opts) =>
           sync
-            .mintTraceToken(opts?.refresh ? { refresh: true } : undefined)
+            .mintTraceToken({ ttlSeconds: 3600, ...(opts?.refresh && { refresh: true }) })
             .then((minted) =>
               minted ? { token: minted.token, expiresAt: minted.expiresAt } : undefined,
             )
       : undefined,
-    sync ? { isEnabled: () => sync.isOrgTracingEnabled() } : undefined,
+    {
+      ...(sync && { isEnabled: () => sync.isOrgTracingEnabled() }),
+      ...(onTraceWarning && { onWarning: onTraceWarning }),
+    },
   );
+
+  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+  const envTraces =
+    (
+      globalThis as { process?: { env?: Record<string, string | undefined> } }
+    ).process?.env?.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "";
+
+  const explicitCloudTraces =
+    connectOptions.cloud !== false &&
+    (connectOptions.cloud?.traces === true || ["1", "true", "on", "yes", "y"].includes(envTraces));
 
   const telemetry = new Telemetry(
     connectOptions,
     "direct",
     "bound" in options ? options.name : options.adapter.name,
     builtInTracer,
+    onTraceWarning,
+    explicitCloudTraces,
   );
 
+  if (builtInTracer) telemetry.noteExternalOtelWarning();
+
+  const parsedConfig =
+    "bound" in options ? undefined : RequestedConfig.safeParse(options.config).data;
+
+  const defaultLifetimeSeconds =
+    "bound" in options
+      ? options.lifecycle?.lifetimeSeconds
+      : parsedConfig?.lifecycle?.lifetimeSeconds;
+
+  const defaultNetworkAllowlist =
+    "bound" in options ? options.networkAllowlist : parsedConfig?.network?.allow;
+
   if (sync) {
-    const requested = "bound" in options ? options : RequestedConfig.safeParse(options.config).data;
+    const requested = "bound" in options ? options : parsedConfig;
 
     sync.requested = { resources: requested?.resources, region: requested?.region };
   }
@@ -4412,6 +4503,9 @@ export async function connectDirect<
             observability.transfers,
             sync,
             builtInTracer,
+            telemetry,
+            defaultLifetimeSeconds,
+            defaultNetworkAllowlist,
           );
         }
 
@@ -4431,6 +4525,9 @@ export async function connectDirect<
           options.transfers,
           sync,
           builtInTracer,
+          telemetry,
+          defaultLifetimeSeconds,
+          defaultNetworkAllowlist,
         );
       },
       { omitRootOnSuccess: true },
