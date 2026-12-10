@@ -45,6 +45,8 @@ export type CloudSyncOptions = {
   onRetry?: (event: CloudRetryEvent) => void;
   /** Called when an update could not be delivered and is kept to resend with the next cloud call. */
   onPending?: (event: CloudPendingEvent) => void;
+  /** Called when `trace: true` cannot mint an ingest token or runs on a restricted network. */
+  onTraceWarning?: (message: string) => void;
   fetch?: typeof fetch;
 };
 
@@ -127,8 +129,46 @@ export class CloudSync {
     private readonly provider: string,
     private readonly onPending?: (event: CloudPendingEvent) => void,
     private readonly oidc?: OidcMode,
+    private readonly onTraceWarning?: (message: string) => void,
   ) {
     this.oidcState = oidc && !oidc.explicit ? "pending" : "active";
+  }
+
+  /** Report a trace warning without failing the sandbox operation. */
+  warnTrace(message: string): void {
+    try {
+      this.onTraceWarning?.(message);
+    } catch {
+      // A failing callback must not fail the sandbox operation it reports on.
+    }
+  }
+
+  /**
+   * Mints a write-only trace ingest token for a sandbox or command. Returns `null` when implicit
+   * GitHub Actions OIDC auto-detection finds that the workflow is not trusted by Beachside Cloud.
+   */
+  async mintTraceToken(
+    input: { sandboxId?: string; ttlSeconds?: number } = {},
+    signal?: AbortSignal,
+  ) {
+    if (this.oidcState === "disabled") return null;
+
+    if (this.oidc && this.oidcState === "pending") {
+      try {
+        await this.oidc.provider.exchange(signal);
+        this.oidcState = "active";
+      } catch (cause) {
+        if (isGitHubOidcNotTrustedError(cause)) {
+          this.oidcState = "disabled";
+
+          return null;
+        }
+
+        throw cause;
+      }
+    }
+
+    return this.client.mintTraceToken(input, signal ? { signal } : undefined);
   }
 
   /** Held updates, by ref; resent with this connection's next cloud call. */
@@ -361,7 +401,7 @@ export function cloudSync(
       ...(signal && { signal }),
     });
 
-    return new CloudSync(client, provider, option?.onPending);
+    return new CloudSync(client, provider, option?.onPending, undefined, option?.onTraceWarning);
   }
 
   if (option?.githubActionsOidc === false) return null;
@@ -408,7 +448,13 @@ export function cloudSync(
     ...(signal && { signal }),
   });
 
-  return new CloudSync(client, provider, option?.onPending, { provider: oidc, explicit });
+  return new CloudSync(
+    client,
+    provider,
+    option?.onPending,
+    { provider: oidc, explicit },
+    option?.onTraceWarning,
+  );
 }
 
 /**
@@ -446,6 +492,11 @@ function trackedEntry(box: AdapterSandbox): Tracked | undefined {
   const key = identity(box.reference);
 
   return key ? tracked.get(key) : trackedHandles.get(box);
+}
+
+/** The cloud sandbox ref recorded for `box` when created through this client, if any. */
+export function trackedSandboxRef(box: AdapterSandbox): string | undefined {
+  return trackedEntry(box)?.ref;
 }
 
 /** After a confirmed suspend or resume: report it, if the sandbox's record was made here. */
@@ -496,20 +547,20 @@ export async function syncedCreate(
   sync: CloudSync | null | undefined,
   request: { labels?: Record<string, string>; region?: string } | undefined,
   signal: AbortSignal | undefined,
-  create: () => Promise<AdapterSandbox>,
+  create: (registration: CloudRegistration | null) => Promise<AdapterSandbox>,
 ): Promise<AdapterSandbox> {
-  if (!sync) return create();
+  if (!sync) return create(null);
 
   // An abandoned create leaves no record behind.
   if (signal?.aborted)
     throw new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
   const registration = await sync.register(request?.labels, signal);
 
-  if (!registration) return create();
+  if (!registration) return create(null);
   let box: AdapterSandbox;
 
   try {
-    box = await create();
+    box = await create(registration);
   } catch (error) {
     const refused = error instanceof BeachsideError && error.effect === "none";
     await sync.settle(registration, refused ? "failed" : "unknown");

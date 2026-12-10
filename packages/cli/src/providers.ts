@@ -143,6 +143,8 @@ export type ResolvedProfile = {
   setup?: string[];
   /** Named env sets attached to this profile. */
   envSets?: string[];
+  /** Hosted tracing default for this profile. */
+  trace?: boolean;
   /** True when an org profile has personal local credentials bound via `profileCredentials`. */
   hasLocalCredentials?: boolean;
 };
@@ -463,6 +465,7 @@ async function fromProfile(
     ...(selected.version !== undefined && { version: selected.version }),
     ...(profile.setup && { setup: profile.setup }),
     ...(profile.envSets && { envSets: profile.envSets }),
+    ...(profile.trace !== undefined && { trace: profile.trace }),
     ...(selected.hasLocalCredentials && { hasLocalCredentials: true }),
   };
 }

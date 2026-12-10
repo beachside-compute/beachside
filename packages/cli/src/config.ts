@@ -51,6 +51,11 @@ export const ProfileConfig = z
       .array(SetupName)
       .optional()
       .describe("Named env sets every create with this profile attaches"),
+    /** Enable hosted tracing (`--trace`) by default for this profile. */
+    trace: z
+      .boolean()
+      .optional()
+      .describe("Enable hosted tracing (--trace) by default for this profile"),
   })
   .refine((profile) => profile.provider || profile.module, {
     message: "A profile needs a provider or a module",
@@ -323,6 +328,11 @@ export const CliConfig = z.strictObject({
     .boolean()
     .optional()
     .describe("Also read setups from a checkout's .beachside/setup.json"),
+  /** Enable hosted tracing (`--trace`) by default for create and exec. */
+  trace: z
+    .boolean()
+    .optional()
+    .describe("Enable hosted tracing (--trace) by default for create and exec"),
 });
 
 export type CliConfig = z.infer<typeof CliConfig>;

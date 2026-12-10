@@ -137,6 +137,23 @@ References also work in a provider's environment variable, for example `E2B_API_
 
 `limits.maxSandboxes` (or `BEACHSIDE_MAX_SANDBOXES`) caps how many sandboxes the CLI will keep at once. A `create` or `run` over the cap exits 4 before contacting the provider. There is no cap unless you set one. The check is a safety net, not a guarantee: two creates started at the same moment can both pass it.
 
+## Hosted tracing
+
+Pass `--trace` to `beachside create` or `beachside exec` to mint a short-lived, write-only trace ingest token from Beachside Cloud and inject three OpenTelemetry environment variables into the sandbox or command:
+
+- `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.beachside.sh`
+- `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>`
+- `TRACEPARENT=<w3c traceparent>`
+
+Your org token never enters the sandbox. To turn tracing on by default, set `"trace": true` in `beachside.json`, on a profile, or in your org's Defaults in Beachside Cloud. Precedence from highest to lowest is:
+
+1. `--trace` or `--no-trace` on the command line (`--no-trace` turns tracing off for one command)
+2. The selected profile's `trace` setting
+3. Top-level `trace` in `beachside.json`
+4. Your org's Defaults `trace` setting
+
+If Beachside Cloud cannot mint an ingest token (or you are not signed in), the command prints a warning and still runs untraced. If the sandbox uses a restricted network (such as `--network blocked`), the CLI warns that agent spans will be lost unless `otlp.beachside.sh` is allowed.
+
 ## Image builds
 
 E2B and Daytona build an OCI image into a provider template or snapshot before a sandbox can start from it. By default `create --image` and `run --image` use only builds recorded with `beachside image build`, and fail before creating anything otherwise. A profile whose `config.environment` names an OCI image follows the same rule when you pass neither flag. `"images": { "autoBuild": true }` builds a missing image on demand instead, once per reference and profile. Leave it off for agents that run `--image` in a loop unattended: each new reference starts a slow build that may cost money and leaves a provider-side resource.
