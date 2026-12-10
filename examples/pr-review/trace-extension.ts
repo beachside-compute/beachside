@@ -1,7 +1,7 @@
 /**
  * OpenTelemetry Pi extension written into the PR review sandbox (`${OTEL_DIR}/trace-extension.mjs`).
  * When `OTEL_EXPORTER_OTLP_ENDPOINT` is present (injected by Beachside's `trace: true`), it uses
- * `@opentelemetry/sdk-trace` (`BasicTracerProvider` + `BatchSpanProcessor`) and
+ * `@opentelemetry/sdk-trace` (`TracerProvider` + `BatchSpanProcessor`) and
  * `@opentelemetry/exporter-trace-otlp-http` (`OTLPTraceExporter`) to stream `pi.run`, `pi.model`
  * (with `gen_ai.*` model and token usage attributes), and `pi.tool.<name>` spans joined to the
  * enclosing `TRACEPARENT`.
@@ -25,7 +25,10 @@ function extractParentContext() {
 export default function prReviewTracing(pi) {
   if (!endpoint) return;
 
-  const exporter = new OTLPTraceExporter({ timeoutMillis: 5_000 });
+  const exporter = new OTLPTraceExporter({
+    url: \`\${endpoint.replace(/\\/+$/, "")}/v1/traces\`,
+    timeoutMillis: 5_000,
+  });
   const processor = new BatchSpanProcessor({
     exporter,
     scheduledDelayMillis: 5_000,
@@ -52,10 +55,7 @@ export default function prReviewTracing(pi) {
     span.end();
   }
 
-  async function flush() {
-    if (shutDown) return;
-    shutDown = true;
-
+  function closeOpenSpans() {
     if (modelSpan) {
       finishSpan(modelSpan, true);
       modelSpan = null;
@@ -66,17 +66,25 @@ export default function prReviewTracing(pi) {
       finishSpan(runSpan, runFailed);
       runSpan = null;
     }
+  }
+
+  async function flush(shutdown = false) {
+    if (shutDown) return;
+    closeOpenSpans();
 
     try {
-      await provider.forceFlush();
-      await provider.shutdown();
+      if (shutdown) {
+        shutDown = true;
+        await provider.shutdown();
+      } else {
+        await provider.forceFlush();
+      }
     } catch {
       // Never fail a review because telemetry export failed.
     }
   }
 
   pi.on("agent_start", () => {
-    shutDown = false;
     runFailed = false;
     runSpan = tracer.startSpan("pi.run", undefined, rootParentCtx);
     runCtx = trace.setSpan(rootParentCtx, runSpan);
@@ -131,11 +139,11 @@ export default function prReviewTracing(pi) {
   });
 
   pi.on("agent_end", async () => {
-    await flush();
+    await flush(false);
   });
 
   pi.on("session_shutdown", async () => {
-    await flush();
+    await flush(true);
   });
 }
 `;

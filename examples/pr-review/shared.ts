@@ -31,8 +31,10 @@ const NODE_SHA256 = {
   arm64: "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c",
 };
 
+const OTEL_MARKER = OTEL_PACKAGES.map((pkg) => pkg.split("@").at(-1)).join("-");
+
 /** Written last by the install, so a snapshot without it (or with older versions) is reinstalled. */
-export const READY = `${TOOLS}/ready-node${NODE_VERSION}-pi${PI_VERSION}-otel3.1.2`;
+export const READY = `${TOOLS}/ready-node${NODE_VERSION}-pi${PI_VERSION}-otel-${OTEL_MARKER}`;
 
 /**
  * Install steps, each a POSIX `sh` script short enough for Freestyle's five-minute exec limit on

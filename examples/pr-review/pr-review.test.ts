@@ -311,13 +311,14 @@ test("review with trace:true passes trace:true and --extension to Pi, and the ex
       scopeSpans: Array<{
         spans: Array<{
           traceId: string;
+          spanId: string;
           parentSpanId?: string;
           name: string;
           attributes: Array<{
             key: string;
             value: {
               stringValue?: string;
-              intValue?: string;
+              intValue?: string | number;
               doubleValue?: number;
               boolValue?: boolean;
             };
@@ -341,16 +342,21 @@ test("review with trace:true passes trace:true and --extension to Pi, and the ex
     },
   });
 
+  // Keep the temporary extension under the workspace so its bare `@opentelemetry/*` imports resolve.
   const dir = await mkdtemp(join(import.meta.dir, ".tmp-trace-ext-"));
   const extPath = join(dir, "trace-extension.mjs");
   const prevEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
+  const prevTracesEndpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
   const prevHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
+  const prevTracesHeaders = process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS;
   const prevTraceParent = process.env.TRACEPARENT;
 
   try {
     await Bun.write(extPath, traceExtensionSource());
     process.env.OTEL_EXPORTER_OTLP_ENDPOINT = server.url.origin;
+    delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
     process.env.OTEL_EXPORTER_OTLP_HEADERS = "Authorization=Bearer bsi_test_token";
+    delete process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS;
     process.env.TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     type Handler = (...args: unknown[]) => void | Promise<void>;
@@ -382,6 +388,7 @@ test("review with trace:true passes trace:true and --extension to Pi, and the ex
     await handlers.get("tool_execution_start")?.({ toolCallId: "tc-1", toolName: "bash" });
     await handlers.get("tool_execution_end")?.({ toolCallId: "tc-1", isError: false });
     await handlers.get("agent_end")?.({});
+    await handlers.get("session_shutdown")?.({});
 
     expect(received.length).toBeGreaterThanOrEqual(1);
     expect(received[0]!.auth).toBe("Bearer bsi_test_token");
@@ -400,8 +407,8 @@ test("review with trace:true passes trace:true and --extension to Pi, and the ex
     const toolSpan = spans.find((s) => s.name === "pi.tool.bash")!;
 
     expect(runSpan.parentSpanId).toBe("00f067aa0ba902b7");
-    expect(modelSpan.parentSpanId).toBeDefined();
-    expect(toolSpan.parentSpanId).toBe(modelSpan.parentSpanId);
+    expect(modelSpan.parentSpanId).toBe(runSpan.spanId);
+    expect(toolSpan.parentSpanId).toBe(runSpan.spanId);
     expect(modelSpan.attributes).toContainEqual({
       key: "gen_ai.request.model",
       value: { stringValue: "deepseek-r1" },
@@ -418,8 +425,14 @@ test("review with trace:true passes trace:true and --extension to Pi, and the ex
     if (prevEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
     else process.env.OTEL_EXPORTER_OTLP_ENDPOINT = prevEndpoint;
 
+    if (prevTracesEndpoint === undefined) delete process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+    else process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT = prevTracesEndpoint;
+
     if (prevHeaders === undefined) delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
     else process.env.OTEL_EXPORTER_OTLP_HEADERS = prevHeaders;
+
+    if (prevTracesHeaders === undefined) delete process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS;
+    else process.env.OTEL_EXPORTER_OTLP_TRACES_HEADERS = prevTracesHeaders;
 
     if (prevTraceParent === undefined) delete process.env.TRACEPARENT;
     else process.env.TRACEPARENT = prevTraceParent;
