@@ -1,0 +1,73 @@
+---
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import { getCollection, render } from "astro:content";
+
+const entries = (await getCollection("changelog")).sort((a, b) => b.id.localeCompare(a.id));
+const rendered = [];
+
+for (const entry of entries) {
+  rendered.push({ entry, content: await render(entry) });
+}
+---
+
+<StarlightPage
+  frontmatter={{
+    title: "Changelog",
+    description: "User-visible changes to Beachside, newest first.",
+    editUrl: "https://github.com/beachside-compute/beachside/tree/main/apps/docs/src/content/changelog",
+    head: [
+      {
+        tag: "link",
+        attrs: {
+          rel: "alternate",
+          type: "application/rss+xml",
+          title: "Beachside changelog",
+          href: "/changelog/rss.xml",
+        },
+      },
+    ],
+  }}
+>
+  <p>
+    User-visible changes to Beachside, newest first. <a href="/changelog/rss.xml">RSS</a>
+  </p>
+  {
+    rendered.length === 0 ? (
+      <p>No changelog entries yet.</p>
+    ) : (
+      rendered.map(({ entry, content: { Content } }) => (
+        <article>
+          <h2 id={entry.id}>
+            <a href={`#${entry.id}`}>{entry.id}</a>
+            <span>{entry.data.title}</span>
+          </h2>
+          <Content />
+        </article>
+      ))
+    )
+  }
+</StarlightPage>
+
+<style>
+  article {
+    margin-top: 2.5rem;
+  }
+
+  h2 {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  h2 a {
+    font-family: var(--sl-font-mono);
+    font-size: var(--sl-text-sm);
+    font-weight: 500;
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+  }
+
+  h2 a:hover {
+    color: var(--sl-color-text-accent);
+  }
+</style>
