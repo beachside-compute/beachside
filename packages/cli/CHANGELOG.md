@@ -1,5 +1,16 @@
 # @beachside/cli
 
+## 0.31.0
+
+### Minor Changes
+
+- [#395](https://github.com/beachside-compute/beachside/pull/395) [`0470051`](https://github.com/beachside-compute/beachside/commit/0470051335213e1709362e215990bc2bcdf5e2a5) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside token create <name> [--role developer|viewer] [--expires 30|90|365|never]`, `token ls` and `token revoke <id>` manage your Beachside Cloud org's API tokens (`BEACHSIDE_TOKEN` for the SDK and CI) with your `beachside login` session and current org, so you no longer need the dashboard to get one. The new token is shown once; `--json` puts it in `data.token`.
+
+### Patch Changes
+
+- Updated dependencies [[`924e89e`](https://github.com/beachside-compute/beachside/commit/924e89e2a73fbd0709636a56e052933901fcfcd2)]:
+  - beachside@0.28.1
+
 ## 0.30.0
 
 ### Minor Changes
