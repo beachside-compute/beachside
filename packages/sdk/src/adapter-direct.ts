@@ -114,6 +114,7 @@ import {
   activeTraceParent,
   type ObservabilityOptions,
 } from "./observability";
+import { resolveBuiltInTracer, type BuiltInTracer } from "./builtin-tracer";
 import {
   SandboxInfoSchema,
   LifecycleInput,
@@ -2697,8 +2698,9 @@ export class AdapterDirectClient {
     readonly transferPolicy: TransferPolicy = {},
     /** Beachside Cloud sync for this connection's creates, forks and destroys; null when off. */
     readonly cloudSync: CloudSync | null = null,
+    builtInTracer: BuiltInTracer | null = null,
   ) {
-    this.telemetry = new Telemetry(observability, "direct", provider);
+    this.telemetry = new Telemetry(observability, "direct", provider, builtInTracer);
     const managers = resourceManagers(this);
     this.snapshots = managers.snapshots;
     this.volumes = managers.volumes;
@@ -3046,7 +3048,9 @@ export class AdapterDirectClient {
     instrument(this, "recover", this.telemetry, "beachside.operation.recover", {
       effect: "possible",
     });
-    instrument(this, "close", this.telemetry, "beachside.close");
+    instrument(this, "close", this.telemetry, "beachside.close", {
+      afterEnd: () => this.telemetry.dispose(),
+    });
     instrument(this.sandboxes, "create", this.telemetry, "beachside.sandbox.create", {
       effect: "applied",
     });
@@ -4107,14 +4111,18 @@ export async function connectDirect<
     throw new BeachsideError("INVALID_ARGUMENT", "Invalid cleanup configuration", "none");
   const storage = cleanup.data?.storage ?? "require-durable";
 
+  const connectOptions = "bound" in options ? observability : options;
+  const builtInTracer = resolveBuiltInTracer(connectOptions.cloud, connectOptions.tracing);
+
   const telemetry = new Telemetry(
-    "bound" in options ? observability : options,
+    connectOptions,
     "direct",
     "bound" in options ? options.name : options.adapter.name,
+    builtInTracer,
   );
 
   const sync = cloudSync(
-    ("bound" in options ? observability : options).cloud,
+    connectOptions.cloud,
     "bound" in options ? options.name : options.adapter.name,
   );
 
@@ -4124,7 +4132,7 @@ export async function connectDirect<
     sync.requested = { resources: requested?.resources, region: requested?.region };
   }
 
-  const budget = connectionBudget("bound" in options ? observability : options, "connect");
+  const budget = connectionBudget(connectOptions, "connect");
 
   try {
     return await telemetry.run("beachside.connect", async () => {
@@ -4144,6 +4152,7 @@ export async function connectDirect<
           storage,
           observability.transfers,
           sync,
+          builtInTracer,
         );
       }
 
@@ -4162,8 +4171,12 @@ export async function connectDirect<
         storage,
         options.transfers,
         sync,
+        builtInTracer,
       );
     });
+  } catch (error) {
+    builtInTracer?.dispose();
+    throw error;
   } finally {
     budget.dispose();
   }
