@@ -116,6 +116,7 @@ import {
   noteOperation,
   noteRetainedResources,
   activeTraceParent,
+  parseTraceParent,
   type ObservabilityOptions,
 } from "./observability";
 import { resolveBuiltInTracer, type BuiltInTracer } from "./builtin-tracer";
@@ -421,6 +422,32 @@ function disableGuestTraceEnv(existing: Record<string, string> | undefined) {
     OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
     TRACEPARENT: "",
   };
+}
+
+/**
+ * When a caller (such as the CLI) already passed a `TRACEPARENT` from an enclosing span on the
+ * same trace, re-parent it to the active SDK span (e.g. `beachside.exec` or `beachside.process.start`)
+ * so guest spans render as children of the SDK execution span rather than siblings.
+ */
+function refreshActiveTraceParent(
+  env: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  const existing = env?.TRACEPARENT;
+
+  if (!existing) return env;
+
+  const active = activeTraceParent();
+
+  if (!active || active === existing) return env;
+
+  const existingParsed = parseTraceParent(existing);
+  const activeParsed = parseTraceParent(active);
+
+  if (!existingParsed || !activeParsed || existingParsed.traceId !== activeParsed.traceId) {
+    return env;
+  }
+
+  return { ...env, TRACEPARENT: active };
 }
 
 function unsupported(feature: string): never {
@@ -1244,7 +1271,7 @@ export class AdapterSandbox {
           {
             command: input.command,
             cwd: input.cwd,
-            env: commandEnvironment(this.client, this, tracedEnv),
+            env: commandEnvironment(this.client, this, refreshActiveTraceParent(tracedEnv)),
             stdin: "pipe",
             output: { mode: "stream", format: "bytes" },
           },
@@ -1327,12 +1354,13 @@ export class AdapterSandbox {
       const control = processControl(this.client, this.id);
 
       const launch = (tracedEnv: Record<string, string> | undefined) => {
-        const hasEnv = tracedEnv !== undefined || hasSandboxCredentials(this.client, this);
+        const refreshedEnv = refreshActiveTraceParent(tracedEnv);
+        const hasEnv = refreshedEnv !== undefined || hasSandboxCredentials(this.client, this);
 
         return startProcess(
           this.client,
           sandboxInput(this.id, this.reference),
-          hasEnv ? { ...input, env: commandEnvironment(this.client, this, tracedEnv) } : input,
+          hasEnv ? { ...input, env: commandEnvironment(this.client, this, refreshedEnv) } : input,
           options,
           () => control.active,
         ).then((handle) => {
@@ -2050,7 +2078,10 @@ export class AdapterSandbox {
     if (request.maxOutputBytes > max) unsupported("requested output limit");
 
     const traceOption = !Array.isArray(input) && "command" in input ? input.trace : undefined;
-    const env = await this.resolveCommandTraceEnv(request.env, traceOption, options.signal);
+
+    const env = refreshActiveTraceParent(
+      await this.resolveCommandTraceEnv(request.env, traceOption, options.signal),
+    );
 
     return this.client.submit(
       "exec",
@@ -2095,6 +2126,12 @@ export class AdapterSandbox {
         this.client.shouldAutoTraceGuest()
           ? await this.withTraceExec(input, options.signal)
           : input;
+
+      if (!Array.isArray(execution) && "command" in execution && execution.env?.TRACEPARENT) {
+        const refreshed = refreshActiveTraceParent(execution.env);
+
+        if (refreshed !== execution.env) execution = { ...execution, env: refreshed };
+      }
 
       if (hasSandboxCredentials(this.client, this)) {
         const request: ExecInput =

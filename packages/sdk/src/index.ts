@@ -19,8 +19,6 @@ export type {
   ExecOptions,
 } from "./processes";
 
-export { noteBuiltInRootSandboxId, runWithBuiltInRootSpan } from "./builtin-tracer";
-
 export {
   AdapterDirectClient,
   AdapterSandbox,

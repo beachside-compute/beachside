@@ -157,6 +157,8 @@ export const SandboxRecord = z.strictObject({
   region: ObservedSandboxRecord.shape.region,
   /** Pinned config sources and versions used to create this sandbox. */
   config: SandboxConfigRecord.optional(),
+  /** True when the sandbox was created with user-supplied `OTEL_EXPORTER_OTLP_*` env. */
+  customOtel: z.literal(true).optional(),
 });
 
 export type SandboxRecord = z.infer<typeof SandboxRecord>;
