@@ -334,6 +334,14 @@ export class BeachsideError extends Error {
   }
 }
 
+// The shared-chunk bundle renames these classes. Pin the constructor name so a
+// packed import still reports the public name.
+function publishConstructorName(constructor: new (...args: never[]) => Error, name: string) {
+  Object.defineProperty(constructor, "name", { value: name });
+}
+
+publishConstructorName(BeachsideError, "BeachsideError");
+
 export class UnsupportedFeatureError extends BeachsideError {
   constructor(
     readonly feature: string,
@@ -343,6 +351,8 @@ export class UnsupportedFeatureError extends BeachsideError {
     this.name = "UnsupportedFeatureError";
   }
 }
+
+publishConstructorName(UnsupportedFeatureError, "UnsupportedFeatureError");
 
 export class OutcomeUnknownError<
   R extends RecoveryReference = RecoveryReference,
@@ -356,6 +366,8 @@ export class OutcomeUnknownError<
     this.name = "OutcomeUnknownError";
   }
 }
+
+publishConstructorName(OutcomeUnknownError, "OutcomeUnknownError");
 
 export class WaitAbortedError<
   R extends RecoveryReference = RecoveryReference,
@@ -381,6 +393,8 @@ export class WaitAbortedError<
   }
 }
 
+publishConstructorName(WaitAbortedError, "WaitAbortedError");
+
 export class NonzeroExitError extends BeachsideError {
   constructor(readonly result: ExecOutput) {
     super("NONZERO_EXIT", `Command exited with code ${result.exitCode}`, "applied");
@@ -388,12 +402,16 @@ export class NonzeroExitError extends BeachsideError {
   }
 }
 
+publishConstructorName(NonzeroExitError, "NonzeroExitError");
+
 export class NoExitCodeError extends BeachsideError {
   constructor(readonly result: ExecOutput) {
     super("EXIT_STATUS_UNKNOWN", "Execution completed without an exit code", "applied");
     this.name = "NoExitCodeError";
   }
 }
+
+publishConstructorName(NoExitCodeError, "NoExitCodeError");
 
 export function newInvocationKey(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
