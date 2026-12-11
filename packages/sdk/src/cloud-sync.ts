@@ -960,9 +960,7 @@ export function cloudSync(
 
   if (!oidcOptIn) return null;
 
-  const explicit = Boolean(
-    option === true || cloudOption?.githubActionsOidc === true || org || cloudEnvOptIn,
-  );
+  const explicit = oidcOptIn;
 
   if (!isGitHubActionsOidcAvailable(env)) {
     if (cloudOption?.githubActionsOidc === true || org)
@@ -977,9 +975,6 @@ export function cloudSync(
   }
 
   const url = cloudOrigin(cloudOption?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
-
-  // Never implicitly send GitHub OIDC tokens to custom/non-default hosts without explicit opt-in.
-  if (!explicit && url !== new URL(DEFAULT_CLOUD_URL).origin) return null;
 
   const { retries, timeoutMs } = validateRetryOptions();
 

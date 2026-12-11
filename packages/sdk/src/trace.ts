@@ -1,5 +1,4 @@
 import { context, trace } from "@opentelemetry/api";
-import { z } from "zod";
 
 /** Where the CLI signs in and the SDK sends records unless told otherwise. */
 export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
@@ -217,11 +216,11 @@ export function mergeTraceEnv<V>(
   if (traceEnv.OTEL_RESOURCE_ATTRIBUTES) {
     if (Object.hasOwn(callerEnv, "OTEL_RESOURCE_ATTRIBUTES")) {
       const existing = callerEnv.OTEL_RESOURCE_ATTRIBUTES;
-      const parsedExisting = z.string().safeParse(existing);
 
-      if (parsedExisting.success) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Generic caller env values may be strings or structured env descriptors; only string values can be comma-merged.
+      if (typeof existing === "string") {
         merged.OTEL_RESOURCE_ATTRIBUTES = mergeResourceAttributes(
-          parsedExisting.data,
+          existing,
           traceEnv.OTEL_RESOURCE_ATTRIBUTES,
         );
       } else if (existing === undefined) {

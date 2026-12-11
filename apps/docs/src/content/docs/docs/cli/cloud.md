@@ -47,7 +47,7 @@ In GitHub Actions jobs with `permissions: { id-token: write }`, set `BEACHSIDE_C
 - Sandboxes created by the job appear in your org's fleet with workflow and run provenance.
 - `beachside create --grant <integration>` uses your org's hosted broker, scoped strictly to the integrations approved on that workflow policy.
 - No `BEACHSIDE_TOKEN` secret or `beachside login` session is needed. If your repository is linked to more than one org, set `BEACHSIDE_ORG` to the org slug or id.
-- **Explicit opt-in only.** `permissions: { id-token: write }` alone never requests a GitHub OIDC token or contacts Beachside Cloud, so workflows that enable `id-token: write` for npm provenance, cosign, or cloud deploys are unaffected unless you opt in with `BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`, `"state": { "kind": "cloud" }`, or `--broker cloud` (in the SDK: `BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`, `cloud: true`, or `cloud: { ... }`). When opted in, an untrusted workflow fails loudly so misconfiguration is immediately visible.
+- **Explicit opt-in only.** `permissions: { id-token: write }` alone never requests a GitHub OIDC token or contacts Beachside Cloud, so workflows that enable `id-token: write` for npm provenance, cosign, or cloud deploys are unaffected unless you opt in. Set `BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`, or `"state": { "kind": "cloud" }` to opt in for fleet state, traces, and grants; `--broker cloud` opts in for credential grants only (in the SDK: `BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`, `cloud: true`, or `cloud: { ... }`). When opted in, an untrusted workflow fails loudly so misconfiguration is immediately visible.
 
 ### Static org API token
 

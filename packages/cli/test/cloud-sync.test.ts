@@ -727,6 +727,15 @@ test("GitHub Actions OIDC never auto-sends tokens to custom BEACHSIDE_CLOUD_URL,
   expect(missingOidc.code).not.toBe(0);
   expect(missingOidc.stderr).toContain("BEACHSIDE_ORG");
 
+  // BEACHSIDE_CLOUD=1 in GitHub Actions without id-token: write fails loudly with an actionable hint.
+  const missingOidcInActions = await cli(["ls"], {
+    BEACHSIDE_CLOUD: "1",
+    GITHUB_ACTIONS: "true",
+  });
+
+  expect(missingOidcInActions.code).not.toBe(0);
+  expect(missingOidcInActions.stderr).toContain("id-token: write");
+
   // BEACHSIDE_CLOUD_REPORTING=0 skips OIDC completely.
   seen = [];
   oidcExchangeResult = "ok";

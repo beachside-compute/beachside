@@ -170,6 +170,13 @@ export async function resolveCloudAuth(
         "set BEACHSIDE_TOKEN, run `beachside login`, or add `permissions: { id-token: write }` in GitHub Actions",
       );
 
+    if (cloudEnvOptIn && env.GITHUB_ACTIONS && env.GITHUB_ACTIONS !== "false")
+      throw new CliError(
+        "UNAUTHENTICATED",
+        "BEACHSIDE_CLOUD is enabled in GitHub Actions, but GitHub Actions OIDC variables are not available",
+        "set BEACHSIDE_TOKEN, run `beachside login`, or add `permissions: { id-token: write }` in GitHub Actions",
+      );
+
     return null;
   }
 
