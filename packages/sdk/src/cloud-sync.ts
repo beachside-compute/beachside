@@ -1030,13 +1030,13 @@ function cloudPrecheckError(
 
   if (error.errorCode === "sandbox_limit")
     return new BeachsideError(
-      "FORBIDDEN",
+      "LIMIT_REACHED",
       error.detail ?? "Org sandbox limit reached (limits.maxSandboxes)",
       "none",
     );
 
   return new BeachsideError(
-    "OPERATION_FAILED",
+    "CLOUD_REFUSED",
     `Beachside Cloud refused ${action === "register" ? "the sandbox" : action}${name ? ` (${name})` : ""} (${cloudCause(error)})`,
     "none",
   );

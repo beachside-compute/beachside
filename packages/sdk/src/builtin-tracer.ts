@@ -5,6 +5,7 @@ import {
   SpanKind,
   SpanStatusCode,
   TraceFlags,
+  createContextKey,
   trace,
   type AttributeValue,
   type Attributes,
@@ -132,6 +133,26 @@ export interface BuiltInTracesConfig {
   token?: string;
   onTraceWarning?: (message: string) => void;
   fetch?: typeof fetch;
+}
+
+interface BuiltInTraceScope {
+  traceId: string;
+  defaultSandboxId?: string;
+  token?: string;
+}
+
+interface QueuedOtlpSpan {
+  span: OtlpSpan;
+  scope?: BuiltInTraceScope;
+}
+
+const TRACE_SCOPE_KEY = createContextKey("beachside.builtin.traceScope");
+
+function activeTraceScope(ctx?: Context): BuiltInTraceScope | undefined {
+  // SAFETY: This private context key is set only by BuiltInTracer with a BuiltInTraceScope.
+  return (ctx ?? activeBuiltInContext())?.getValue(TRACE_SCOPE_KEY) as
+    | BuiltInTraceScope
+    | undefined;
 }
 
 const builtInContextStorage = new AsyncLocalStorage<Context>();
@@ -599,7 +620,7 @@ export class BuiltInTracer {
   private readonly flushIntervalMs: number;
   private readonly timeoutMs: number;
   private readonly activeSpans = new Set<BuiltInSpan>();
-  private readonly queue: OtlpSpan[] = [];
+  private readonly queue: QueuedOtlpSpan[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private inFlight: Promise<void> | undefined;
   private pendingFlush = false;
@@ -643,26 +664,53 @@ export class BuiltInTracer {
     return Boolean(sc && trace.isSpanContextValid(sc));
   }
 
-  /** Update the bearer token used for subsequent OTLP exports. */
+  /**
+   * Update the bearer token used for subsequent OTLP exports. When called inside an active
+   * `runSpan` trace, updates only that trace's token without affecting other traces' queued spans.
+   */
   setToken(token: string): void {
+    const scope = activeTraceScope();
+
+    if (scope) {
+      scope.token = token;
+
+      return;
+    }
+
     this.token = token;
     this.tokenExpiresAtMs = undefined;
   }
 
-  /** Stamp `beachside.sandbox.id` onto all open spans, queued spans missing it, and future spans on this tracer. */
+  /**
+   * Stamp `beachside.sandbox.id` onto open spans, queued spans missing it, and future spans.
+   * When called inside an active `runSpan` trace, only spans belonging to that trace are stamped.
+   */
   stampSandboxId(sandboxId: string): void {
     if (!/^sbx_[0-9a-zA-Z_-]{16,32}$/.test(sandboxId)) return;
-    this.defaultSandboxId = sandboxId;
+
+    const scope = activeTraceScope();
+
+    if (scope) {
+      scope.defaultSandboxId = sandboxId;
+    } else {
+      this.defaultSandboxId = sandboxId;
+    }
+
+    const targetTraceId = scope?.traceId;
 
     for (const span of this.activeSpans) {
+      if (targetTraceId && span.spanContext().traceId !== targetTraceId) continue;
+
       if (span.isRecording() && !span.hasAttribute("beachside.sandbox.id")) {
         span.setAttribute("beachside.sandbox.id", sandboxId);
       }
     }
 
-    for (const span of this.queue) {
-      if (!span.attributes.some((attr) => attr.key === "beachside.sandbox.id")) {
-        span.attributes.push({
+    for (const entry of this.queue) {
+      if (targetTraceId && entry.span.traceId !== targetTraceId) continue;
+
+      if (!entry.span.attributes.some((attr) => attr.key === "beachside.sandbox.id")) {
+        entry.span.attributes.push({
           key: "beachside.sandbox.id",
           value: { stringValue: sandboxId },
         });
@@ -672,8 +720,8 @@ export class BuiltInTracer {
 
   /**
    * Run `fn` inside a span on this tracer, propagating its context to nested SDK calls and guest
-   * `TRACEPARENT`. When called outside an active span, flushes bounded before returning and
-   * restores `defaultSandboxId` so a shared process-level tracer can run sequential root traces.
+   * `TRACEPARENT`. Per-trace `sandboxId` and `token` are isolated to the active trace context so
+   * sequential or concurrent root traces on a shared tracer never cross-contaminate.
    */
   async runSpan<T>(
     name: string,
@@ -685,20 +733,24 @@ export class BuiltInTracer {
         ? options.sandboxId
         : undefined;
 
-    if (options.token) this.setToken(options.token);
-
     const parentCtx = activeBuiltInContext();
     const parentSc = parentCtx ? trace.getSpanContext(parentCtx) : undefined;
     const isNested = Boolean(parentSc && trace.isSpanContextValid(parentSc));
+    const parentScope = isNested ? activeTraceScope(parentCtx) : undefined;
 
-    const prevDefaultSandboxId = this.defaultSandboxId;
+    const scope: BuiltInTraceScope = parentScope ?? {
+      traceId: parentSc?.traceId ?? "",
+      defaultSandboxId: safeSandboxId,
+      token: options.token,
+    };
 
-    if (safeSandboxId) {
-      if (isNested) this.stampSandboxId(safeSandboxId);
-      else this.defaultSandboxId = safeSandboxId;
+    if (parentScope) {
+      if (options.token) parentScope.token = options.token;
+
+      if (safeSandboxId) this.stampSandboxId(safeSandboxId);
     }
 
-    const span = this.startSpan(
+    const span = this.startSpanWithScope(
       name,
       {
         kind: options.kind ?? SpanKind.CLIENT,
@@ -709,11 +761,18 @@ export class BuiltInTracer {
         },
       },
       parentCtx ?? ROOT_CONTEXT,
+      scope,
     );
 
     const sc = span.spanContext();
+
+    if (!scope.traceId) scope.traceId = sc.traceId;
+
     const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
-    const childCtx = trace.setSpan(parentCtx ?? ROOT_CONTEXT, span);
+
+    const childCtx = trace
+      .setSpan(parentCtx ?? ROOT_CONTEXT, span)
+      .setValue(TRACE_SCOPE_KEY, scope);
 
     try {
       const result = await withBuiltInContext(childCtx, () => fn(span, traceparent));
@@ -731,7 +790,6 @@ export class BuiltInTracer {
 
       if (!isNested) {
         await this.flushBounded(options.flushTimeoutMs ?? 500);
-        this.defaultSandboxId = prevDefaultSandboxId;
       }
     }
   }
@@ -745,6 +803,15 @@ export class BuiltInTracer {
   }
 
   startSpan(name: string, options: SpanOptions = {}, parent?: Context): Span {
+    return this.startSpanWithScope(name, options, parent, activeTraceScope(parent));
+  }
+
+  private startSpanWithScope(
+    name: string,
+    options: SpanOptions,
+    parent: Context | undefined,
+    scope: BuiltInTraceScope | undefined,
+  ): Span {
     const parentSpanContext = parent ? trace.getSpanContext(parent) : undefined;
 
     const span = new BuiltInSpan(
@@ -752,7 +819,7 @@ export class BuiltInTracer {
       options,
       parentSpanContext,
       (record) => {
-        this.enqueue(record);
+        this.enqueue(record, scope);
       },
       (finished) => {
         this.activeSpans.delete(finished);
@@ -869,21 +936,20 @@ export class BuiltInTracer {
     else untrackPendingTracer(this);
   }
 
-  private enqueue(span: OtlpSpan): void {
+  private enqueue(span: OtlpSpan, scope?: BuiltInTraceScope): void {
     if (this.disposed) return;
 
-    if (
-      this.defaultSandboxId &&
-      !span.attributes.some((attr) => attr.key === "beachside.sandbox.id")
-    ) {
+    const defaultSandboxId = scope?.defaultSandboxId ?? this.defaultSandboxId;
+
+    if (defaultSandboxId && !span.attributes.some((attr) => attr.key === "beachside.sandbox.id")) {
       span.attributes.push({
         key: "beachside.sandbox.id",
-        value: { stringValue: this.defaultSandboxId },
+        value: { stringValue: defaultSandboxId },
       });
     }
 
     if (this.queue.length >= MAX_QUEUE_SIZE) this.queue.shift();
-    this.queue.push(span);
+    this.queue.push({ span, scope });
     trackPendingTracer(this);
 
     if (this.queue.length >= this.batchSize) {
@@ -992,28 +1058,60 @@ export class BuiltInTracer {
     let progressed = false;
 
     while (this.queue.length > 0) {
-      const token = await this.ensureToken();
+      const headToken = this.queue[0]!.scope?.token;
+      let token: string | undefined;
+      let fromScope = false;
 
-      if (!token) {
-        if (this.resolveTokenFn) {
-          this.warnOnce(
-            "token_unavailable",
-            "Beachside trace export skipped: could not obtain a trace ingest token.",
-          );
+      if (headToken) {
+        token = headToken;
+        fromScope = true;
+      } else {
+        token = await this.ensureToken();
+
+        if (!token) {
+          if (this.resolveTokenFn) {
+            this.warnOnce(
+              "token_unavailable",
+              "Beachside trace export skipped: could not obtain a trace ingest token.",
+            );
+          }
+
+          const firstScoped = this.queue.find((entry) => entry.scope?.token);
+
+          if (firstScoped?.scope?.token) {
+            token = firstScoped.scope.token;
+            fromScope = true;
+          } else {
+            return progressed;
+          }
         }
-
-        return progressed;
       }
 
-      progressed = true;
+      const batch: OtlpSpan[] = [];
+      const remaining: QueuedOtlpSpan[] = [];
 
-      const batch = this.queue.splice(0, this.batchSize);
+      for (const entry of this.queue) {
+        const matches = fromScope ? entry.scope?.token === token : !entry.scope?.token;
+
+        if (matches && batch.length < this.batchSize) {
+          batch.push(entry.span);
+        } else {
+          remaining.push(entry);
+        }
+      }
+
+      this.queue.length = 0;
+      this.queue.push(...remaining);
+
+      if (batch.length === 0) continue;
+
+      progressed = true;
 
       try {
         const body = JSON.stringify(this.buildPayload(batch));
         let response = await this.postBatch(body, token);
 
-        if (response.status === 401 && this.resolveTokenFn) {
+        if (response.status === 401 && !fromScope && this.resolveTokenFn) {
           await response.body?.cancel?.().catch(() => undefined);
           this.token = undefined;
           this.tokenExpiresAtMs = undefined;

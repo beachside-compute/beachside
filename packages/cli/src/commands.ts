@@ -2501,7 +2501,10 @@ export async function adoptCommand(session: Session, flags: Flags): Promise<numb
     );
 
   // Reopen first so a destroyed or unreachable sandbox never gets a record.
-  const box = await client.sandboxes.get(listed.reference, { signal: session.ctx.signal });
+  const box = await client.sandboxes.get(listed.reference, {
+    signal: session.ctx.signal,
+    cloud: false,
+  });
 
   const record: Omit<SandboxRecord, "name"> = {
     format: 1,

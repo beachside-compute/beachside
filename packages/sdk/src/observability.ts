@@ -142,6 +142,8 @@ const codes = new Set([
   "UNAVAILABLE",
   "UNAUTHENTICATED",
   "FORBIDDEN",
+  "CLOUD_REFUSED",
+  "LIMIT_REACHED",
   "CONFLICT",
   "NOT_FOUND",
   "CAPACITY",

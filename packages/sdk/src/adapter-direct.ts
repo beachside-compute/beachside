@@ -92,8 +92,8 @@ import {
   generateTraceParent,
   hasUserOtelEnv,
   mergeTraceEnv,
-  parseTraceEnvValue,
   resolveTraceEndpoints,
+  resolveTracePolicy,
   restrictedNetworkWarning,
   type TraceEnv,
 } from "./trace";
@@ -4550,8 +4550,25 @@ export async function connectDirect<
 
   const onTraceWarning = cloudOption?.onTraceWarning;
 
+  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+  const processEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+    .process?.env;
+
+  const tracePolicy =
+    connectOptions.cloud === false
+      ? null
+      : resolveTracePolicy({
+          flag: cloudOption?.trace ?? cloudOption?.traces,
+          flagReason: "cloud.trace",
+          env: processEnv,
+          ...(cliSession?.trace !== undefined && { configTrace: cliSession.trace }),
+          signedIn: true,
+          cloudUrl: cloudOption?.url ?? sync?.cloudUrl,
+          tracesUrl: cloudOption?.tracesUrl?.trim() || undefined,
+        });
+
   const injectedTracer =
-    connectOptions.cloud !== false &&
+    tracePolicy?.enabled &&
     connectOptions.tracing !== false &&
     !(connectOptions.tracing && connectOptions.tracing.tracerProvider)
       ? cloudOption?.tracer
@@ -4586,17 +4603,7 @@ export async function connectDirect<
     );
 
   const ownsBuiltInTracer = builtInTracer !== null && !injectedTracer;
-
-  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
-  const envTraces = (globalThis as { process?: { env?: Record<string, string | undefined> } })
-    .process?.env?.BEACHSIDE_TRACES;
-
-  const explicitCloudTraces =
-    connectOptions.cloud !== false &&
-    ((cloudOption?.trace ?? cloudOption?.traces) === true ||
-      ((cloudOption?.trace ?? cloudOption?.traces) === undefined &&
-        (parseTraceEnvValue(envTraces) === true ||
-          (parseTraceEnvValue(envTraces) === undefined && cliSession?.trace === true))));
+  const explicitCloudTraces = Boolean(tracePolicy?.explicit);
 
   const telemetry = new Telemetry(
     connectOptions,
