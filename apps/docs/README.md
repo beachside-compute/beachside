@@ -38,7 +38,7 @@ after a deployment. Use PNG for email and SVG for vector uses.
 
 The public docs focus on the SDK: getting started, agent prompts, everyday guides,
 provider setup and tested support, adapter authoring, and TypeScript reference.
-The landing page is maintained separately in `src/pages/index.astro`.
+The homepage and `/alternate` share `src/components/landing/Landing.astro`. The alternate uses an animated terminal hero. The previous homepage remains at `/alternate-2`. All three routes are static and canonicalize to `/`. Share the URLs directly for comparisons.
 
 Docs pages link to their Markdown source under **Other formats** on desktop or
 in the footer when the desktop table of contents is hidden. The page metadata

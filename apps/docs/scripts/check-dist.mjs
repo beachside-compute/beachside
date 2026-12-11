@@ -6,6 +6,8 @@ const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 
 for (const relative of [
   "index.html",
+  "alternate/index.html",
+  "alternate-2/index.html",
   "docs/index.html",
   "404.html",
   "pagefind/pagefind.js",

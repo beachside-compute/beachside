@@ -1,0 +1,2282 @@
+---
+import sdkPackage from "../../../../packages/sdk/package.json";
+import cliPackage from "../../../../packages/cli/package.json";
+import Logo from "../components/Logo.astro";
+import MadeIn from "../components/MadeIn.astro";
+import ThemeToggle from "../components/ThemeToggle.astro";
+import "../styles/tokens.css";
+import supportMatrix from "../content/docs/docs/providers/support.md?raw";
+
+const title = "Beachside | One CLI. Every sandbox.";
+
+const description =
+  "Beachside is an open source CLI and TypeScript SDK for sandboxes on boxd, Freestyle, Daytona, E2B, Archil, Upstash Box and Render, with experimental adapters and a public adapter API for other providers.";
+
+const fonts =
+  "https://fonts.googleapis.com/css2?family=Unbounded:wght@500;700;800&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&display=swap";
+
+const github = "https://github.com/beachside-compute/beachside";
+
+// The Beachside Cloud waitlist lives on beachsidecompute.com; each link says where on this page it was.
+// With JavaScript the links open the signup dialog instead, which posts to the same endpoint.
+const waitlist = (spot: string) =>
+  `https://beachsidecompute.com/beta/?utm_source=beachside.run&utm_medium=referral&utm_campaign=oss_home&utm_content=${spot}#join`;
+
+const signupEndpoint = "https://beachsidecompute.com/api/beta-signup";
+
+const providers = ["boxd", "daytona", "e2b", "vercel"];
+
+const install = `npm install beachside @beachside/${providers[0]}`;
+
+const cliInstall = "npm install -g @beachside/cli";
+
+const skillInstall = "beachside skill setup";
+
+// Hero terminal sessions. Output is what the CLI prints today; keep it in step with packages/cli.
+type CliLine = { cmd: string } | { out: string } | { note: string } | { blank: true };
+
+const cliSessions: { id: string; label: string; done: string; via: string; lines: CliLine[] }[] = [
+  {
+    id: "basics",
+    label: "Basics",
+    done: "exit 0 · sandbox removed",
+    via: "via boxd",
+    lines: [
+      { cmd: "export BOXD_API_KEY=… BOXD_ORG=…" },
+      { cmd: "beachside init boxd" },
+      {
+        out: [
+          "created profile boxd (default) in /Users/you/.config/beachside/beachside.json",
+          "  credentials.apiKey         env:BOXD_API_KEY",
+          "key          accepted",
+          "next: beachside create --name web",
+        ].join("\n"),
+      },
+      { blank: true },
+      { cmd: "beachside create --name web" },
+      { out: "web" },
+      { cmd: "beachside cp ./app.py web:/tmp/app.py" },
+      { cmd: "beachside exec web -- python3 /tmp/app.py" },
+      { out: "hello from boxd" },
+      { cmd: "beachside rm web" },
+      { out: "web" },
+    ],
+  },
+  {
+    id: "with",
+    label: "Rex or Herdr",
+    done: "exit 0 · on your tailnet",
+    via: "via boxd",
+    lines: [
+      { cmd: "export TAILSCALE_AUTH_KEY=tskey-auth-…" },
+      { cmd: "beachside create --name agents --ttl 8h --with herdr" },
+      { note: "herdr: putting beachside-agents on your tailnet with Tailscale SSH" },
+      {
+        out: [
+          "agents",
+          "herdr     hc machine add boxd@beachside-agents.tail1234.ts.net --temp --install --name agents  (adds it to the Herdr app)",
+        ].join("\n"),
+      },
+      { cmd: "beachside create --name rex --ttl 8h --with rex" },
+      { note: "rex: installing in beachside-rex\nrex: waiting for its https certificate (up to a minute)" },
+      { out: "rex\nrex       https://beachside-rex.tail1234.ts.net  (in Rex: Add Remote Host…)" },
+    ],
+  },
+];
+
+// Feature counts come from the generated support matrix: every row a provider doesn't mark "Not supported".
+function featureCounts(markdown: string): Map<string, number> {
+  const section = markdown.slice(markdown.indexOf("## What has been tested live"));
+
+  const rows = section
+    .split("\n")
+    .filter((line) => line.startsWith("|") && !/^\|\s*-/.test(line))
+    .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
+
+  const [header, ...features] = rows;
+
+  const counts = new Map<string, number>();
+
+  header?.slice(1).forEach((name, column) => {
+    counts.set(name, features.filter((cells) => cells[column + 1] && cells[column + 1] !== "Not supported").length);
+  });
+
+  return counts;
+}
+
+const counts = featureCounts(supportMatrix);
+
+const providerCards: { name: string; href: string; features?: number }[] = [
+  { name: "boxd", href: "/docs/providers/boxd/", features: counts.get("boxd") },
+  { name: "Archil", href: "/docs/providers/archil/", features: counts.get("Archil") },
+  { name: "Freestyle", href: "/docs/providers/freestyle/", features: counts.get("Freestyle") },
+  { name: "Daytona", href: "/docs/providers/daytona/", features: counts.get("Daytona") },
+  { name: "E2B", href: "/docs/providers/e2b/", features: counts.get("E2B") },
+  { name: "Upstash Box", href: "/docs/providers/upstash-box/", features: counts.get("Upstash Box") },
+  { name: "Render", href: "/docs/providers/render/", features: counts.get("Render") },
+  { name: "Vercel Sandbox", href: "/docs/providers/vercel/" },
+  { name: "Boat", href: "/docs/providers/boat/" },
+  { name: "exe.dev", href: "/docs/providers/exe-dev/" },
+  { name: "Modal", href: "/docs/providers/support/" },
+];
+
+// A supported provider missing from the matrix would silently show as experimental; fail the build instead.
+for (const name of ["boxd", "Archil", "Freestyle", "Daytona", "E2B", "Upstash Box", "Render"])
+  if (!counts.get(name)) throw new Error(`No feature count for ${name} in providers/support.md`);
+
+const roadmap: [string, string, boolean?][] = [
+  ["Orca support", "Orca workspaces in a sandbox"],
+  ["Pi extension and Pi durable support", "One sandbox per Pi session"],
+  ["Artifact handling", "Get files back from your agents"],
+  ["Credential brokers and a secrets proxy", "Keep real keys out of the sandbox", true],
+  ["Protected, shareable URLs", "Behind a reverse proxy"],
+  ["Config and env syncing", "The same setup in every sandbox", true],
+  ["Workspace and config backups", "Save and restore your workspace"],
+  ["Agent inboxes and message boards", "For swarms and coordinating across bots", true],
+  ["Persistent memory service", "Memory that outlives a session"],
+  ["Webhook trigger gateway", "Start agents from events"],
+  ["More recipes", "Step-by-step setups for more agents and workflows"],
+  ["More providers", "DigitalOcean MicroVM, Fly Sprites, and more!"],
+];
+
+const sunBands = [
+  [5, "var(--sb-coral)"],
+  [3, "#FF6A7F"],
+  [2, "var(--sb-pink)"],
+  [1.4, "#C85BD0"],
+  [1, "var(--sb-lav)"],
+];
+
+const year = new Date().getFullYear();
+---
+
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content={description} />
+    <link rel="canonical" href="https://beachside.run/" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href={fonts} />
+    <title>{title}</title>
+    <script is:inline>
+      // Same resolution as Starlight's ThemeProvider, applied before paint.
+      (() => {
+        let stored = null;
+
+        try {
+          stored = localStorage.getItem("starlight-theme");
+        } catch {}
+
+        const theme =
+          stored === "light" || stored === "dark"
+            ? stored
+            : matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+
+        document.documentElement.dataset.theme = theme;
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-row">
+        <a class="home" href="/" aria-label="Beachside home"><Logo /></a>
+        <div class="search-slot">
+          <a class="search" href="/docs/?search" aria-keyshortcuts="Meta+K Control+K">
+            <span class="search-label">Search the docs</span>
+            <kbd>⌘K</kbd>
+          </a>
+        </div>
+        <nav class="nav" aria-label="Main">
+          <a class="nav-link wide-only" href="/docs/">Docs</a>
+          <a class="nav-link wide-only" href="/docs/cli/">CLI</a>
+          <a class="nav-link wide-only" href="/docs/recipes/">Recipes</a>
+          <a class="nav-link wide-only" href={github}>GitHub</a>
+          <a class="nav-beta" href={waitlist("nav")} data-waitlist="nav">Cloud beta</a>
+          <ThemeToggle />
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero" id="hero">
+        <div class="hero-grid wrap">
+          <div class="hero-copy">
+            <div class="eyebrow"><span></span>Open source sandbox CLI</div>
+            <h1>One CLI.<br />Every <span class="accent-word">sandbox.</span></h1>
+            <p class="lede">
+              Create, run code in and tear down sandboxes on boxd, Freestyle, Daytona and others, straight from your shell.
+              Give your coding agent machines of its own, launch Herdr or Rex in them, and use one provider or many with the same commands.
+            </p>
+            <div class="cta-stack">
+              <div class="hero-install">
+                <span class="install-label">Install the CLI and teach your agent to use it</span>
+                <button
+                  class="npm npm-multi"
+                  type="button"
+                  data-copy={`${cliInstall}\n${skillInstall}`}
+                  aria-label={`Copy ${cliInstall} and ${skillInstall}`}
+                >
+                  <span class="npm-lines">
+                    <span><span class="prompt">$ </span>{cliInstall}</span>
+                    <span><span class="prompt">$ </span>{skillInstall}</span>
+                  </span>
+                  <span class="npm-state" data-copy-label>copy</span>
+                </button>
+              </div>
+              <div class="ctas">
+                <a class="btn btn-primary" href="/docs/cli/">Get started →</a>
+                <a class="btn btn-secondary" href="/docs/recipes/">Run an agent →</a>
+              </div>
+              <span class="release-note">
+                v{cliPackage.version} on npm · Apache-2.0 · <a href="/docs/agents/skills/">Agent skills</a>
+              </span>
+            </div>
+          </div>
+
+          <div class="hero-art">
+            <div class="sun-frame" aria-hidden="true">
+              <div class="sun" data-motion>
+                {sunBands.map(([flex, color]) => <div style={`flex:${flex};background:${color}`} />)}
+              </div>
+              <svg class="palm" viewBox="0 0 200 300">
+                <path d="M92 300 C96 230 104 150 114 72 L122 74 C114 150 108 230 106 300 Z"></path>
+                <path d="M118 70 C150 50 190 60 200 100 C180 78 150 72 118 74 Z"></path>
+                <path d="M118 70 C85 48 40 55 20 95 C45 72 85 70 118 76 Z"></path>
+                <path d="M118 70 C135 35 165 20 190 30 C160 35 138 50 120 74 Z"></path>
+                <path d="M118 70 C100 30 70 15 42 22 C72 30 98 48 116 74 Z"></path>
+                <path d="M118 72 C145 80 170 110 175 145 C160 115 140 95 116 78 Z"></path>
+                <path d="M118 72 C90 82 65 110 58 142 C75 112 95 95 120 78 Z"></path>
+                <circle cx="113" cy="82" r="5"></circle>
+                <circle cx="123" cy="84" r="5"></circle>
+              </svg>
+            </div>
+
+            <div class="code-card hero-code cli-term" data-cli-sessions={JSON.stringify(cliSessions)}>
+              <div class="code-bar">
+                <span class="dot" style="background:var(--sb-pink)"></span>
+                <span class="dot" style="background:var(--sb-coral)"></span>
+                <span class="dot" style="background:var(--sb-aqua)"></span>
+                <span class="file">zsh — beachside</span>
+                <div class="provider-tabs" role="group" aria-label="Example">
+                  {
+                    cliSessions.map(({ id, label }, index) => (
+                      <button type="button" data-cli-session={id} aria-pressed={index === 0 ? "true" : "false"}>
+                        {label}
+                      </button>
+                    ))
+                  }
+                </div>
+              </div>
+              <pre class="code cli-screen" aria-label="Example: set up a provider, then create a sandbox, run a script in it and remove it"><code data-cli-screen>{
+                cliSessions[0].lines.map((line) =>
+                  "cmd" in line ? (
+                    <span class="cli-line"><span class="prompt">$ </span>{line.cmd}{"\n"}</span>
+                  ) : "out" in line ? (
+                    <span class="cli-line cli-out">{line.out}{"\n"}</span>
+                  ) : "note" in line ? (
+                    <span class="cli-line cli-note">{line.note}{"\n"}</span>
+                  ) : (
+                    <span class="cli-line">{"\n"}</span>
+                  ),
+                )
+              }</code></pre>
+              <div class="code-status" aria-live="polite">
+                <span class="status-dot" data-cli-dot style="background:var(--sb-aqua)"></span>
+                <span class="status-text" data-cli-status>{cliSessions[0].done}</span>
+                <span class="status-time" data-cli-time>{cliSessions[0].via}</span>
+              </div>
+            </div>
+
+            <div class="flare" data-flare aria-hidden="true">
+              <div class="flare-core"></div>
+              <div class="flare-streak"></div>
+              <div class="ghost ghost-1"></div>
+              <div class="ghost ghost-2"></div>
+              <div class="ghost ghost-3"></div>
+              <div class="ghost ghost-4"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="providers" id="providers">
+        <div class="wrap providers-inner">
+          <h2>Runs on the providers <span>you already use.</span></h2>
+          <p class="section-lede">Use one, use many. The same commands and the same SDK on each, with your account and your keys.</p>
+          <ul class="provider-cards">
+            {
+              providerCards.map(({ name, href, features }) => (
+                <li class:list={["provider-card", { experimental: features === undefined }]}>
+                  <a href={href}>
+                    <b>{name}</b>
+                    <span>{features === undefined ? "experimental" : `${features} features supported`}</span>
+                  </a>
+                </li>
+              ))
+            }
+            <li class="provider-card experimental">
+              <a href="/docs/guides/write-an-adapter/">
+                <b>Your own</b>
+                <span>with defineAdapter</span>
+              </a>
+            </li>
+          </ul>
+          <p class="providers-note">
+            Each card opens that provider's docs page. Feature counts come from the <a href="/docs/providers/support/">provider support matrix</a>.
+          </p>
+        </div>
+      </section>
+
+      <section class="wrap lead" aria-labelledby="lead-heading">
+        <div class="lead-card">
+          <div class="lead-copy">
+            <span class="lead-chip">Beachside Cloud · beta</span>
+            <h2 id="lead-heading">Want it hosted, too?</h2>
+            <p>
+              Sign the same CLI in to keep sandbox records across your machines, host your agent message boards and
+              keep model keys out of the sandbox. Your provider keys stay with you: you never have to share them with us.
+              Optional: everything on this page works without it.
+            </p>
+          </div>
+          <div class="lead-action">
+            <a class="btn btn-primary" href={waitlist("lead")} data-waitlist="lead">Join waitlist →</a>
+            <p>We'll let you know when the beta is available, and about open source releases along the way.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section agent">
+        <div class="code-card chat" aria-label="Example: an agent session using the CLI">
+          <div class="code-bar">
+            <span class="dot" style="background:var(--sb-pink)"></span>
+            <span class="dot" style="background:var(--sb-coral)"></span>
+            <span class="dot" style="background:var(--sb-aqua)"></span>
+            <span class="file">agent session · excerpt</span>
+          </div>
+          <div class="chat-body">
+            <p class="bubble me">Spin up a Herdr box on Freestyle and run the integration tests there. I'm heading out.</p>
+            <pre class="bubble ai code-bubble"><span class="prompt">$ </span>beachside create --name tests --ttl 4h --with herdr --json
+<span class="cli-out">{'{"ok":true,"data":{"name":"tests","provider":"freestyle","status":"created", … }}'}</span>
+<span class="prompt">$ </span>beachside push tests
+<span class="cli-out">/home/ubuntu/work</span></pre>
+            <p class="bubble ai">
+              Done. The tests are running in <strong>tests</strong> on Freestyle. It shows up in your Herdr sidebar, and it
+              removes itself in 4 hours.
+            </p>
+          </div>
+        </div>
+        <div class="section-copy">
+          <span class="section-chip">For your agent</span>
+          <h2>Just ask your agent for a new machine when you need one.</h2>
+          <p class="section-lede">
+            Claude Code, Codex or any agent that reads skills can start a sandbox, launch Herdr or Rex in it, push your
+            checkout and hand the long job off, then clean up when it's done.
+          </p>
+          <ul class="ticks">
+            <li>Stable JSON output and exit codes</li>
+            <li>An optional <code>limits.maxSandboxes</code> cap so a runaway agent can't pile up sandboxes</li>
+            <li>Optional TTLs, and <code>rm --all</code> to sweep up</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="wrap section sdk" id="sdk">
+        <div class="section-copy">
+          <span class="section-chip">beachside · TypeScript SDK</span>
+          <h2>Same sandboxes. <span>From your code.</span></h2>
+          <p class="section-lede">
+            A typed API to create, run code in, and tear down sandboxes on every provider the CLI supports. Keep
+            application workflows consistent while configuring each provider explicitly.
+          </p>
+          <div class="sdk-install">
+            <span class="install-label">Add it to your project</span>
+            <button class="npm" type="button" data-copy={install} data-install aria-label={`Copy ${install}`}>
+              <span class="prompt">$</span><span data-install-text>{install}</span>
+              <span class="npm-state" data-copy-label>copy</span>
+            </button>
+          </div>
+          <div class="ctas">
+            <a class="btn btn-secondary" href="/docs/direct-quickstart/">SDK quickstart →</a>
+          </div>
+          <span class="release-note">beachside v{sdkPackage.version} on npm</span>
+        </div>
+
+        <div class="code-card sdk-code">
+        <div class="code-bar">
+          <span class="dot" style="background:var(--sb-pink)"></span>
+          <span class="dot" style="background:var(--sb-coral)"></span>
+          <span class="dot" style="background:var(--sb-aqua)"></span>
+          <span class="file">run.ts</span>
+          <div class="provider-tabs" role="group" aria-label="Provider">
+            {
+              providers.map((name, index) => (
+                <button type="button" data-provider={name} aria-pressed={index === 0 ? "true" : "false"}>
+                  {name}
+                </button>
+              ))
+            }
+          </div>
+        </div>
+        <pre class="code" aria-label="Example: create a sandbox and run a command"><code><span class="k">import</span> {"{"} Beachside<span data-image-import hidden>, Image</span> {"}"} <span class="k">from</span> <span class="s">"beachside"</span>
+<span class="k">import</span> {"{"} <span data-typed-plain>boxdAdapter</span> {"}"} <span class="k">from</span> <span class="s">"@beachside/<span data-module>boxd</span>"</span>
+
+<span class="k">const</span> client = <span class="k">await</span> Beachside.connect({"{"}
+  adapter: <span class="typed"><span data-typed>boxdAdapter</span><span class="caret" data-caret></span></span>,
+  credentials: {"{"} <span data-credentials>apiKey: process.env.<span class="t">BOXD_API_KEY</span>!</span> {"}"},
+  config: {"{"}
+<span data-options>    org: process.env.<span class="t">BOXD_ORG</span>!,
+    network: <span class="s">"internet"</span>,</span>
+  {"}"},
+{"}"})
+<span class="k">await</span> client.sandboxes.with({"{}"}, <span class="k">async</span> (box) =&gt; {"{"}
+  <span class="k">const</span> run = <span class="k">await</span> box.exec([<span class="s">"printf"</span>, <span class="s">"ready"</span>])
+  console.log(run.stdoutText())
+{"}"})
+<span class="k">await</span> client.close()<span data-pad>{"\n "}</span></code></pre>
+        <div class="code-status" aria-live="polite">
+          <span class="status-dot" data-status-dot></span>
+          <span class="status-text" data-status>connecting…</span>
+          <span class="status-time" data-status-time></span>
+        </div>
+      </div>
+      </section>
+
+      <section class="wrap section roadmap" id="roadmap">
+        <span class="roadmap-chip">Roadmap</span>
+        <h2>The road to 1.0</h2>
+        <p class="section-lede">Follow along on GitHub, or join the waitlist and help shape what ships first.</p>
+        <ol class="roadmap-grid">
+          {
+            roadmap.map(([heading, text, shipped], index) => (
+              <li class:list={{ shipped }}>
+                <span class="roadmap-num">{String(index + 1).padStart(2, "0")}</span>
+                <span class="roadmap-head">
+                  <b>{heading}</b>
+                  {shipped && <span class="roadmap-tag">shipped</span>}
+                </span>
+                <span class="roadmap-text">{text}</span>
+                {
+                  !shipped && (
+                    <span class="roadmap-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" />
+                        <path d="M21 3v5h-5" />
+                        <path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" />
+                        <path d="M3 21v-5h5" />
+                      </svg>
+                    </span>
+                  )
+                }
+              </li>
+            ))
+          }
+        </ol>
+      </section>
+
+      <section class="band">
+        <div class="wrap band-grid">
+          <div class="band-copy">
+            <span class="band-chip">@beachside/adapter</span>
+            <h2>Bring your own provider</h2>
+            <p>
+              Wrap any sandbox API with <code>defineAdapter</code>. Declare config and credential schemas,
+              implement the operations your provider supports, and Beachside handles lifecycle, error mapping
+              and recovery around it.
+            </p>
+            <a class="band-link" href="/docs/guides/write-an-adapter/">Writing an adapter →</a>
+          </div>
+          <div class="band-copy">
+            <p>Open source, Apache-2.0. The CLI, the SDK and every adapter are on GitHub.</p>
+            <div class="ctas">
+              <a class="btn btn-primary" href={github}>Star on GitHub</a>
+              <a class="btn btn-band" href={waitlist("band")} data-waitlist="band">Join the Cloud waitlist</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <dialog class="waitlist" aria-labelledby="waitlist-heading" data-endpoint={signupEndpoint}>
+      <div class="waitlist-body">
+        <button class="waitlist-close" type="button" aria-label="Close" data-waitlist-close>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18" />
+          </svg>
+        </button>
+        <span class="lead-chip">Beachside Cloud · beta</span>
+        <h2 id="waitlist-heading">Join the waitlist</h2>
+        <p class="waitlist-lede">
+          We'll let you know when the beta is available, and about open source releases along the way.
+        </p>
+        <form class="waitlist-form" novalidate>
+          <input class="waitlist-hp" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" />
+          <label class="waitlist-label" for="waitlist-email">Email</label>
+          <div class="waitlist-fields">
+            <input id="waitlist-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com" />
+            <button class="btn btn-primary" type="submit">Join waitlist</button>
+          </div>
+        </form>
+        <p class="waitlist-status" role="status" aria-live="polite"></p>
+      </div>
+    </dialog>
+
+    <footer class="wrap footer">
+      <span>© {year} Beachside Compute · Apache-2.0 · <a href={github}>GitHub</a> · <a href="https://x.com/pandemicsyn">X</a></span>
+      <MadeIn />
+      <span><a href="/docs/privacy/">Privacy</a> · Product names and trademarks are the property of their respective owners.</span>
+    </footer>
+
+    <script>
+      const motionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+
+      const motionOn = () => !motionQuery.matches;
+
+      // ⌘K / Ctrl+K opens docs search, matching the Starlight pages.
+      document.addEventListener("keydown", (event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          location.href = "/docs/?search";
+        }
+      });
+
+      // Copy the checkout command.
+      document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((button) => {
+        const label = button.querySelector("[data-copy-label]");
+        let reset: ReturnType<typeof setTimeout> | undefined;
+
+        button.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(button.dataset.copy ?? "");
+          } catch {
+            return;
+          }
+
+          if (label) label.textContent = "copied";
+          clearTimeout(reset);
+          reset = setTimeout(() => label && (label.textContent = "copy"), 1400);
+        });
+      });
+
+      // SDK card: type the provider name, then simulate a sandbox boot.
+      const typed = document.querySelector<HTMLElement>("[data-typed]");
+
+      const typedPlain = document.querySelectorAll<HTMLElement>("[data-typed-plain]");
+
+      const carets = document.querySelectorAll<HTMLElement>("[data-caret]");
+
+      const status = document.querySelector<HTMLElement>("[data-status]");
+
+      const statusDot = document.querySelector<HTMLElement>("[data-status-dot]");
+
+      const statusTime = document.querySelector<HTMLElement>("[data-status-time]");
+
+      const tabs = document.querySelectorAll<HTMLButtonElement>("[data-provider]");
+
+      let timers: ReturnType<typeof setTimeout>[] = [];
+
+      let tick: ReturnType<typeof setInterval> | undefined;
+
+      let current = "boxd";
+
+      // Each provider's split-form setup. An option is [key, env var] (reads process.env) or [key, , literal].
+      const optionsNode = document.querySelector<HTMLElement>("[data-options]");
+
+      const credentialsNode = document.querySelector<HTMLElement>("[data-credentials]");
+
+      const moduleNode = document.querySelector<HTMLElement>("[data-module]");
+
+      type Option = [string, string?, string?];
+
+      const providerSetup = new Map<string, { credentials: Option; config: Option[] }>([
+        [
+          "daytona",
+          {
+            credentials: ["apiKey", "DAYTONA_API_KEY"],
+            config: [
+              ["target", undefined, "us"],
+              ["environment", undefined, "daytona-small"],
+              ["network", undefined, "daytona-default"],
+            ],
+          },
+        ],
+        ["e2b", { credentials: ["apiKey", "E2B_API_KEY"], config: [["network", undefined, "blocked"]] }],
+        [
+          "boxd",
+          {
+            credentials: ["apiKey", "BOXD_API_KEY"],
+            config: [
+              ["org", "BOXD_ORG"],
+              ["network", undefined, "internet"],
+            ],
+          },
+        ],
+        [
+          "vercel",
+          {
+            credentials: ["token", "VERCEL_TOKEN"],
+            config: [
+              ["teamId", "VERCEL_TEAM_ID"],
+              ["projectId", "VERCEL_PROJECT_ID"],
+            ],
+          },
+        ],
+      ]);
+
+      // Scoped styles only match elements carrying this page's Astro scope class.
+      const scope = [...(optionsNode?.classList ?? [])].find((name) => name.startsWith("astro-"));
+
+      function renderOption([key, env, literal]: Option, indent: string) {
+        const line = document.createElement("span");
+        const value = document.createElement("span");
+
+
+        if (env) {
+          value.className = scope ? `t ${scope}` : "t";
+          value.textContent = env;
+          line.append(`${indent}${key}: process.env.`, value, "!");
+        } else {
+          value.className = scope ? `s ${scope}` : "s";
+          value.textContent = `"${literal}"`;
+
+          if (key === "environment") line.append(`${indent}${key}: Image.prepared(`, value, ")");
+          else line.append(`${indent}${key}: `, value);
+        }
+
+        return line;
+      }
+
+      function renderOptions(provider: string) {
+        const setup = providerSetup.get(provider);
+
+        if (!optionsNode || !setup) return;
+        document.querySelector<HTMLElement>("[data-image-import]")!.hidden = provider !== "daytona";
+
+        if (moduleNode) moduleNode.textContent = provider;
+
+        credentialsNode?.replaceChildren(renderOption(setup.credentials, ""));
+
+        const lines = setup.config.map((option) => {
+          const line = renderOption(option, "    ");
+          line.append(",");
+
+          return line;
+        });
+
+        optionsNode.replaceChildren(...lines.flatMap((line, i) => (i ? ["\n", line] : [line])));
+
+        // Pad providers with fewer options so the code panel keeps one height across tabs.
+        const longest = Math.max(...[...providerSetup.values()].map(({ config }) => config.length));
+
+        const pad = document.querySelector<HTMLElement>("[data-pad]");
+
+        const missing = longest - lines.length;
+
+        // A pre drops a trailing newline, so end the padding with a space to keep the last line.
+        if (pad) pad.textContent = missing ? `${"\n".repeat(missing)} ` : "";
+      }
+
+      // Keep the install command on the selected provider's package.
+      const installButton = document.querySelector<HTMLButtonElement>("[data-install]");
+
+      const installText = document.querySelector<HTMLElement>("[data-install-text]");
+
+      function renderInstall(provider: string) {
+        const command = `npm install beachside @beachside/${provider}`;
+
+        if (installButton) {
+          installButton.dataset.copy = command;
+          installButton.setAttribute("aria-label", `Copy ${command}`);
+        }
+
+        if (installText) installText.textContent = command;
+      }
+
+      function setTyped(text: string) {
+        document.querySelectorAll<HTMLElement>("[data-typed]").forEach((node) => (node.textContent = text));
+        typedPlain.forEach((node) => (node.textContent = text));
+      }
+
+      function setStatus(text: string, color: string, time: string) {
+        if (status) status.textContent = text;
+
+        if (statusDot) statusDot.style.background = color;
+
+        if (statusTime) statusTime.textContent = time;
+      }
+
+      function later(fn: () => void, ms: number) {
+        timers.push(setTimeout(fn, ms));
+      }
+
+      function runHero(to: string, from: string) {
+        timers.forEach(clearTimeout);
+        clearInterval(tick);
+        timers = [];
+        current = to;
+        tabs.forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.provider === to)));
+        renderOptions(to);
+        renderInstall(to);
+        carets.forEach((caret) => caret.classList.remove("idle"));
+        setStatus("connecting…", "var(--sb-code-dim)", "");
+
+        let t = 0;
+        const name = `${to}Adapter`;
+
+        if (motionOn()) {
+          for (let i = from.length; i >= 0; i--) {
+            const text = from.slice(0, i);
+            later(() => setTyped(text), t);
+            t += 35;
+          }
+
+          for (let i = 1; i <= name.length; i++) {
+            const text = name.slice(0, i);
+            later(() => setTyped(text), t);
+            t += 70;
+          }
+        } else {
+          setTyped(name);
+        }
+
+        const boot = 2000 + Math.random() * 4000;
+
+        later(() => {
+          const start = performance.now();
+          carets.forEach((caret) => caret.classList.add("idle"));
+          setStatus("creating…", "var(--sb-coral)", "0.0s");
+          tick = setInterval(() => {
+            if (statusTime) statusTime.textContent = ((performance.now() - start) / 1000).toFixed(1) + "s";
+          }, 100);
+        }, t + 200);
+
+        later(() => {
+          clearInterval(tick);
+          setStatus(
+            "ready",
+            "var(--sb-aqua)",
+            `via ${to}`,
+          );
+        }, t + 200 + boot);
+      }
+
+      tabs.forEach((tab) =>
+        tab.addEventListener("click", () => {
+          const name = tab.dataset.provider;
+
+          if (name && name !== current) runHero(name, typed?.textContent ?? "");
+        }),
+      );
+
+      setTyped("");
+
+      // SDK card: start the boot once it scrolls into view.
+      const sdkCard = document.querySelector<HTMLElement>(".sdk-code");
+
+      if (sdkCard && "IntersectionObserver" in window) {
+        const observer = new IntersectionObserver((entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+
+          observer.disconnect();
+          setTimeout(() => runHero("boxd", ""), motionOn() ? 400 : 0);
+        }, { threshold: 0.35 });
+
+        observer.observe(sdkCard);
+      } else {
+        runHero("boxd", "");
+      }
+
+      // Hero terminal: type each command, print its output, and replay when the example changes.
+      const cliTerm = document.querySelector<HTMLElement>("[data-cli-sessions]");
+
+      const cliScreen = document.querySelector<HTMLElement>("[data-cli-screen]");
+
+      const cliTabs = document.querySelectorAll<HTMLButtonElement>("[data-cli-session]");
+
+      const cliStatus = document.querySelector<HTMLElement>("[data-cli-status]");
+
+      const cliDot = document.querySelector<HTMLElement>("[data-cli-dot]");
+
+      const cliTime = document.querySelector<HTMLElement>("[data-cli-time]");
+
+      type CliLine = { cmd: string } | { out: string } | { note: string } | { blank: true };
+
+      type CliSession = { id: string; done: string; via: string; lines: CliLine[] };
+
+      const cliSessions = new Map<string, CliSession>(
+        // SAFETY: the server renders data-cli-sessions from the cliSessions array in this file.
+        (JSON.parse(cliTerm?.dataset.cliSessions ?? "[]") as CliSession[]).map((session) => [session.id, session]),
+      );
+
+      let cliTimers: ReturnType<typeof setTimeout>[] = [];
+
+      let cliCurrent = cliTabs[0]?.dataset.cliSession ?? "basics";
+
+      function setCliStatus(text: string, color: string, via: string) {
+        if (cliStatus) cliStatus.textContent = text;
+
+        if (cliDot) cliDot.style.background = color;
+
+        if (cliTime) cliTime.textContent = via;
+      }
+
+      function cliLine(line: CliLine) {
+        const node = document.createElement("span");
+        node.className = "cli-line";
+
+        if ("cmd" in line) {
+          const prompt = document.createElement("span");
+          prompt.className = "prompt";
+          prompt.textContent = "$ ";
+          node.append(prompt, document.createTextNode(""), "\n");
+        } else if ("out" in line) {
+          node.classList.add("cli-out");
+          node.append(`${line.out}\n`);
+        } else if ("note" in line) {
+          node.classList.add("cli-note");
+          node.append(`${line.note}\n`);
+        } else {
+          node.append("\n");
+        }
+
+        return node;
+      }
+
+      function playCli(id: string) {
+        cliTimers.forEach(clearTimeout);
+        cliTimers = [];
+        cliCurrent = id;
+        cliTabs.forEach((tab) => tab.setAttribute("aria-pressed", String(tab.dataset.cliSession === id)));
+
+        const session = cliSessions.get(id);
+
+        if (!cliScreen || !session) return;
+
+        // Hold the tallest session's height so the page doesn't shift while lines appear.
+        cliScreen.style.minHeight = `${Math.max(cliScreen.offsetHeight, parseFloat(cliScreen.style.minHeight) || 0)}px`;
+
+        if (!motionOn()) {
+          cliScreen.replaceChildren(
+            ...session.lines.map((line) => {
+              const node = cliLine(line);
+
+              if ("cmd" in line) node.childNodes[1]!.textContent = line.cmd;
+
+              return node;
+            }),
+          );
+          setCliStatus(session.done, "var(--sb-aqua)", session.via);
+
+          return;
+        }
+
+        cliScreen.replaceChildren();
+        setCliStatus("running…", "var(--sb-coral)", session.via);
+
+        let t = 200;
+
+        for (const line of session.lines) {
+          const node = cliLine(line);
+
+          if ("cmd" in line) {
+            cliTimers.push(setTimeout(() => cliScreen.append(node), t));
+
+            for (let i = 1; i <= line.cmd.length; i++) {
+              t += 14;
+              cliTimers.push(setTimeout(() => (node.childNodes[1]!.textContent = line.cmd.slice(0, i)), t));
+            }
+
+            t += 300;
+          } else {
+            t += "blank" in line ? 100 : 400;
+            cliTimers.push(setTimeout(() => cliScreen.append(node), t));
+            t += 200;
+          }
+        }
+
+        cliTimers.push(setTimeout(() => setCliStatus(session.done, "var(--sb-aqua)", session.via), t));
+      }
+
+      cliTabs.forEach((tab) =>
+        tab.addEventListener("click", () => {
+          const id = tab.dataset.cliSession;
+
+          if (id && id !== cliCurrent) playCli(id);
+        }),
+      );
+
+      // Play the session once the terminal is in view; the static render covers no-JS readers.
+      if (cliTerm && "IntersectionObserver" in window) {
+        const observer = new IntersectionObserver((entries) => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+
+          observer.disconnect();
+          playCli(cliCurrent);
+        }, { threshold: 0.35 });
+
+        observer.observe(cliTerm);
+      }
+
+      // Lens flare: brightest mid-scroll through the hero, ghosts trail down-right.
+      const hero = document.getElementById("hero");
+
+      const flare = document.querySelector<HTMLElement>("[data-flare]");
+
+      function updateFlare() {
+        if (!flare || !hero) return;
+
+        if (!motionOn()) {
+          flare.style.opacity = "0";
+
+          return;
+        }
+
+        const rect = hero.getBoundingClientRect();
+        const progress = Math.min(1, Math.max(0, -rect.top / (rect.height * 0.75)));
+        const k = Math.sin(Math.PI * progress);
+        const [core, streak, ...ghosts] = flare.querySelectorAll<HTMLElement>(":scope > div");
+        flare.style.opacity = (k * 0.38).toFixed(3);
+        core.style.transform = `scale(${0.8 + k * 0.3})`;
+        streak.style.transform = `scaleX(${0.5 + k * 0.6})`;
+        const w = flare.offsetWidth;
+        const sx = w / 2;
+        const sy = flare.offsetHeight * 0.48;
+        const dx = w * 0.34;
+        const dy = w * 0.6;
+        const steps = [0.45, 0.7, 1.0, 1.35];
+        ghosts.forEach((ghost, i) => {
+          const s = steps[i] * (0.5 + progress);
+          ghost.style.transform = `translate(${sx + dx * s}px, ${sy + dy * s}px)`;
+        });
+      }
+
+      addEventListener("scroll", updateFlare, { passive: true });
+
+      addEventListener("resize", updateFlare);
+
+      updateFlare();
+    </script>
+
+    <style is:global>
+      html,
+      body {
+        margin: 0;
+        background: var(--sb-bg);
+        color: var(--sb-ink);
+        -webkit-font-smoothing: antialiased;
+      }
+      body {
+        min-width: 320px;
+        font-family: var(--sb-font-sans);
+        font-size: 16px;
+        line-height: 1.7;
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      a {
+        color: var(--sb-pink-ink);
+        text-decoration-color: var(--sb-pink);
+        text-underline-offset: 3px;
+      }
+      a:hover {
+        color: var(--sb-aqua-ink);
+        text-decoration-color: var(--sb-aqua);
+      }
+      :focus-visible {
+        outline: 3px solid var(--sb-pink);
+        outline-offset: 3px;
+      }
+      ::selection {
+        background: rgba(239, 79, 145, 0.28);
+      }
+      button {
+        font: inherit;
+      }
+    </style>
+
+    <style>
+      .wrap {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding-inline: 24px;
+      }
+
+      /* Header */
+      .site-header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: var(--sb-bg);
+        border-bottom: 1px solid var(--sb-line);
+      }
+      .header-row {
+        height: 64px;
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        padding: 0 24px;
+      }
+      .home {
+        flex: none;
+        text-decoration: none;
+      }
+      .search-slot {
+        flex: 1;
+        display: flex;
+        justify-content: center;
+        min-width: 0;
+      }
+      .search {
+        width: 100%;
+        max-width: 400px;
+        height: 38px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 8px 0 16px;
+        border: 1px solid var(--sb-line);
+        border-radius: 999px;
+        background: var(--sb-surface);
+        color: var(--sb-muted);
+        font-size: 14px;
+        text-decoration: none;
+      }
+      .search:hover {
+        border-color: var(--sb-pink);
+        color: var(--sb-muted);
+      }
+      .search-label {
+        flex: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .search kbd {
+        font-family: var(--sb-font-mono);
+        font-size: 11px;
+        padding: 2px 8px;
+        border: 1px solid var(--sb-line);
+        border-radius: 999px;
+        background: var(--sb-sunk);
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex: none;
+        font-size: 14px;
+        font-weight: 500;
+      }
+      .nav-link {
+        padding: 6px 12px;
+        border-radius: 999px;
+        color: var(--sb-muted);
+        text-decoration: none;
+      }
+      .nav-link:hover {
+        color: var(--sb-pink-ink);
+      }
+      @media (max-width: 819px) {
+        .wide-only {
+          display: none;
+        }
+        .header-row {
+          gap: 14px;
+          padding: 0 16px;
+        }
+      }
+      @media (max-width: 479px) {
+        .search kbd {
+          display: none;
+        }
+      }
+
+      /* Hero */
+      .hero {
+        position: relative;
+        overflow: hidden;
+        border-bottom: 1px solid var(--sb-line);
+      }
+      .hero-grid {
+        position: relative;
+        padding-block: clamp(40px, 5vw, 72px);
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr));
+        gap: 56px;
+        align-items: center;
+      }
+      .hero-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 26px;
+      }
+      .eyebrow {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        font-weight: 500;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: var(--sb-aqua-ink);
+      }
+      .eyebrow span {
+        width: 28px;
+        height: 2px;
+        background: var(--sb-aqua);
+      }
+      h1 {
+        margin: 0;
+        font-weight: 700;
+        font-size: clamp(2.8rem, 6.4vw, 5.2rem);
+        line-height: 1.02;
+        letter-spacing: -0.035em;
+        text-wrap: balance;
+      }
+      .accent-word {
+        display: inline-block;
+        font-family: var(--sb-font-display);
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        color: var(--sb-pink);
+        transform: skewX(-8deg);
+      }
+      .lede {
+        margin: 0;
+        max-width: 32em;
+        color: var(--sb-muted);
+        font-size: 18px;
+        line-height: 1.6;
+        text-wrap: pretty;
+      }
+      .cta-stack {
+        align-self: flex-start;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        max-width: 100%;
+      }
+      .ctas {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+      }
+      .btn {
+        height: 48px;
+        padding: 0 26px;
+        display: inline-flex;
+        align-items: center;
+        border-radius: 999px;
+        font-weight: 600;
+        font-size: 15px;
+        text-decoration: none;
+        transition:
+          transform 0.08s ease,
+          box-shadow 0.08s ease;
+      }
+      .btn:hover {
+        transform: translateY(2px);
+      }
+      .btn-primary {
+        background: var(--sb-pink);
+        color: #fff;
+        box-shadow: 0 6px 0 var(--sb-pink-ink);
+      }
+      .btn-primary:hover {
+        color: #fff;
+        box-shadow: 0 4px 0 var(--sb-pink-ink);
+      }
+      .btn-secondary {
+        border: 1.5px solid var(--sb-ink);
+        background: var(--sb-surface);
+        color: var(--sb-ink);
+        box-shadow: 0 6px 0 var(--sb-ink);
+      }
+      .btn-secondary:hover {
+        color: var(--sb-ink);
+        box-shadow: 0 4px 0 var(--sb-ink);
+      }
+      .release-note {
+        color: var(--sb-muted);
+        font-size: 13px;
+      }
+      .npm {
+        height: 48px;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 0 8px 0 22px;
+        border: 1.5px dashed var(--sb-line);
+        border-radius: 999px;
+        background: var(--sb-surface);
+        color: var(--sb-ink);
+        font-family: var(--sb-font-mono);
+        font-size: clamp(10px, 1.1vw, 13px);
+        font-weight: 500;
+        cursor: pointer;
+        text-align: left;
+      }
+      .npm:hover {
+        border-color: var(--sb-pink);
+      }
+      .prompt {
+        color: var(--sb-pink-ink);
+      }
+      .npm-state {
+        margin-left: auto;
+        font-size: 12px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: var(--sb-sunk);
+        color: var(--sb-muted);
+      }
+
+      /* Sunset, palm and flare */
+      .hero-art {
+        position: relative;
+        min-width: 0;
+        padding-top: 24px;
+      }
+      .sun-frame {
+        position: absolute;
+        left: 50%;
+        top: 0;
+        width: min(500px, 96%);
+        aspect-ratio: 2 / 1;
+        transform: translateX(-50%);
+        pointer-events: none;
+      }
+      .sun {
+        width: 100%;
+        height: 100%;
+        border-radius: 500px 500px 0 0;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        animation: sb-rise 1.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+      }
+      .palm {
+        position: absolute;
+        left: 60%;
+        top: -26%;
+        width: 52%;
+        aspect-ratio: 2 / 3;
+        transform: scaleX(-1);
+        fill: var(--sb-palm);
+        transition: fill 0.4s ease;
+      }
+      @keyframes sb-rise {
+        from {
+          transform: translateY(18px);
+          opacity: 0;
+        }
+        to {
+          transform: translateY(0);
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .sun {
+          animation: none;
+        }
+        .caret {
+          animation: none !important;
+        }
+      }
+      .flare {
+        position: absolute;
+        left: 50%;
+        top: 0;
+        width: min(500px, 96%);
+        aspect-ratio: 2 / 1;
+        transform: translateX(-50%);
+        pointer-events: none;
+        opacity: 0;
+      }
+      .flare > div {
+        position: absolute;
+        border-radius: 50%;
+      }
+      .flare-core {
+        left: 50%;
+        top: 48%;
+        width: 200px;
+        height: 200px;
+        margin: -100px 0 0 -100px;
+        background: radial-gradient(
+          circle,
+          rgba(255, 250, 235, 0.9) 0%,
+          rgba(255, 214, 170, 0.45) 20%,
+          rgba(255, 160, 120, 0) 62%
+        );
+      }
+      .flare > .flare-streak {
+        left: -20%;
+        right: -20%;
+        top: 48%;
+        height: 5px;
+        margin-top: -2px;
+        border-radius: 5px;
+        background: linear-gradient(
+          90deg,
+          rgba(111, 230, 214, 0) 0%,
+          rgba(255, 245, 230, 0.85) 50%,
+          rgba(189, 178, 255, 0) 100%
+        );
+        filter: blur(1px);
+      }
+      .ghost {
+        left: 0;
+        top: 0;
+      }
+      .ghost-1 {
+        width: 38px;
+        height: 38px;
+        margin: -19px 0 0 -19px;
+        background: radial-gradient(
+          circle,
+          rgba(111, 230, 214, 0) 40%,
+          rgba(111, 230, 214, 0.4) 70%,
+          rgba(111, 230, 214, 0) 100%
+        );
+      }
+      .ghost-2 {
+        width: 18px;
+        height: 18px;
+        margin: -9px 0 0 -9px;
+        background: rgba(255, 134, 183, 0.4);
+      }
+      .ghost-3 {
+        width: 68px;
+        height: 68px;
+        margin: -34px 0 0 -34px;
+        background: radial-gradient(
+          circle,
+          rgba(189, 178, 255, 0.3) 0%,
+          rgba(189, 178, 255, 0.12) 60%,
+          rgba(189, 178, 255, 0) 72%
+        );
+      }
+      .ghost-4 {
+        width: 112px;
+        height: 112px;
+        margin: -56px 0 0 -56px;
+        border: 1.5px solid rgba(111, 230, 214, 0.25);
+      }
+
+      /* Code cards */
+      .code-card {
+        position: relative;
+        min-width: 0;
+        background: var(--sb-code-bg);
+        border-radius: 14px;
+        overflow: hidden;
+        color: var(--sb-code-ink);
+      }
+      .hero-code {
+        margin-top: clamp(110px, 15vw, 160px);
+        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
+      }
+      .code-bar {
+        height: 42px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 14px;
+        background: var(--sb-code-bar);
+      }
+      .dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+      .file {
+        margin-left: 8px;
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        color: var(--sb-code-dim);
+      }
+      .file-only {
+        margin-left: 2px;
+      }
+      .provider-tabs {
+        margin-left: auto;
+        display: flex;
+        gap: 4px;
+        padding: 3px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+      }
+      .provider-tabs button {
+        padding: 2px 10px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--sb-code-dim);
+        font-family: var(--sb-font-mono);
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .provider-tabs button:hover {
+        color: var(--sb-code-ink);
+      }
+      .provider-tabs button[aria-pressed="true"] {
+        background: var(--sb-code-string);
+        color: var(--sb-code-bg);
+      }
+      .code {
+        margin: 0;
+        padding: 20px 22px;
+        font-family: var(--sb-font-mono);
+        font-size: var(--code-size, 13.5px);
+        line-height: 1.8;
+        overflow-x: auto;
+      }
+      .k {
+        color: var(--sb-code-keyword);
+      }
+      .s {
+        color: var(--sb-code-string);
+      }
+      .f {
+        color: var(--sb-code-function);
+      }
+      .c {
+        color: var(--sb-code-dim);
+      }
+      .t {
+        color: var(--sb-code-type);
+      }
+      .typed {
+        color: var(--sb-code-ink);
+        background: rgba(111, 230, 214, 0.12);
+        border-radius: 4px;
+        padding: 1px 3px;
+      }
+      .caret {
+        display: inline-block;
+        width: 1px;
+        height: 1.1em;
+        vertical-align: -2px;
+        background: var(--sb-code-ink);
+        animation: sb-blink 0.9s steps(1) infinite;
+      }
+      .caret.idle {
+        opacity: 0;
+        animation: none;
+      }
+      @keyframes sb-blink {
+        50% {
+          opacity: 0;
+        }
+      }
+      .code-status {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 22px;
+        border-top: 1px solid rgba(255, 255, 255, 0.07);
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        color: var(--sb-code-dim);
+      }
+      .status-dot {
+        flex: none;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--sb-code-dim);
+        transition: background 0.3s;
+      }
+      .status-text {
+        color: var(--sb-code-ink);
+        white-space: nowrap;
+      }
+      .status-time {
+        margin-left: auto;
+        text-align: right;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* Header beta pill */
+      .nav-beta {
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: var(--sb-pink-wash);
+        color: var(--sb-pink-ink);
+        font-size: 14px;
+        font-weight: 600;
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      .nav-beta:hover {
+        background: var(--sb-pink);
+        color: #fff;
+      }
+      @media (max-width: 479px) {
+        .nav-beta {
+          display: none;
+        }
+      }
+
+      /* Hero install and terminal */
+      .hero-install,
+      .sdk-install {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 0;
+      }
+      .install-label {
+        padding-left: 4px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--sb-muted);
+      }
+      .npm-multi {
+        height: auto;
+        padding: 12px 10px 12px 22px;
+        border-radius: 18px;
+        line-height: 1.9;
+      }
+      .npm-lines {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .cli-screen {
+        --code-size: 13px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      /* The terminal script builds these lines, so they carry no scoped class. */
+      .code :global(.cli-out) {
+        color: var(--sb-code-string);
+      }
+      .code :global(.cli-note) {
+        color: var(--sb-code-dim);
+      }
+      .cli-screen :global(.prompt),
+      .code-bubble .prompt {
+        color: var(--sb-code-keyword);
+      }
+      @media (max-width: 639px) {
+        .cli-term .code-bar {
+          height: auto;
+          flex-wrap: wrap;
+          padding-block: 10px;
+        }
+      }
+
+      /* Shared section pieces */
+      .section {
+        padding-block: clamp(56px, 8vw, 104px) 0;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+        gap: 48px 56px;
+        align-items: center;
+      }
+      .section-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+        min-width: 0;
+      }
+      .section-chip,
+      .lead-chip {
+        align-self: flex-start;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: var(--sb-lav-wash);
+        color: var(--sb-lav-ink);
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .section h2,
+      .providers h2,
+      .lead h2 {
+        margin: 0;
+        font-weight: 700;
+        font-size: clamp(1.8rem, 3.6vw, 2.8rem);
+        line-height: 1.1;
+        letter-spacing: -0.025em;
+        text-wrap: balance;
+      }
+      .section h2 span,
+      .providers h2 span {
+        color: var(--sb-muted);
+      }
+      .section-lede {
+        margin: 0;
+        max-width: 34em;
+        font-size: 17px;
+        color: var(--sb-muted);
+        text-wrap: pretty;
+      }
+      .section-copy code,
+      .ticks code {
+        font-family: var(--sb-font-mono);
+        font-size: 0.88em;
+        color: var(--sb-ink);
+      }
+
+      /* Providers band */
+      .providers {
+        --sb-ink: #f4ede3;
+        --sb-muted: #a3a8c3;
+        --sb-surface: #141831;
+        --sb-line: #343a63;
+        --sb-aqua-ink: #4fe0cf;
+        --sb-pink-ink: #ff86b7;
+        background: #1b1f3b;
+        color: var(--sb-ink);
+        border-block: 1px solid #2c3258;
+        box-shadow: inset 0 18px 30px -24px rgba(0, 0, 0, 0.5);
+      }
+      :global(:root[data-theme="dark"]) .providers {
+        background: #181e38;
+      }
+      .providers-inner {
+        padding-block: clamp(48px, 6vw, 72px) clamp(44px, 5vw, 64px);
+      }
+      .providers .section-lede {
+        margin-top: 14px;
+        color: #c9cce0;
+      }
+      .provider-cards {
+        list-style: none;
+        margin: 34px 0 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+        gap: 14px;
+      }
+      .provider-card {
+        display: flex;
+        min-width: 0;
+        border-radius: 16px;
+        background: var(--sb-surface);
+        border: 1px solid color-mix(in srgb, var(--sb-aqua) 45%, var(--sb-line));
+        transition:
+          border-color 0.15s,
+          transform 0.15s;
+      }
+      .provider-card.experimental {
+        background: transparent;
+        border: 1px dashed var(--sb-line);
+      }
+      .provider-card:hover {
+        border-color: var(--sb-aqua-ink);
+        transform: translateY(-1px);
+      }
+      .provider-card a {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 18px 16px;
+        color: inherit;
+        text-decoration: none;
+      }
+      .provider-card a::after {
+        content: "→";
+        position: absolute;
+        top: 16px;
+        right: 14px;
+        font-size: 14px;
+        color: var(--sb-muted);
+        opacity: 0.55;
+        transition:
+          opacity 0.15s,
+          transform 0.15s;
+      }
+      .provider-card:hover a::after {
+        opacity: 1;
+        transform: translateX(2px);
+        color: var(--sb-aqua-ink);
+      }
+      .provider-card b {
+        padding-right: 18px;
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        line-height: 1.3;
+      }
+      .provider-card span {
+        font-family: var(--sb-font-mono);
+        font-size: 11.5px;
+        white-space: nowrap;
+        color: var(--sb-aqua-ink);
+      }
+      .provider-card.experimental span {
+        color: var(--sb-muted);
+      }
+      .providers-note {
+        margin: 16px 0 0;
+        font-size: 13px;
+        color: var(--sb-muted);
+      }
+      @media (max-width: 1099px) {
+        .provider-cards {
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 759px) {
+        .provider-cards {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+        }
+        .provider-card a {
+          padding: 14px;
+        }
+        .provider-card b {
+          font-size: 16px;
+        }
+        .provider-card span {
+          font-size: 11px;
+          white-space: normal;
+        }
+      }
+
+      /* Waitlist lead */
+      .lead {
+        padding-top: clamp(48px, 6vw, 72px);
+      }
+      .lead-card {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+        gap: 28px 48px;
+        align-items: center;
+        padding: clamp(24px, 3vw, 36px);
+        border: 1px solid var(--sb-line);
+        border-radius: 22px;
+        background: var(--sb-surface);
+      }
+      .lead-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .lead-chip {
+        background: var(--sb-aqua-wash);
+        color: var(--sb-aqua-ink);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        font-size: 11px;
+      }
+      .lead h2 {
+        font-size: clamp(1.5rem, 2.6vw, 2rem);
+      }
+      .lead-copy p,
+      .lead-action p {
+        margin: 0;
+        color: var(--sb-muted);
+        font-size: 15px;
+        text-wrap: pretty;
+      }
+      .lead-action {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 16px;
+      }
+      .lead-action p {
+        font-size: 13px;
+      }
+
+      /* Waitlist dialog */
+      .waitlist {
+        width: min(460px, calc(100vw - 32px));
+        padding: 0;
+        border: 1px solid var(--sb-line);
+        border-radius: 22px;
+        background: var(--sb-surface);
+        color: var(--sb-ink);
+        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
+      }
+      .waitlist-body {
+        position: relative;
+        padding: 28px;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      .waitlist:not([open]) {
+        display: none;
+      }
+      .waitlist::backdrop {
+        background: rgba(15, 21, 40, 0.55);
+        backdrop-filter: blur(2px);
+      }
+      .waitlist h2 {
+        margin: 0;
+        font-size: 1.5rem;
+      }
+      .waitlist-lede {
+        margin: 0;
+        color: var(--sb-muted);
+        font-size: 15px;
+        text-wrap: pretty;
+      }
+      .waitlist-close {
+        position: absolute;
+        top: 14px;
+        right: 14px;
+        display: grid;
+        place-items: center;
+        width: 36px;
+        height: 36px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--sb-muted);
+        cursor: pointer;
+      }
+      .waitlist-close:hover {
+        background: var(--sb-sunk);
+        color: var(--sb-ink);
+      }
+      .waitlist-form {
+        width: 100%;
+        margin-top: 8px;
+      }
+      .waitlist-form[hidden] {
+        display: none;
+      }
+      .waitlist-hp {
+        position: absolute;
+        left: -10000px;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+      }
+      .waitlist-label {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .waitlist-fields {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .waitlist-fields input {
+        flex: 1 1 200px;
+        min-width: 0;
+        height: 48px;
+        padding: 0 18px;
+        border: 1.5px solid var(--sb-line);
+        border-radius: 999px;
+        background: var(--sb-bg);
+        color: var(--sb-ink);
+        font: inherit;
+        font-size: 16px;
+      }
+      .waitlist-fields input:focus-visible {
+        outline: 2px solid var(--sb-pink);
+        outline-offset: 2px;
+      }
+      .waitlist-fields .btn {
+        border: 0;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .waitlist-fields .btn:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      .waitlist-status:empty {
+        display: none;
+      }
+      .waitlist-status {
+        width: 100%;
+        margin: 0;
+        padding: 12px 16px;
+        border-radius: 14px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .waitlist-status[data-state="done"] {
+        background: var(--sb-aqua-wash);
+        color: var(--sb-aqua-ink);
+      }
+      .waitlist-status[data-state="error"] {
+        background: var(--sb-pink-wash);
+        color: var(--sb-pink-ink);
+      }
+
+      /* Agent chat */
+      .chat {
+        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
+      }
+      .chat-body {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 22px;
+      }
+      .bubble {
+        margin: 0;
+        max-width: 88%;
+        padding: 12px 16px;
+        border-radius: 16px;
+        font-size: 14px;
+        line-height: 1.55;
+      }
+      .bubble.me {
+        align-self: flex-end;
+        background: var(--sb-pink);
+        color: #fff;
+        border-bottom-right-radius: 6px;
+      }
+      .bubble.ai {
+        align-self: flex-start;
+        background: var(--sb-code-bar);
+        color: var(--sb-code-ink);
+        border-bottom-left-radius: 6px;
+      }
+      .code-bubble .cli-out {
+        color: var(--sb-code-string);
+      }
+      .code-bubble {
+        font-family: var(--sb-font-mono);
+        font-size: 12.5px;
+        line-height: 1.75;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .ticks {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .ticks li {
+        position: relative;
+        padding-left: 22px;
+        font-size: 15px;
+      }
+      .ticks li::before {
+        content: "";
+        position: absolute;
+        left: 2px;
+        top: 0.6em;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--sb-pink);
+      }
+      @media (max-width: 899px) {
+        .agent .chat {
+          order: 2;
+        }
+      }
+
+      /* SDK */
+      .sdk-code {
+        box-shadow: 0 30px 60px -20px rgba(23, 32, 61, 0.45);
+      }
+      .sdk-install .npm {
+        width: 100%;
+      }
+
+      /* Roadmap */
+      .roadmap {
+        display: block;
+        padding-bottom: clamp(56px, 8vw, 104px);
+      }
+      .roadmap-chip {
+        display: inline-block;
+        margin-bottom: 16px;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: var(--sb-pink);
+        color: #fff;
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .roadmap .section-lede {
+        margin-top: 12px;
+      }
+      .roadmap-grid {
+        list-style: none;
+        margin: 34px 0 0;
+        padding: 0;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .roadmap-grid li {
+        position: relative;
+        min-height: 150px;
+        padding: 22px 24px;
+        border: 1px solid var(--sb-line);
+        border-radius: 18px;
+        background: var(--sb-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .roadmap-grid li.shipped {
+        border-color: color-mix(in srgb, var(--sb-aqua-ink) 40%, var(--sb-line));
+      }
+      .roadmap-num {
+        font-family: var(--sb-font-mono);
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--sb-pink-ink);
+      }
+      .shipped .roadmap-num {
+        color: var(--sb-aqua-ink);
+      }
+      .roadmap-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        padding-right: 40px;
+      }
+      .shipped .roadmap-head {
+        padding-right: 0;
+      }
+      .roadmap-head b {
+        font-size: 18px;
+        line-height: 1.3;
+      }
+      .roadmap-tag {
+        flex-shrink: 0;
+        margin-top: 2px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        border: 1px solid color-mix(in srgb, var(--sb-aqua-ink) 45%, transparent);
+        background: var(--sb-aqua-wash);
+        font-family: var(--sb-font-mono);
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--sb-aqua-ink);
+        line-height: 1.4;
+      }
+      .roadmap-text {
+        font-size: 14px;
+        color: var(--sb-muted);
+      }
+      .roadmap-icon {
+        position: absolute;
+        top: 18px;
+        right: 18px;
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border: 1px solid var(--sb-line);
+        border-radius: 50%;
+        color: var(--sb-muted);
+      }
+      @media (max-width: 899px) {
+        .roadmap-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+      @media (max-width: 559px) {
+        .roadmap-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .roadmap-grid li {
+          min-height: 0;
+        }
+      }
+
+      /* Adapter band */
+      .band {
+        background: var(--sb-band);
+        color: var(--sb-band-ink);
+        border-block: 1px solid var(--sb-band-line);
+      }
+      .band-grid {
+        padding-block: clamp(56px, 8vw, 104px);
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+        gap: 48px;
+        align-items: center;
+      }
+      .band-copy {
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      .band-chip {
+        align-self: flex-start;
+        padding: 4px 12px;
+        border-radius: 999px;
+        background: #bdb2ff;
+        color: #1b1f3b;
+        font-family: var(--sb-font-mono);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .band h2 {
+        margin: 0;
+        font-weight: 700;
+        font-size: clamp(1.8rem, 3.6vw, 2.8rem);
+        line-height: 1.1;
+        letter-spacing: -0.025em;
+      }
+      .band p {
+        margin: 0;
+        max-width: 30em;
+        font-size: 17px;
+        color: #c9cce0;
+        text-wrap: pretty;
+      }
+      .band code {
+        font-family: var(--sb-font-mono);
+        font-size: 0.88em;
+      }
+      .band-link {
+        align-self: flex-start;
+        font-weight: 600;
+        color: #ff86b7;
+        text-decoration: none;
+        border-bottom: 2px solid #ff86b7;
+      }
+      .band-link:hover {
+        color: #6fe6d6;
+        border-color: #6fe6d6;
+      }
+      .band .ctas {
+        margin-top: 18px;
+      }
+      .btn-band {
+        border: 1.5px solid #3a4470;
+        color: var(--sb-band-ink);
+      }
+      .btn-band:hover {
+        color: var(--sb-band-ink);
+        border-color: #ff86b7;
+      }
+
+      /* Footer */
+      .footer {
+        padding-block: 28px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        justify-content: space-between;
+        font-size: 13px;
+        color: var(--sb-muted);
+      }
+    </style>
+    <script>
+      // Waitlist links open a signup dialog; without JavaScript they go to beachsidecompute.com/beta/.
+      const dialog = document.querySelector<HTMLDialogElement>("dialog.waitlist");
+      const form = dialog?.querySelector<HTMLFormElement>("form");
+      const email = form?.querySelector<HTMLInputElement>("input[name=email]");
+      const submit = form?.querySelector<HTMLButtonElement>("button[type=submit]");
+      const status = dialog?.querySelector<HTMLElement>(".waitlist-status");
+      let spot = "lead";
+
+      // Ad tags on the incoming URL travel with the signup, as on /beta/.
+      const query = new URLSearchParams(location.search);
+      const tags = [query.get("utm_source"), query.get("utm_campaign")].filter(Boolean).join(" ");
+
+      // The status stays in the accessibility tree (empty when idle) so live-region updates are announced.
+      function show(message: string, state?: "done" | "error") {
+        if (!status) return;
+        status.dataset.state = state ?? "";
+        status.textContent = message;
+      }
+
+      if (dialog?.showModal && form && email && submit && status) {
+        document.querySelectorAll<HTMLAnchorElement>("a[data-waitlist]").forEach((link) => {
+          link.addEventListener("click", (event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+            event.preventDefault();
+            spot = link.dataset.waitlist ?? "lead";
+
+            if (!form.hidden) show("");
+            dialog.showModal();
+            (form.hidden ? dialog.querySelector<HTMLElement>("[data-waitlist-close]") : email)?.focus();
+          });
+        });
+
+        dialog.querySelector("[data-waitlist-close]")?.addEventListener("click", () => dialog.close());
+
+        // Content sits in .waitlist-body, so only a backdrop click targets the dialog itself.
+        dialog.addEventListener("click", (event) => {
+          if (event.target === dialog) dialog.close();
+        });
+
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+
+          const address = email.value.trim();
+
+          if (!email.checkValidity() || !address) {
+            show("Please enter a valid email address.", "error");
+            email.focus();
+
+            return;
+          }
+
+          submit.disabled = true;
+          show("");
+
+          try {
+            const response = await fetch(dialog.dataset.endpoint ?? "", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                email: address,
+                source: `beachside.run alternate-2 ${spot} ${tags}`.trim(),
+                website: form.querySelector<HTMLInputElement>("input[name=website]")?.value ?? "",
+              }),
+            });
+
+            const body: { ok?: boolean; message?: string } = await response.json().catch(() => ({}));
+
+            if (response.ok && body.ok === true) {
+              form.hidden = true;
+              show(`You're on the list. We'll email ${address} when the beta opens.`, "done");
+              dialog.querySelector<HTMLElement>("[data-waitlist-close]")?.focus();
+            } else if (response.status === 429) {
+              show("Too many signups from your network just now. Try again in a minute.", "error");
+            } else {
+              show(body.message || "Something went wrong. Please try again.", "error");
+            }
+          } catch {
+            show("Something went wrong. Please try again.", "error");
+          }
+
+          submit.disabled = false;
+        });
+      }
+    </script>
+  </body>
+</html>
