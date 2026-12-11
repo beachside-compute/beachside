@@ -97,10 +97,12 @@ export type CreateInput = {
    */
   lifecycle?: { lifetimeSeconds?: number };
   /**
-   * Controls guest OTLP trace environment injection (`OTEL_EXPORTER_OTLP_ENDPOINT`,
-   * `OTEL_EXPORTER_OTLP_HEADERS`, `TRACEPARENT`) using a short-lived Beachside Cloud ingest token.
-   * Enabled automatically when Beachside Cloud tracing is active; set `false` to disable for this
-   * sandbox, or `true` to require it with warnings on failure. The org token never enters the sandbox.
+   * Controls sandbox-wide guest OTLP trace environment injection (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+   * `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_SERVICE_NAME`, and
+   * `OTEL_RESOURCE_ATTRIBUTES=beachside.sandbox.id=<id>`) using a short-lived Beachside Cloud
+   * ingest token. Enabled automatically when Beachside Cloud tracing is active; set `false` to
+   * disable for this sandbox, or `true` to require it with warnings on failure. The org token
+   * never enters the sandbox.
    */
   trace?: boolean;
 } & SetupCreateOptions;
@@ -119,11 +121,12 @@ export type ExecInput = {
   deadlineSeconds?: number;
   maxOutputBytes?: number;
   /**
-   * Controls guest OTLP trace environment injection (`OTEL_EXPORTER_OTLP_ENDPOINT`,
-   * `OTEL_EXPORTER_OTLP_HEADERS`, `TRACEPARENT`) using a short-lived Beachside Cloud ingest token.
-   * Enabled automatically when Beachside Cloud tracing is active; set `false` to scrub trace env
-   * for this command, or `true` to require it with warnings on failure. The org token never enters
-   * the sandbox.
+   * Controls per-command guest OTLP trace environment injection (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+   * `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_SERVICE_NAME`,
+   * `OTEL_RESOURCE_ATTRIBUTES=beachside.sandbox.id=<id>`, and `TRACEPARENT`) using a short-lived
+   * Beachside Cloud ingest token. Enabled automatically when Beachside Cloud tracing is active;
+   * set `false` to scrub trace env for this command, or `true` to require it with warnings on
+   * failure. The org token never enters the sandbox.
    */
   trace?: boolean;
 };

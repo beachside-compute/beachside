@@ -1655,6 +1655,7 @@ export class AdapterSandbox {
               sandboxId: registration.id,
               ttlSeconds: forkRequest.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
               explicit: explicitTrace,
+              includeTraceParent: false,
             },
             options.signal,
           );
@@ -3267,6 +3268,7 @@ export class AdapterDirectClient {
                     ttlSeconds: request?.lifecycle?.lifetimeSeconds ?? this.defaultLifetimeSeconds,
                     networkPolicy,
                     explicit: explicitTrace,
+                    includeTraceParent: false,
                   },
                   options.signal,
                 );
@@ -3351,7 +3353,13 @@ export class AdapterDirectClient {
   }
   /** Mint an ingest token and build trace env vars, warning and falling back untraced on failure. */
   async resolveTraceEnv(
-    input: { sandboxId?: string; ttlSeconds?: number; networkPolicy?: string; explicit?: boolean },
+    input: {
+      sandboxId?: string;
+      ttlSeconds?: number;
+      networkPolicy?: string;
+      explicit?: boolean;
+      includeTraceParent?: boolean;
+    },
     signal?: AbortSignal,
   ): Promise<TraceEnv | null> {
     const explicit = input.explicit ?? true;
@@ -3409,8 +3417,10 @@ export class AdapterDirectClient {
 
       return buildTraceEnv(
         minted.token,
-        generateTraceParent(activeTraceParent()),
+        input.includeTraceParent === false ? undefined : generateTraceParent(activeTraceParent()),
         endpoints.baseEndpoint,
+        undefined,
+        input.sandboxId ?? minted.sandboxId ?? undefined,
       );
     } catch (cause) {
       if (explicit) {
@@ -4390,11 +4400,13 @@ export type ConnectOptions = ObservabilityOptions &
     cleanup?: { storage?: "require-durable" | "allow-unconfirmed" };
     transfers?: TransferPolicy;
     /**
-     * Beachside Cloud sync: with an org API token (`cloud.token` or `BEACHSIDE_TOKEN`), creates
-     * and forks register with Beachside Cloud first and confirm after, and destroys delete the
-     * record after the provider confirms. `false`, or `BEACHSIDE_CLOUD_REPORTING=0`, turns it off.
+     * Beachside Cloud sync: with an org API token (`cloud.token` or `BEACHSIDE_TOKEN`), or
+     * explicitly opted-in GitHub Actions OIDC (`BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`, `cloud: true`,
+     * or `cloud: { ... }`), creates and forks register with Beachside Cloud first and confirm
+     * after, and destroys delete the record after the provider confirms. `false`, or
+     * `BEACHSIDE_CLOUD_REPORTING=0`, turns it off.
      */
-    cloud?: false | CloudSyncOptions;
+    cloud?: boolean | CloudSyncOptions;
   };
 
 /** Compatibility name for connection controls. */
@@ -4468,17 +4480,21 @@ export async function connectDirect<
     cliSession,
   );
 
-  const onTraceWarning =
-    connectOptions.cloud && connectOptions.cloud.onTraceWarning
-      ? connectOptions.cloud.onTraceWarning
-      : undefined;
+  const cloudOption =
+    connectOptions.cloud === undefined ||
+    connectOptions.cloud === true ||
+    connectOptions.cloud === false
+      ? undefined
+      : connectOptions.cloud;
+
+  const onTraceWarning = cloudOption?.onTraceWarning;
 
   const builtInTracerConfig =
     connectOptions.cloud === false
       ? false
       : {
-          ...connectOptions.cloud,
-          ...(sync?.cloudUrl && !connectOptions.cloud?.url && { url: sync.cloudUrl }),
+          ...cloudOption,
+          ...(sync?.cloudUrl && !cloudOption?.url && { url: sync.cloudUrl }),
         };
 
   const builtInTracer = resolveBuiltInTracer(
@@ -4506,7 +4522,7 @@ export async function connectDirect<
 
   const explicitCloudTraces =
     connectOptions.cloud !== false &&
-    ((connectOptions.cloud?.trace ?? connectOptions.cloud?.traces) === true ||
+    ((cloudOption?.trace ?? cloudOption?.traces) === true ||
       ["1", "true", "on", "yes", "y"].includes(envTraces));
 
   const telemetry = new Telemetry(

@@ -381,6 +381,7 @@ export class AdapterSnapshot {
                 restoreRest.lifecycle?.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
               networkPolicy,
               explicit: explicitTrace,
+              includeTraceParent: false,
             },
             options.signal,
           );

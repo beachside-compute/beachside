@@ -163,7 +163,7 @@ For large matrices, also cap parallel jobs with `strategy.max-parallel` below yo
 
 ## See CI runs in Beachside Cloud
 
-To see CI sandboxes and traces in Beachside Cloud without storing a `BEACHSIDE_TOKEN` secret, grant the job OIDC permissions and trust the workflow in your org:
+To see CI sandboxes and traces in Beachside Cloud without storing a `BEACHSIDE_TOKEN` secret, grant the job OIDC permissions, opt in with `BEACHSIDE_CLOUD: "1"` (or `BEACHSIDE_ORG`), and trust the workflow in your org:
 
 ```yaml
 jobs:
@@ -173,6 +173,7 @@ jobs:
       contents: read
       id-token: write
     env:
+      BEACHSIDE_CLOUD: "1"
       E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
     steps:
       - uses: actions/checkout@v7
@@ -184,7 +185,7 @@ jobs:
 ```
 
 1. **Trust the workflow in Beachside Cloud.** Add the repository and workflow under **GitHub Actions** on your org's **Credentials** page (see [GitHub Actions OIDC](/docs/cli/cloud/#github-actions-oidc-no-stored-secret)).
-2. **Run the workflow.** The CLI automatically exchanges the job's GitHub OIDC token for a short-lived Beachside Cloud workflow token (`bsw_…`) — no `BEACHSIDE_TOKEN` secret or `beachside login` step is required.
+2. **Opt in and run the workflow.** Setting `BEACHSIDE_CLOUD: "1"` (or `BEACHSIDE_ORG`) tells the CLI to exchange the job's GitHub OIDC token for a short-lived Beachside Cloud workflow token (`bsw_…`) — no `BEACHSIDE_TOKEN` secret or `beachside login` step is required. Without explicit opt-in, `id-token: write` alone never contacts Beachside Cloud.
 3. **Inspect traces.** Every traced CLI command and sandbox run appears under **Operations → Traces** in [Beachside Cloud](https://cloud.beachsidecompute.com), with workflow and run provenance alongside your org's fleet.
 
 If you prefer to opt out of traces in CI while keeping OIDC fleet reporting, set `BEACHSIDE_TRACES=0` or pass `--no-trace` (see [Hosted tracing](/docs/cli/configuration/#hosted-tracing) and [Beachside Cloud traces](/docs/observability/#beachside-cloud-traces-nothing-to-install)).

@@ -5,8 +5,10 @@ import { Beachside, Image } from "./index";
 import {
   DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
+  buildTraceEnv,
   clampTraceTtlSeconds,
   generateTraceParent,
+  mergeTraceEnv,
   resolveTraceEndpoints,
   restrictedNetworkWarning,
 } from "./trace";
@@ -328,7 +330,10 @@ test("create({ trace: true }) mints ingest token and injects three OTLP env vars
   );
   expect(captured.createEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
   expect(captured.createEnv?.OTEL_SERVICE_NAME).toBe("beachside-sandbox");
-  expect(captured.createEnv?.TRACEPARENT).toMatch(traceparentPattern);
+  expect(captured.createEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
+    "beachside.sandbox.id=sbx_cloud_00000000000001",
+  );
+  expect(captured.createEnv?.TRACEPARENT).toBeUndefined();
   expect(JSON.stringify(captured.createEnv)).not.toContain(orgToken);
 });
 
@@ -359,6 +364,9 @@ test("exec({ trace: true }) injects three OTLP env vars once on buffered and str
     );
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
     expect(captured.execEnv?.OTEL_SERVICE_NAME).toBe("beachside-sandbox");
+    expect(captured.execEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
+      "beachside.sandbox.id=sbx_cloud_00000000000001",
+    );
     expect(captured.execEnv?.TRACEPARENT).toMatch(traceparentPattern);
     expect(JSON.stringify(captured.execEnv)).not.toContain(orgToken);
 
@@ -372,6 +380,9 @@ test("exec({ trace: true }) injects three OTLP env vars once on buffered and str
     expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
     expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
       `Authorization=Bearer bsi_sbx_cloud_00000000000001_1`,
+    );
+    expect(captured.streamEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
+      "beachside.sandbox.id=sbx_cloud_00000000000001",
     );
     expect(captured.streamEnv?.TRACEPARENT).toMatch(traceparentPattern);
     expect(captured.streamEnv?.TRACEPARENT).not.toBe(captured.execEnv?.TRACEPARENT);
@@ -460,7 +471,7 @@ test("default-on Cloud tracing injects guest OTLP env on create and exec argv sh
   });
 
   try {
-    // Plain create() without trace: true still injects guest OTLP env automatically.
+    // Plain create() without trace: true still injects guest OTLP env automatically, without permanent TRACEPARENT.
     const box = await client.sandboxes.create({ network: "internet" });
     expect(captured.createEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
     expect(captured.createEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
@@ -468,18 +479,29 @@ test("default-on Cloud tracing injects guest OTLP env on create and exec argv sh
     );
     expect(captured.createEnv?.OTEL_EXPORTER_OTLP_PROTOCOL).toBe("http/protobuf");
     expect(captured.createEnv?.OTEL_SERVICE_NAME).toBe("beachside-sandbox");
-    expect(captured.createEnv?.TRACEPARENT).toMatch(traceparentPattern);
+    expect(captured.createEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
+      "beachside.sandbox.id=sbx_cloud_00000000000001",
+    );
+    expect(captured.createEnv?.TRACEPARENT).toBeUndefined();
 
-    // Argv shorthand exec(["echo", "hi"]) also injects guest OTLP env automatically.
+    // Argv shorthand exec(["echo", "hi"]) also injects guest OTLP env with per-call TRACEPARENT.
     await box.exec(["echo", "hi"]);
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(captured.execEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
+      "beachside.sandbox.id=sbx_cloud_00000000000001",
+    );
     expect(captured.execEnv?.TRACEPARENT).toMatch(traceparentPattern);
 
-    // trace: false on exec scrubs OTLP env vars.
-    await box.exec({ command: { kind: "argv", argv: ["echo", "quiet"] }, trace: false });
+    // trace: false on exec scrubs OTLP env vars while preserving unrelated OTEL_RESOURCE_ATTRIBUTES.
+    await box.exec({
+      command: { kind: "argv", argv: ["echo", "quiet"] },
+      env: { OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=staging" },
+      trace: false,
+    });
     expect(captured.execEnv?.OTEL_SDK_DISABLED).toBe("true");
     expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe("");
     expect(captured.execEnv?.TRACEPARENT).toBe("");
+    expect(captured.execEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe("deployment.environment=staging");
 
     // Blocked network on default-on create skips guest env silently without warning.
     captured.createEnv = undefined;
@@ -909,4 +931,80 @@ test("sandboxes.get resolves reopened sandbox Cloud id via fleet API and fails o
   } finally {
     await failingClient.close();
   }
+});
+
+test("mergeTraceEnv merges OTEL_RESOURCE_ATTRIBUTES without duplicating beachside.sandbox.id, and restore omits TRACEPARENT", async () => {
+  const sandboxWide = buildTraceEnv(
+    ingestToken,
+    undefined,
+    DEFAULT_OTLP_ENDPOINT,
+    undefined,
+    "sbx_123",
+  );
+
+  expect(sandboxWide.TRACEPARENT).toBeUndefined();
+  expect(sandboxWide.OTEL_RESOURCE_ATTRIBUTES).toBe("beachside.sandbox.id=sbx_123");
+
+  // Appends beachside.sandbox.id to caller OTEL_RESOURCE_ATTRIBUTES in both implicit and explicit modes.
+  for (const explicit of [false, true]) {
+    const merged = mergeTraceEnv(
+      { OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=prod,service.namespace=agents" },
+      sandboxWide,
+      explicit,
+    );
+
+    expect(merged.OTEL_RESOURCE_ATTRIBUTES).toBe(
+      "deployment.environment=prod,service.namespace=agents,beachside.sandbox.id=sbx_123",
+    );
+    expect(merged.TRACEPARENT).toBeUndefined();
+
+    // Does not duplicate beachside.sandbox.id if caller already set it.
+    const deduped = mergeTraceEnv(
+      { OTEL_RESOURCE_ATTRIBUTES: "env=prod, beachside.sandbox.id=sbx_custom" },
+      sandboxWide,
+      explicit,
+    );
+
+    expect(deduped.OTEL_RESOURCE_ATTRIBUTES).toBe("env=prod,beachside.sandbox.id=sbx_custom");
+  }
+
+  // Restore injects sandbox-wide OTEL_RESOURCE_ATTRIBUTES (merged with caller attrs) without TRACEPARENT.
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured, { restoreEnv: true }),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const snapRef = {
+      version: 1 as const,
+      kind: "snapshot" as const,
+      provider: "fake",
+      scope: { authority: { kind: "account" as const, id: "one" }, partition: { region: "us-1" } },
+      nativeId: "snap-1",
+      ownership: "verified-created" as const,
+    };
+
+    const snap = await client.snapshots.get(snapRef);
+
+    await snap.restore({
+      env: { OTEL_RESOURCE_ATTRIBUTES: "team=platform" },
+    });
+  } finally {
+    await client.close();
+  }
+
+  expect(captured.restoreEnv?.TRACEPARENT).toBeUndefined();
+  expect(captured.restoreEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
+    "team=platform,beachside.sandbox.id=sbx_cloud_00000000000001",
+  );
 });

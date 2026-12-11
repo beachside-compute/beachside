@@ -298,6 +298,7 @@ afterEach(() => {
   else process.env.BEACHSIDE_CONFIG = savedBeachsideConfig;
   delete process.env.BEACHSIDE_TOKEN;
   delete process.env.BEACHSIDE_ORG;
+  delete process.env.BEACHSIDE_CLOUD;
   delete process.env.BEACHSIDE_CLOUD_REPORTING;
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
@@ -961,5 +962,86 @@ test("local SDK scripts fall back to beachside login session outside CI and warn
     ]);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("GitHub Actions OIDC requires explicit opt-in when cloud option is omitted, and activates with BEACHSIDE_CLOUD=1 or cloud: true", async () => {
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://oidc.github.test/token";
+  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "gh-req-token";
+
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls++;
+
+      return cloudFetch(input, init);
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+
+  try {
+    // Omitted `cloud` with only GitHub Actions OIDC env vars must NOT request an OIDC token or contact Cloud.
+    const implicit = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+    });
+
+    await (await implicit.sandboxes.create(base)).destroy();
+    await implicit.close();
+    expect(fetchCalls).toBe(0);
+    expect(oidcExchanges).toBe(0);
+
+    // Explicit `cloud: false` stays disabled even when BEACHSIDE_CLOUD=1 is set.
+    process.env.BEACHSIDE_CLOUD = "1";
+
+    const forcedOff = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+      cloud: false,
+    });
+
+    await (await forcedOff.sandboxes.create(base)).destroy();
+    await forcedOff.close();
+    expect(fetchCalls).toBe(0);
+    expect(oidcExchanges).toBe(0);
+
+    // Explicit BEACHSIDE_CLOUD=1 opts in to GitHub Actions OIDC even with `cloud` omitted.
+    log = [];
+
+    const envOptIn = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+      tracing: false,
+    });
+
+    await (await envOptIn.sandboxes.create(base)).destroy();
+    await envOptIn.close();
+    expect(oidcExchanges).toBe(1);
+    expect(log[0]).toBe("github-oidc GET https://cloud.beachsidecompute.com");
+
+    // Explicit `cloud: true` opts in without BEACHSIDE_CLOUD.
+    delete process.env.BEACHSIDE_CLOUD;
+    log = [];
+    oidcExchanges = 0;
+
+    const boolOptIn = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+      cloud: true,
+      tracing: false,
+    });
+
+    await (await boolOptIn.sandboxes.create(base)).destroy();
+    await boolOptIn.close();
+    expect(oidcExchanges).toBe(1);
+    expect(log[0]).toBe("github-oidc GET https://cloud.beachsidecompute.com");
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

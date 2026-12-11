@@ -3,21 +3,14 @@ import {
   StateClientError,
   createGitHubOidcTokenProvider,
   describeRetry,
+  isBeachsideCloudEnvEnabled,
   isGitHubActionsOidcAvailable,
-  isGitHubOidcNotTrustedError,
   type GitHubOidcTokenProvider,
 } from "beachside/reporting";
 import { z } from "zod";
 import { resolveEnvReferences, type CloudConfig } from "./config";
 import { cloudError } from "./cloud-store";
-import {
-  DEFAULT_CLOUD_URL,
-  callCloud,
-  cloudOrigin,
-  cloudUrl,
-  parseBody,
-  userAgent,
-} from "./cloud-http";
+import { callCloud, cloudOrigin, cloudUrl, parseBody, userAgent } from "./cloud-http";
 import { CliError, registerSecret } from "./output";
 import type { Session } from "./session";
 
@@ -59,7 +52,6 @@ type OidcSessionState = {
   url: string;
   org?: string;
   provider: GitHubOidcTokenProvider;
-  notTrusted?: boolean;
 };
 
 const oidcSessions = new WeakMap<Session, OidcSessionState>();
@@ -164,7 +156,11 @@ export async function resolveCloudAuth(
 
   const { env } = session.ctx;
   const org = env.BEACHSIDE_ORG?.trim() || undefined;
-  const explicit = Boolean(options.explicit || org);
+  const cloudEnvOptIn = isBeachsideCloudEnvEnabled(env);
+  const configStateCloud = (await session.config()).value.state?.kind === "cloud";
+  const explicit = Boolean(options.explicit || org || cloudEnvOptIn || configStateCloud);
+
+  if (!explicit) return null;
 
   if (!isGitHubActionsOidcAvailable(env)) {
     if (org)
@@ -179,13 +175,7 @@ export async function resolveCloudAuth(
 
   if (env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) registerSecret(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
   const url = cloudUrl(env);
-
-  // Never implicitly send GitHub OIDC tokens to custom/non-default hosts without explicit opt-in.
-  if (!explicit && url !== new URL(DEFAULT_CLOUD_URL).origin) return null;
-
   const entry = oidcSession(session, url, org);
-
-  if (entry.notTrusted && !explicit) return null;
 
   const provider = options.detached
     ? createGitHubOidcTokenProvider({
@@ -208,12 +198,6 @@ export async function resolveCloudAuth(
       provider,
     };
   } catch (cause) {
-    if (!explicit && isGitHubOidcNotTrustedError(cause)) {
-      entry.notTrusted = true;
-
-      return null;
-    }
-
     throw githubOidcError(cause, url, org);
   }
 }
