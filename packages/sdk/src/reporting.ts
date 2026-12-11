@@ -48,7 +48,7 @@ export const ObservedSandboxRecord = z.strictObject({
       scope: z.strictObject({
         authority: z.strictObject({ kind: z.string().min(1).max(64), id: z.string().max(512) }),
         partition: z
-          .record(z.string().min(1).max(64), z.string().max(512))
+          .record(z.string().min(1).max(64), z.string().max(2048))
           .refine((partition) => Object.keys(partition).length <= 32),
       }),
       nativeId: z.string().min(1).max(512),
@@ -384,6 +384,23 @@ export const FleetSandboxSource = z.object({
 
 export type FleetSandboxSource = z.infer<typeof FleetSandboxSource>;
 
+export const FleetSandboxReference = z
+  .looseObject({
+    version: z.literal(1),
+    kind: z.literal("sandbox"),
+    provider: z.string().min(1).max(128),
+    scope: z.looseObject({
+      authority: z.looseObject({ kind: z.string().min(1).max(64), id: z.string().max(512) }),
+      partition: z
+        .record(z.string().min(1).max(64), z.string().max(2048))
+        .refine((partition) => Object.keys(partition).length <= 32),
+    }),
+    nativeId: z.string().min(1).max(512),
+    generation: z.string().min(1).max(512).optional(),
+    ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+  })
+  .nullable();
+
 export const FleetSandbox = z.object({
   id: z.string().min(1),
   ref: z.string(),
@@ -396,7 +413,7 @@ export const FleetSandbox = z.object({
   updatedAt: z.string(),
   lastSeenAt: z.string().nullable(),
   archivedAt: z.string().nullable(),
-  reference: ObservedSandboxRecord.shape.reference.optional(),
+  reference: FleetSandboxReference.optional(),
 });
 
 export type FleetSandbox = z.infer<typeof FleetSandbox>;

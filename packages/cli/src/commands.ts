@@ -3774,12 +3774,15 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
         const activeTraceEnv = activePreparedTraceEnv() ?? traceEnv;
 
-        const mergedRunEnv = activeTraceEnv
-          ? applyGuestTraceEnv(input.env, activeTraceEnv, {
-              explicit: explicitRunTrace,
-              sandboxHasCustomOtel: created.record.customOtel,
-            })
-          : input.env;
+        const mergedRunEnv =
+          runTraceFlag === false
+            ? disableTraceEnv(input.env)
+            : activeTraceEnv
+              ? applyGuestTraceEnv(input.env, activeTraceEnv, {
+                  explicit: explicitRunTrace,
+                  sandboxHasCustomOtel: created.record.customOtel,
+                })
+              : input.env;
 
         const execInputWithTrace = mergedRunEnv ? { ...input, env: mergedRunEnv } : input;
 

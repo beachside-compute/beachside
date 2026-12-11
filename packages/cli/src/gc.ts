@@ -10,7 +10,7 @@ import {
 } from "./commands";
 import { CliError, describeError, usage, type BatchItem } from "./output";
 import type { Session } from "./session";
-import { isExplicitTrace, shouldTrace, withPreparedTrace } from "./trace";
+import { withSandboxTrace } from "./trace";
 import { cacheRows, deleteCaches, pruneLines } from "./cache";
 import { listAll } from "./store";
 import { revokeRecordedBoardToken } from "./board";
@@ -74,112 +74,89 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
 
   const candidates = live.filter((candidate) => matches(candidate, labels));
 
-  const runGcLoop = async () => {
-    for (const item of candidates) {
-      const createdAt = item.createdAt === null ? null : Date.parse(item.createdAt);
-      const entry = entries.find(({ record }) => storesSandbox(record, profile, client, item));
+  for (const item of candidates) {
+    const createdAt = item.createdAt === null ? null : Date.parse(item.createdAt);
+    const entry = entries.find(({ record }) => storesSandbox(record, profile, client, item));
 
-      const base: Omit<GcItem, "result"> = {
-        name: entry?.record.name ?? item.id,
-        id: item.id,
-        createdAt: item.createdAt,
-      };
+    const base: Omit<GcItem, "result"> = {
+      name: entry?.record.name ?? item.id,
+      id: item.id,
+      createdAt: item.createdAt,
+    };
 
-      if (cutoff !== null) {
-        if (createdAt === null) {
-          skipped.push({
-            ...base,
-            result: "skipped",
-            reason: `${profile.provider} reports no creation time, so --older-than cannot apply`,
-          });
-          continue;
-        }
-
-        if (createdAt > cutoff) continue;
-      }
-
-      if (!item.reference) {
+    if (cutoff !== null) {
+      if (createdAt === null) {
         skipped.push({
           ...base,
           result: "skipped",
-          reason: `${profile.provider} lists it without a reopenable reference`,
+          reason: `${profile.provider} reports no creation time, so --older-than cannot apply`,
         });
         continue;
       }
 
-      if (entry?.record.adopted) {
-        skipped.push({
-          ...base,
-          result: "skipped",
-          reason: `adopted into the store; remove it with \`beachside rm ${entry.record.name} --force\``,
-        });
-        continue;
-      }
+      if (createdAt > cutoff) continue;
+    }
 
-      if (dryRun) {
-        removed.push({ ...base, result: "would-destroy", retainedResources: [] });
-        continue;
-      }
+    if (!item.reference) {
+      skipped.push({
+        ...base,
+        result: "skipped",
+        reason: `${profile.provider} lists it without a reopenable reference`,
+      });
+      continue;
+    }
 
-      try {
+    if (entry?.record.adopted) {
+      skipped.push({
+        ...base,
+        result: "skipped",
+        reason: `adopted into the store; remove it with \`beachside rm ${entry.record.name} --force\``,
+      });
+      continue;
+    }
+
+    if (dryRun) {
+      removed.push({ ...base, result: "would-destroy", retainedResources: [] });
+      continue;
+    }
+
+    const reference = item.reference;
+
+    try {
+      const destroyOne = async () => {
         let result = "destroyed";
         let retainedResources: string[] = [];
 
         try {
-          const box = await client.sandboxes.get(item.reference, { signal: session.ctx.signal });
+          const box = await client.sandboxes.get(reference, { signal: session.ctx.signal });
           retainedResources = (await box.destroy({ signal: session.ctx.signal })).retainedResources;
         } catch (cause) {
           if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
           result = "gone";
         }
 
-        if (entry) {
-          await revokeRecordedBoardToken(session, entry.record);
-          await forget(store, entry);
-          await noteForgetHerdr(session, entry.record.name, entry.record.addons ?? []);
-        }
+        return { result, retainedResources };
+      };
 
-        removed.push({ ...base, result, retainedResources });
+      const { result, retainedResources } = entry?.record.cloudId
+        ? await withSandboxTrace(session, "beachside.cli.gc", entry.record, () => destroyOne())
+        : await destroyOne();
 
-        if (retainedResources.length)
-          out.note(`${base.name}: retained ${retainedResources.join(", ")}`);
-      } catch (cause) {
-        const report = describeError(cause);
-        lastCause = cause;
-        failed.push({ ...base, result: "failed", code: report.code, reason: report.message });
+      if (entry) {
+        await revokeRecordedBoardToken(session, entry.record);
+        await forget(store, entry);
+        await noteForgetHerdr(session, entry.record.name, entry.record.addons ?? []);
       }
+
+      removed.push({ ...base, result, retainedResources });
+
+      if (retainedResources.length)
+        out.note(`${base.name}: retained ${retainedResources.join(", ")}`);
+    } catch (cause) {
+      const report = describeError(cause);
+      lastCause = cause;
+      failed.push({ ...base, result: "failed", code: report.code, reason: report.message });
     }
-  };
-
-  const cloudTrackedIds = candidates.flatMap((item) => {
-    if (cutoff !== null) {
-      const createdAt = item.createdAt === null ? null : Date.parse(item.createdAt);
-
-      if (createdAt === null || createdAt > cutoff) return [];
-    }
-
-    if (!item.reference) return [];
-    const entry = entries.find(({ record }) => storesSandbox(record, profile, client, item));
-
-    if (entry?.record.adopted || !entry?.record.cloudId) return [];
-
-    return [entry.record.cloudId];
-  });
-
-  if (!dryRun && cloudTrackedIds.length > 0 && (await shouldTrace(session, undefined, profile))) {
-    const explicit = await isExplicitTrace(session, undefined, profile);
-
-    await withPreparedTrace(
-      session,
-      "beachside.cli.gc",
-      {
-        ...(cloudTrackedIds.length === 1 && { sandboxId: cloudTrackedIds[0] }),
-        explicit,
-      },
-      () => runGcLoop(),
-    );
-  } else {
-    await runGcLoop();
   }
 
   if (failed.length === 1 && !removed.length) throw lastCause;

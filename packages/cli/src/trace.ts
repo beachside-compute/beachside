@@ -155,12 +155,25 @@ export function applyGuestTraceEnv<V>(
 }
 
 function warnLocalStateTracingSkipped(session: Session, flag: boolean | undefined): void {
-  if (flag === true || envTraceSetting(session.ctx.env) === true) {
+  if (flag === true || (flag !== false && envTraceSetting(session.ctx.env) === true)) {
     session.noteOnce(
       "local_state_trace_skipped",
       "warning: tracing skipped — the local state store disables Beachside Cloud tracing; running untraced",
     );
   }
+}
+
+async function cloudReportingDisabledReason(session: Session): Promise<string | null> {
+  const { env } = session.ctx;
+
+  if (reportingOff(env)) return "BEACHSIDE_CLOUD_REPORTING=0";
+
+  const loaded = await session.config();
+
+  if (!env.BEACHSIDE_TOKEN?.trim() && loaded.value.cloud?.reporting === false)
+    return "cloud.reporting=false";
+
+  return null;
 }
 
 export type TraceStatus = {
@@ -434,6 +447,19 @@ export async function shouldTrace(
     return false;
   }
 
+  const reportingDisabled = await cloudReportingDisabledReason(session);
+
+  if (reportingDisabled) {
+    if (flag === true || (flag !== false && envTraceSetting(session.ctx.env) === true)) {
+      session.noteOnce(
+        "cloud_reporting_trace_skipped",
+        `warning: tracing skipped — Beachside Cloud reporting is disabled (${reportingDisabled}); running untraced`,
+      );
+    }
+
+    return false;
+  }
+
   if (flag !== undefined) return flag;
 
   const fromEnv = envTraceSetting(session.ctx.env);
@@ -474,9 +500,24 @@ export async function prepareTraceEnv(
 ): Promise<TraceEnv | null> {
   if (await usesLocalStateStore(session)) return null;
 
-  const { out, signal } = session.ctx;
+  const { signal } = session.ctx;
   const explicit = options.explicit ?? true;
   const remint = options.remint ?? false;
+
+  const reportingDisabled = await cloudReportingDisabledReason(session);
+
+  if (reportingDisabled) {
+    if (explicit) {
+      session.noteOnce(
+        remint ? "trace_remint_reporting_off" : "trace_skip_reporting_off",
+        remint
+          ? `warning: could not re-mint sandbox-scoped trace ingest token — Beachside Cloud reporting is disabled (${reportingDisabled}); continuing with unscoped token`
+          : `warning: tracing skipped — Beachside Cloud reporting is disabled (${reportingDisabled}); running untraced`,
+      );
+    }
+
+    return null;
+  }
 
   const endpoints = resolveTraceEndpoints({
     tracesUrl: session.ctx.env.BEACHSIDE_TRACES_URL,
@@ -485,10 +526,23 @@ export async function prepareTraceEnv(
 
   if (!endpoints) {
     if (explicit) {
-      out.note(
-        remint
-          ? "warning: could not re-mint sandbox-scoped trace ingest token — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; continuing with unscoped token"
-          : "warning: tracing skipped — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; running untraced",
+      const invalidTracesUrl = session.ctx.env.BEACHSIDE_TRACES_URL?.trim();
+
+      session.noteOnce(
+        invalidTracesUrl
+          ? remint
+            ? "trace_remint_invalid_url"
+            : "trace_skip_invalid_url"
+          : remint
+            ? "trace_remint_custom_cloud_url"
+            : "trace_skip_custom_cloud_url",
+        invalidTracesUrl
+          ? remint
+            ? `warning: could not re-mint sandbox-scoped trace ingest token — invalid BEACHSIDE_TRACES_URL (${invalidTracesUrl}); continuing with unscoped token`
+            : `warning: tracing skipped — invalid BEACHSIDE_TRACES_URL (${invalidTracesUrl}); use https (or http for localhost); running untraced`
+          : remint
+            ? "warning: could not re-mint sandbox-scoped trace ingest token — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; continuing with unscoped token"
+            : "warning: tracing skipped — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; running untraced",
       );
     }
 
@@ -500,7 +554,8 @@ export async function prepareTraceEnv(
     allowlist: options.allowlist,
   });
 
-  if (networkWarning && explicit) out.note(`warning: ${networkWarning}`);
+  if (networkWarning && explicit)
+    session.noteOnce(`trace_network_warning:${networkWarning}`, `warning: ${networkWarning}`);
 
   let client;
 
@@ -508,7 +563,8 @@ export async function prepareTraceEnv(
     client = await cloudStateClient(session);
   } catch (cause) {
     if (explicit) {
-      out.note(
+      session.noteOnce(
+        remint ? "trace_remint_auth_error" : "trace_skip_auth_error",
         remint
           ? `warning: could not re-mint sandbox-scoped trace ingest token — could not authenticate with Beachside Cloud (${describeError(cause).message}); continuing with unscoped token`
           : `warning: tracing skipped — could not authenticate with Beachside Cloud (${describeError(cause).message}); running untraced`,
@@ -520,7 +576,8 @@ export async function prepareTraceEnv(
 
   if (!client) {
     if (explicit) {
-      out.note(
+      session.noteOnce(
+        remint ? "trace_remint_signed_out" : "trace_skip_signed_out",
         remint
           ? "warning: could not re-mint sandbox-scoped trace ingest token — not signed in to Beachside Cloud; continuing with unscoped token"
           : "warning: tracing skipped — not signed in to Beachside Cloud (run `beachside login` or set BEACHSIDE_TOKEN); running untraced",
@@ -555,7 +612,8 @@ export async function prepareTraceEnv(
       const reason =
         cause instanceof StateClientError ? cloudCause(cause) : describeError(cause).message;
 
-      out.note(
+      session.noteOnce(
+        remint ? "trace_remint_mint_error" : "trace_skip_mint_error",
         remint
           ? `warning: could not mint sandbox-scoped trace ingest token (${reason}); continuing with unscoped token`
           : `warning: tracing skipped — could not mint trace ingest token (${reason}); running untraced`,
@@ -650,7 +708,8 @@ export async function withPreparedTrace<T>(
         allowlist: options.allowlist,
       });
 
-      if (networkWarning) session.ctx.out.note(`warning: ${networkWarning}`);
+      if (networkWarning)
+        session.noteOnce(`trace_network_warning:${networkWarning}`, `warning: ${networkWarning}`);
     }
 
     const resolvedSandboxId = options.sandboxId ?? existing.sandboxId;

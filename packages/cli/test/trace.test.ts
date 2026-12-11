@@ -7,7 +7,13 @@ import { DEFAULT_OTLP_ENDPOINT } from "beachside/reporting";
 import { z } from "zod";
 import type { LoadedConfig } from "../src/config";
 import type { OrgConfigState } from "../src/org-config";
-import { disableTraceEnv, resolveTraceSetting, resolveTraceStatus } from "../src/trace";
+import {
+  disableTraceEnv,
+  prepareTraceEnv,
+  resolveTraceSetting,
+  resolveTraceStatus,
+  shouldTrace,
+} from "../src/trace";
 import { Session } from "../src/session";
 import { Output } from "../src/output";
 
@@ -1219,28 +1225,107 @@ test("default-on tracing skips read-only inspect and cat unless --trace is passe
   expect(mintCalls).toHaveLength(1);
 });
 
-test("gc mints at most one trace token when destroying multiple sandboxes", async () => {
-  const configPath = await writeConfig();
+test("gc traces each Cloud-tracked sandbox destroy with its own sandboxId", async () => {
+  const spans: Array<{
+    name: string;
+    traceId?: string;
+    attributes?: Array<{ key: string; value: { stringValue?: string } }>;
+  }> = [];
 
-  const created1 = await runCli(
-    ["create", "--name", "gc-box-1", "--prepared", "fake-starter", "--label", "batch=gc1"],
-    configPath,
-  );
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const OtlpPayload = z.object({
+        resourceSpans: z
+          .array(
+            z.object({
+              scopeSpans: z
+                .array(
+                  z.object({
+                    spans: z
+                      .array(
+                        z.object({
+                          name: z.string(),
+                          traceId: z.string().optional(),
+                          attributes: z
+                            .array(
+                              z.object({
+                                key: z.string(),
+                                value: z.object({ stringValue: z.string().optional() }),
+                              }),
+                            )
+                            .optional(),
+                        }),
+                      )
+                      .optional(),
+                  }),
+                )
+                .optional(),
+            }),
+          )
+          .optional(),
+      });
 
-  expect(created1.exitCode).toBe(0);
+      const payload = OtlpPayload.parse(await req.json());
 
-  const created2 = await runCli(
-    ["create", "--name", "gc-box-2", "--prepared", "fake-starter", "--label", "batch=gc1"],
-    configPath,
-  );
+      for (const rs of payload.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const span of ss.spans ?? []) spans.push(span);
+        }
+      }
 
-  expect(created2.exitCode).toBe(0);
+      return new Response(null, { status: 200 });
+    },
+  });
 
-  mintCalls = [];
+  try {
+    const configPath = await writeConfig();
 
-  const gced = await runCli(["gc", "--label", "batch=gc1"], configPath);
-  expect(gced.exitCode).toBe(0);
-  expect(mintCalls).toHaveLength(1);
+    const created1 = await runCli(
+      ["create", "--name", "gc-box-1", "--prepared", "fake-starter", "--label", "batch=gc1"],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(created1.exitCode).toBe(0);
+
+    const created2 = await runCli(
+      ["create", "--name", "gc-box-2", "--prepared", "fake-starter", "--label", "batch=gc1"],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(created2.exitCode).toBe(0);
+
+    spans.length = 0;
+    mintCalls = [];
+
+    const gced = await runCli(["gc", "--label", "batch=gc1", "--json"], configPath, {
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    });
+
+    expect(gced.exitCode).toBe(0);
+    expect(mintCalls).toHaveLength(2);
+    const mintedSandboxIds = mintCalls.map((call) => MintRequestBody.parse(call.body).sandboxId);
+    expect(mintedSandboxIds.every((id) => Boolean(id?.startsWith("sbx_")))).toBe(true);
+    expect(new Set(mintedSandboxIds).size).toBe(2);
+
+    const gcRoots = spans.filter((s) => s.name === "beachside.cli.gc");
+    expect(gcRoots).toHaveLength(2);
+
+    const spanSandboxIds = gcRoots.map(
+      (s) => s.attributes?.find((a) => a.key === "beachside.sandbox.id")?.value.stringValue,
+    );
+
+    expect(new Set(spanSandboxIds)).toEqual(new Set(mintedSandboxIds));
+
+    const gcJson = JSON.parse(gced.stdout);
+    expect(gcJson.traceUrl).toBeDefined();
+    expect(gcRoots.map((s) => s.traceId)).toContain(gcJson.traceId);
+  } finally {
+    collector.stop(true);
+  }
 });
 
 test("run stamps beachside.sandbox.id on root span, uses re-minted token, and exec guest TRACEPARENT parents under SDK span", async () => {
@@ -1899,4 +1984,150 @@ test("restricted network warning honors custom BEACHSIDE_TRACES_URL and profile 
 
   expect(blocked.exitCode).toBe(0);
   expect(blocked.stderr).toContain("other-otlp.example.com");
+});
+
+test("run --snapshot --no-trace scrubs inherited OTLP env vars", async () => {
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    ["create", "--name", "snap-src", "--prepared", "fake-starter", "--trace"],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+
+  const primed = await runCli(["exec", "snap-src", "--", "true"], configPath);
+  expect(primed.exitCode).toBe(0);
+
+  const snapped = await runCli(
+    ["snapshot", "create", "snap-src", "--name", "traced-snap"],
+    configPath,
+  );
+
+  expect(snapped.exitCode).toBe(0);
+
+  mintCalls = [];
+
+  const ran = await runCli(
+    [
+      "run",
+      "--snapshot",
+      "traced-snap",
+      "--no-trace",
+      "--",
+      "sh",
+      "-c",
+      'printf "%s|%s|%s|%s" "$OTEL_SDK_DISABLED" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT"',
+    ],
+    configPath,
+  );
+
+  expect(ran.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+  expect(ran.stdout.split("|")).toEqual(["true", "", "", ""]);
+});
+
+test("prepareTraceEnv and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL and reportingOff", async () => {
+  const configPath = await writeConfig();
+
+  const makeSession = (env: Record<string, string | undefined>, notes: string[]) => {
+    const out = new Output(false, {
+      stdout: () => {},
+      stderr: (chunk) =>
+        notes.push(chunk instanceof Uint8Array ? new TextDecoder().decode(chunk) : chunk),
+    });
+
+    return new Session({
+      out,
+      env: { ...env },
+      cwd: dir,
+      flags: { config: configPath, json: false, offline: false },
+      stdin: () =>
+        (async function* () {
+          // empty stdin
+        })(),
+      signal: new AbortController().signal,
+    });
+  };
+
+  // 1. Invalid non-HTTPS BEACHSIDE_TRACES_URL reports invalid URL instead of custom cloud URL guidance.
+  const invalidUrlNotes: string[] = [];
+
+  const invalidUrlSession = makeSession(
+    {
+      BEACHSIDE_TOKEN: orgToken,
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_TRACES_URL: "http://insecure.example.com/v1/traces",
+    },
+    invalidUrlNotes,
+  );
+
+  expect(await prepareTraceEnv(invalidUrlSession, { explicit: true })).toBeNull();
+  expect(await prepareTraceEnv(invalidUrlSession, { explicit: true })).toBeNull();
+  expect(invalidUrlNotes).toHaveLength(1);
+  expect(invalidUrlNotes.join("\n")).toContain("invalid BEACHSIDE_TRACES_URL");
+  expect(invalidUrlNotes.join("\n")).not.toContain("custom BEACHSIDE_CLOUD_URL");
+
+  // 2. Missing BEACHSIDE_TRACES_URL with custom BEACHSIDE_CLOUD_URL reports custom cloud URL guidance.
+  const customCloudNotes: string[] = [];
+
+  const customCloudSession = makeSession(
+    {
+      BEACHSIDE_TOKEN: orgToken,
+      BEACHSIDE_CLOUD_URL: "https://cloud.selfhosted.example.com",
+    },
+    customCloudNotes,
+  );
+
+  expect(await prepareTraceEnv(customCloudSession, { explicit: true })).toBeNull();
+  expect(customCloudNotes.join("\n")).toContain(
+    "set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL",
+  );
+
+  // 3. BEACHSIDE_CLOUD_REPORTING=0 reports Cloud reporting disabled instead of "not signed in".
+  const reportingOffNotes: string[] = [];
+
+  const reportingOffSession = makeSession(
+    {
+      BEACHSIDE_TOKEN: orgToken,
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_TRACES_URL: DEFAULT_OTLP_ENDPOINT,
+      BEACHSIDE_CLOUD_REPORTING: "0",
+    },
+    reportingOffNotes,
+  );
+
+  expect(await shouldTrace(reportingOffSession, true)).toBe(false);
+  expect(reportingOffNotes.join("\n")).toContain("BEACHSIDE_CLOUD_REPORTING=0");
+  expect(reportingOffNotes.join("\n")).not.toContain("not signed in");
+
+  const directReportingOffNotes: string[] = [];
+
+  const directReportingOffSession = makeSession(
+    {
+      BEACHSIDE_TOKEN: orgToken,
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_TRACES_URL: DEFAULT_OTLP_ENDPOINT,
+      BEACHSIDE_CLOUD_REPORTING: "0",
+    },
+    directReportingOffNotes,
+  );
+
+  expect(await prepareTraceEnv(directReportingOffSession, { explicit: true })).toBeNull();
+  expect(directReportingOffNotes.join("\n")).toContain("BEACHSIDE_CLOUD_REPORTING=0");
+  expect(directReportingOffNotes.join("\n")).not.toContain("not signed in");
+
+  // 4. End-to-end: BEACHSIDE_CLOUD_REPORTING=0 beachside create --trace warns about reporting disabled.
+  mintCalls = [];
+
+  const createdOff = await runCli(
+    ["create", "--name", "reporting-off-box", "--prepared", "fake-starter", "--trace"],
+    configPath,
+    { BEACHSIDE_CLOUD_REPORTING: "0" },
+  );
+
+  expect(createdOff.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+  expect(createdOff.stderr).toContain("BEACHSIDE_CLOUD_REPORTING=0");
+  expect(createdOff.stderr).not.toContain("not signed in");
 });
