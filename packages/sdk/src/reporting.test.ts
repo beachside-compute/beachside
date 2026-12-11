@@ -541,3 +541,45 @@ test("StateClient.touchSnapshotUse posts to /state/snapshot/:ref/use and drains 
   );
   expect(drained || response.bodyUsed).toBe(true);
 });
+
+test("StateClient.updateRecord sends If-Match CAS header, preserves extra fields, and rejects empty version or conflicts", async () => {
+  const fake = fakeFetch([
+    Response.json({ id: "sbx_0123456789abcdefghij", version: "v2" }),
+    Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 }),
+  ]);
+
+  const state = client(fake.fetch);
+
+  const cliRecord = {
+    ...record,
+    status: "created",
+    profile: "dev-boxd",
+    setup: { digest: "abc", state: "ready" },
+  };
+
+  const updated = await state.updateRecord("sandbox", "web", cliRecord, "v1");
+
+  expect(updated).toEqual({
+    id: "sbx_0123456789abcdefghij",
+    record: cliRecord,
+    version: "v2",
+  });
+  expect(fake.calls[0]?.method).toBe("PUT");
+  expect(fake.calls[0]?.url).toBe("https://cloud.example.com/api/orgs/org_one/state/sandbox/web");
+  expect(fake.calls[0]?.headers.get("if-match")).toBe("v1");
+  expect(fake.calls[0]?.headers.get("if-none-match")).toBeNull();
+  expect(fake.calls[0]?.body).toEqual({ record: cliRecord });
+
+  // Stale CAS version returns CONFLICT without retries.
+  const conflict = await rejection(state.updateRecord("sandbox", "web", cliRecord, "v1"));
+
+  expect(conflict.code).toBe("CONFLICT");
+  expect(conflict.retryable).toBe(false);
+  expect(fake.calls).toHaveLength(2);
+
+  // Empty version is refused locally before any HTTP call.
+  const empty = await rejection(state.updateRecord("sandbox", "web", cliRecord, "   "));
+
+  expect(empty.code).toBe("REFUSED");
+  expect(fake.calls).toHaveLength(2);
+});

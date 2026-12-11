@@ -117,6 +117,7 @@ import { CloudStateStore } from "./cloud-store";
 import { FRESH_MS, type CachedSandbox } from "./record-cache";
 import {
   checkName,
+  FsStateStore,
   generatedName,
   listAll,
   newSandboxId,
@@ -513,7 +514,7 @@ async function claimName(
 ): Promise<Versioned> {
   for (let attempt = 0; ; attempt++) {
     const name = requested ? checkName(requested) : generatedName();
-    const full = { ...record, id: newSandboxId(), name };
+    const full = { ...record, ...(store instanceof FsStateStore && { id: newSandboxId() }), name };
 
     try {
       const { version, cloudId } = await store.create("sandbox", name, full);

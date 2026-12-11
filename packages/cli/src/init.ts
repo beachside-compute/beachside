@@ -34,7 +34,13 @@ import {
   storeInKeychain,
 } from "./secrets";
 import type { Session } from "./session";
-import { newSandboxId, RecordName, type SandboxRecord, type StateStore } from "./store";
+import {
+  FsStateStore,
+  newSandboxId,
+  RecordName,
+  type SandboxRecord,
+  type StateStore,
+} from "./store";
 import { shellQuote } from "./transfer";
 import { parsePairs } from "./units";
 
@@ -418,7 +424,7 @@ async function claimTrySandbox(
     const record: SandboxRecord = {
       format: 1,
       kind: "sandbox",
-      id: newSandboxId(),
+      ...(store instanceof FsStateStore && { id: newSandboxId() }),
       name,
       status: "creating",
       profile: draft.name,

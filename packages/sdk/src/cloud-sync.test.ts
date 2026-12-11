@@ -10,15 +10,15 @@ import {
   sandboxReference,
   type SandboxReference,
 } from "@beachside/adapter";
-import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
+import { Beachside, BeachsideError, Image } from "./index";
 import { cloudSync, readCliCloudSession } from "./cloud-sync";
 import {
   StateClient,
+  StateRecordPayload,
   fleetStatus,
   observedReference,
   sandboxUsage,
   type CloudRetryEvent,
-  type StateRecordPayload,
 } from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
@@ -39,8 +39,16 @@ let records: {
 /** What the fake provider's inspect answers with. */
 let inspecting: "known" | "unknown" | "fail" = "known";
 
-/** How the fake cloud fails: every call, only confirms, only deletes, or a refused token. */
-let failing: "none" | "all" | "confirm" | "delete" | "token" = "none";
+/** How the fake cloud fails: every call, only confirms, suspend/resume writes, deletes, token, or forbidden. */
+let failing: "none" | "all" | "confirm" | "suspend" | "resume" | "delete" | "token" | "forbidden" =
+  "none";
+
+/** Active rows stored in the fake cloud, keyed by pathname. */
+let storedRows: Map<string, { id: string; record: StateRecordPayload; version: string }>;
+let rowSeq = 0;
+
+/** If-Match headers sent on PUT/DELETE calls, in order. */
+let sentIfMatch: (string | null)[];
 
 /** How POST /api/auth/github-oidc answers during OIDC tests. */
 let oidcMode: "ok" | "not_trusted" | "not_found" | "ambiguous" | "hang" = "ok";
@@ -176,12 +184,21 @@ const cloudFetch: typeof fetch = Object.assign(
       return Response.json({ value: "gh-oidc-jwt" });
     }
 
-    const sent = init.body ? Sent.safeParse(JSON.parse(String(init.body))).data?.record : undefined;
+    const parsedBody = init.body ? JSON.parse(String(init.body)) : null;
+    const sent = parsedBody ? Sent.safeParse(parsedBody).data?.record : undefined;
+
+    const rawRecord = parsedBody
+      ? z.object({ record: StateRecordPayload }).safeParse(parsedBody).data?.record
+      : undefined;
+
+    const headers = new Headers(init.headers);
     log.push(`cloud ${method} ${url.pathname.replace("/api/orgs/org_one/state/sandbox", "")}`);
 
     if (
       failing === "all" ||
-      (failing === "confirm" && sent?.status === "created") ||
+      (failing === "confirm" && method === "PUT" && sent?.status === "created") ||
+      (failing === "suspend" && method === "PUT" && sent?.status === "suspended") ||
+      (failing === "resume" && method === "PUT" && sent?.status === "created") ||
       (failing === "delete" && method === "DELETE")
     )
       throw new TypeError("connection refused");
@@ -227,6 +244,12 @@ const cloudFetch: typeof fetch = Object.assign(
     if (failing === "token" && url.pathname !== "/api/token")
       return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
 
+    if (failing === "forbidden" && url.pathname !== "/api/token")
+      return Response.json(
+        { error: { code: "forbidden", message: "missing role" } },
+        { status: 403 },
+      );
+
     if (url.pathname === "/api/token")
       return Response.json({
         org: { id: "org_one", slug: "one", name: "One" },
@@ -234,11 +257,57 @@ const cloudFetch: typeof fetch = Object.assign(
         name: "ci",
       });
 
-    if (sent) records.push(sent);
+    if (method === "GET") {
+      const existing = storedRows.get(url.pathname);
 
-    if (method === "DELETE") return new Response(null, { status: 204 });
+      if (!existing)
+        return Response.json({ error: { code: "not_found", message: "missing" } }, { status: 404 });
 
-    return Response.json({ id: "sbx_abcdefghijklmnopqrst", version: "v1" }, { status: 201 });
+      return Response.json(existing);
+    }
+
+    if (method === "DELETE") {
+      const ifMatch = headers.get("if-match");
+      sentIfMatch.push(ifMatch);
+      const existing = storedRows.get(url.pathname);
+
+      if (!existing) return new Response(null, { status: 204 });
+
+      if (ifMatch && existing.version !== ifMatch)
+        return Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 });
+
+      storedRows.delete(url.pathname);
+
+      return new Response(null, { status: 204 });
+    }
+
+    if (method === "PUT") {
+      const ifNoneMatch = headers.get("if-none-match") === "*";
+      const ifMatch = headers.get("if-match");
+      sentIfMatch.push(ifMatch);
+      const existing = storedRows.get(url.pathname);
+
+      if (ifNoneMatch && existing)
+        return Response.json({ error: { code: "conflict", message: "taken" } }, { status: 409 });
+
+      if (ifMatch && (!existing || existing.version !== ifMatch))
+        return Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 });
+
+      if (sent) records.push(sent);
+      rowSeq++;
+      const id = existing?.id ?? `sbx_${String(rowSeq).padStart(20, "0")}`;
+      const version = `v${rowSeq}`;
+
+      if (sent?.status === "failed") {
+        storedRows.delete(url.pathname);
+      } else if (rawRecord) {
+        storedRows.set(url.pathname, { id, record: rawRecord, version });
+      }
+
+      return Response.json({ id, version }, { status: existing ? 200 : 201 });
+    }
+
+    return Response.json({ error: { code: "not_found" } }, { status: 404 });
   },
   { preconnect: fetch.preconnect },
 );
@@ -246,7 +315,6 @@ const cloudFetch: typeof fetch = Object.assign(
 const base = { environment: Image.prepared("base") };
 
 let retries: CloudRetryEvent[];
-let pending: CloudPendingEvent[];
 
 function connect(
   cloud: false | { url?: string; token?: string; org?: string; githubActionsOidc?: boolean } = {
@@ -268,7 +336,6 @@ function connect(
       timeoutMs: 200,
       fetch: cloudFetch,
       onRetry: (event) => retries.push(event),
-      onPending: (event) => pending.push(event),
     },
   });
 }
@@ -292,12 +359,14 @@ beforeEach(() => {
   process.env.BEACHSIDE_CONFIG = "/nonexistent-beachside-test-config.json";
   log = [];
   records = [];
+  storedRows = new Map();
+  rowSeq = 0;
+  sentIfMatch = [];
   failing = "none";
   inspecting = "known";
   oidcMode = "ok";
   oidcExchanges = 0;
   retries = [];
-  pending = [];
 });
 
 afterEach(() => {
@@ -327,26 +396,31 @@ test("without a token, or with sync off, nothing is sent", async () => {
   expect(log.filter((entry) => entry.startsWith("cloud"))).toEqual([]);
 });
 
-test("register first, then create, confirm, and delete after the destroy", async () => {
+test("register first at :ref = name, then create, CAS confirm, pre-check, and delete after destroy", async () => {
   process.env.BEACHSIDE_TOKEN = apiToken;
   const client = await connect({});
   const box = await client.sandboxes.create({ ...base, labels: { team: "a" } });
   await box.destroy();
   await client.close();
 
+  const name = records[0]?.name;
+
+  expect(name).toMatch(/^sdk-[0-9a-z]{8}$/);
   expect(log).toEqual([
     "cloud GET /api/token",
-    expect.stringMatching(/^cloud PUT \/sbx_[0-9a-z]{26}$/),
+    `cloud PUT /${name}`,
     "provider create",
-    expect.stringMatching(/^cloud PUT \/sbx_/),
+    `cloud PUT /${name}`,
+    `cloud GET /${name}`,
     "provider destroy",
-    expect.stringMatching(/^cloud DELETE \/sbx_/),
+    `cloud DELETE /${name}`,
   ]);
+  expect(sentIfMatch).toEqual([null, "v1", "v2"]);
   expect(records).toMatchObject([
     { status: "creating", labels: { team: "a" } },
     { status: "created", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
   ]);
-  expect(records[0]?.name).toMatch(/^sdk-[0-9a-z]{8}$/);
+  expect("id" in (records[0] ?? {})).toBe(false);
 });
 
 test("a confirmed suspend sends suspended and a resume sends created, with the current reference", async () => {
@@ -431,24 +505,58 @@ test("a requested size with extra keys still counts; sizes beyond the cloud's li
   expect(fleetStatus("suspended")).toBe("sleeping");
 });
 
-test("a cloud outage during suspend or resume is held as pending, and the provider call succeeds", async () => {
+test("unreachable or refusing Cloud fails suspend, resume, and destroy before touching the provider", async () => {
   const client = await connect();
   const box = await client.sandboxes.create(base);
+
+  // 1. Transient Cloud outage fails with effect: 'none', retryable: true before provider calls.
   failing = "all";
-  pending = [];
+  log = [];
 
-  await box.suspend();
-  await box.resume();
+  for (const op of [() => box.suspend(), () => box.resume(), () => box.destroy()]) {
+    const error = await refusal(op());
 
-  expect(log.filter((entry) => entry.startsWith("provider ")).slice(-2)).toEqual([
-    "provider suspend",
-    "provider resume",
-  ]);
-  expect(pending.length).toBeGreaterThan(0);
-  expect(pending[0]).toMatchObject({ op: "put", status: "suspended" });
-  expect(pending.at(-1)).toMatchObject({ op: "put", status: "created" });
+    expect(error).toMatchObject({ code: "UNAVAILABLE", effect: "none", retryable: true });
+    expect(log.some((entry) => entry.startsWith("provider "))).toBe(false);
+  }
 
+  // 2. Permanent Cloud refusals fail immediately with effect: 'none', retryable: false.
+  failing = "token";
+  log = [];
+  retries = [];
+  const unauthSuspend = await refusal(box.suspend());
+  expect(unauthSuspend).toMatchObject({
+    code: "UNAUTHENTICATED",
+    effect: "none",
+    retryable: false,
+  });
+  expect(retries).toEqual([]);
+  expect(log.some((entry) => entry.startsWith("provider "))).toBe(false);
+
+  failing = "forbidden";
+  log = [];
+  const forbiddenDestroy = await refusal(box.destroy());
+  expect(forbiddenDestroy).toMatchObject({ code: "FORBIDDEN", effect: "none", retryable: false });
+  expect(log.some((entry) => entry.startsWith("provider "))).toBe(false);
+
+  // 3. Missing Cloud record (404) rejects suspend/resume with NOT_FOUND before provider,
+  //    while destroy still cleans up provider compute cleanly.
   failing = "none";
+  storedRows.clear();
+  log = [];
+
+  const missingSuspend = await refusal(box.suspend());
+  expect(missingSuspend).toMatchObject({ code: "NOT_FOUND", effect: "none", retryable: false });
+  expect(log.some((entry) => entry.startsWith("provider "))).toBe(false);
+
+  const missingResume = await refusal(box.resume());
+  expect(missingResume).toMatchObject({ code: "NOT_FOUND", effect: "none", retryable: false });
+  expect(log.some((entry) => entry.startsWith("provider "))).toBe(false);
+
+  await box.destroy();
+  expect(log).toContain("provider destroy");
+  expect(log.some((entry) => entry.startsWith("cloud DELETE"))).toBe(false);
+
   await client.close();
 });
 
@@ -457,7 +565,7 @@ test("a cloud that cannot be reached fails the create before the provider, with 
   const client = await connect();
   const error = await refusal(client.sandboxes.create(base));
 
-  expect(error).toMatchObject({ code: "UNAVAILABLE", effect: "none" });
+  expect(error).toMatchObject({ code: "UNAVAILABLE", effect: "none", retryable: true });
   expect(error.message).toContain("unreachable after 3 tries");
   expect(retries.map((event) => event.attempt)).toEqual([2, 3]);
   expect(log.includes("provider create")).toBe(false);
@@ -468,48 +576,204 @@ test("a refused token fails at once, with no retries", async () => {
   const client = await connect();
   failing = "token";
 
-  expect(await refusal(client.sandboxes.create(base))).toMatchObject({ code: "UNAUTHENTICATED" });
+  expect(await refusal(client.sandboxes.create(base))).toMatchObject({
+    code: "UNAUTHENTICATED",
+    effect: "none",
+    retryable: false,
+  });
   expect(retries).toEqual([]);
   expect(log).toEqual(["cloud GET /api/token", expect.stringMatching(/^cloud PUT/)]);
   await client.close();
 });
 
-test("a lost confirm is held, reported and resent with the next cloud call", async () => {
-  failing = "confirm";
+test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect applied, retryable false, and reference", async () => {
   const client = await connect();
-  const first = await client.sandboxes.create(base);
 
-  expect(pending).toMatchObject([{ op: "put", status: "created", pending: 1 }]);
-  expect(pending[0]?.cause.code).toBe("UNREACHABLE");
+  // 1. Create succeeded at provider, confirm PUT failed.
+  failing = "confirm";
+  const createErr = await refusal(client.sandboxes.create({ ...base, name: "confirm-fail" }));
 
+  expect(createErr).toMatchObject({
+    code: "CLOUD_WRITE_FAILED",
+    effect: "applied",
+    retryable: false,
+  });
+  expect(createErr.message).toContain("confirm-fail");
+  expect(createErr.message).toContain("do not blindly retry");
+  expect(createErr.reference?.kind).toBe("create");
+  expect(createErr.reference?.sandboxId).toBe("box-1");
+  expect(createErr.reference?.sandboxReference?.nativeId).toBe("box-1");
+
+  // 2. Suspend succeeded at provider, suspend PUT failed.
   failing = "none";
-  records = [];
-  const second = await client.sandboxes.create(base);
+  const box = await client.sandboxes.create({ ...base, name: "lifecycle-fail" });
+  failing = "suspend";
+  const suspendErr = await refusal(box.suspend());
 
-  // The held confirm went out alongside the next register.
-  expect(records.map((record) => record.status).sort()).toEqual(["created", "created", "creating"]);
-  expect(pending).toHaveLength(1);
+  expect(suspendErr).toMatchObject({
+    code: "CLOUD_WRITE_FAILED",
+    effect: "applied",
+    retryable: false,
+  });
+  expect(suspendErr.message).toContain("suspended");
+  expect(suspendErr.message).toContain("lifecycle-fail");
+  expect(suspendErr.reference?.kind).toBe("sandbox_suspend");
+  expect(suspendErr.reference?.sandboxReference?.nativeId).toBe(box.id);
 
+  // 3. Resume succeeded at provider, resume PUT failed (after successful suspend).
+  failing = "none";
+  await box.suspend();
+  failing = "resume";
+  const resumeErr = await refusal(box.resume());
+
+  expect(resumeErr).toMatchObject({
+    code: "CLOUD_WRITE_FAILED",
+    effect: "applied",
+    retryable: false,
+  });
+  expect(resumeErr.message).toContain("resumed");
+  expect(resumeErr.reference?.kind).toBe("sandbox_resume");
+  expect(resumeErr.reference?.sandboxReference?.nativeId).toBe(box.id);
+
+  // 4. Destroy succeeded at provider, DELETE failed.
+  failing = "delete";
+  log = [];
+  const destroyErr = await refusal(box.destroy());
+
+  expect(log).toContain("provider destroy");
+  expect(destroyErr).toMatchObject({
+    code: "CLOUD_WRITE_FAILED",
+    effect: "applied",
+    retryable: false,
+  });
+  expect(destroyErr.message).toContain("beachside rm --force lifecycle-fail");
+  expect(destroyErr.reference?.kind).toBe("destroy");
+  expect(destroyErr.reference?.sandboxReference?.nativeId).toBe(box.id);
+
+  await client.close();
+});
+
+test("a provider refusal settles the creating record to failed and frees the name for reuse", async () => {
+  const client = await connect();
+
+  // This adapter cannot set sandbox-wide env, so it refuses before any effect.
+  await refusal(client.sandboxes.create({ ...base, name: "reusable-box", env: { A: "1" } }));
+
+  expect(records.at(-1)).toMatchObject({ name: "reusable-box", status: "failed" });
+
+  // Name was freed when settled to failed.
+  const box = await client.sandboxes.create({ ...base, name: "reusable-box" });
+  await box.destroy();
+  await client.close();
+});
+
+test("caller-chosen name on create validates format, detects taken names before provider, and allows reuse after destroy", async () => {
+  const client = await connect();
+
+  // Invalid names fail locally before any Cloud or provider call.
+  log = [];
+  const invalid = await refusal(client.sandboxes.create({ ...base, name: "Bad_Name!" }));
+  expect(invalid).toMatchObject({ code: "INVALID_ARGUMENT", effect: "none", retryable: false });
+  expect(log).toEqual([]);
+
+  // Valid caller-chosen name is used as both :ref and record.name.
+  const first = await client.sandboxes.create({ ...base, name: "api-worker-1" });
+  expect(log).toContain("cloud PUT /api-worker-1");
+  expect(storedRows.get("/api/orgs/org_one/state/sandbox/api-worker-1")?.record.name).toBe(
+    "api-worker-1",
+  );
+
+  // Duplicate active name fails with CONFLICT, effect: 'none', retryable: false before provider.
+  log = [];
+  const taken = await refusal(client.sandboxes.create({ ...base, name: "api-worker-1" }));
+  expect(taken).toMatchObject({ code: "CONFLICT", effect: "none", retryable: false });
+  expect(taken.message).toContain("api-worker-1");
+  expect(log.includes("provider create")).toBe(false);
+
+  // After destroy, the name is freed and reusable.
   await first.destroy();
+  const second = await client.sandboxes.create({ ...base, name: "api-worker-1" });
   await second.destroy();
   await client.close();
 });
 
-test("a provider refusal is confirmed as failed; a lost delete is held as a delete", async () => {
+test("destroy handles concurrent CAS edits safely and leaves replacement sandboxes untouched", async () => {
   const client = await connect();
+  const box = await client.sandboxes.create({ ...base, name: "cas-box" });
+  const key = "/api/orgs/org_one/state/sandbox/cas-box";
 
-  // This adapter cannot set sandbox-wide env, so it refuses before any effect.
-  await refusal(client.sandboxes.create({ ...base, env: { A: "1" } }));
+  // Simulate another writer (e.g. CLI) bumping the version on the SAME sandbox before destroy DELETE.
+  const original = storedRows.get(key)!;
+  let bumpedOnce = false;
+  const origSet = storedRows.set.bind(storedRows);
+  void origSet;
 
-  expect(records.at(-1)?.status).toBe("failed");
+  // Hook into provider destroy by bumping version in-place via a second client with custom fetch.
+  const customRow = { ...original };
+  let deleteAttempts = 0;
 
-  const box = await client.sandboxes.create(base);
-  failing = "delete";
-  log = [];
-  await box.destroy();
+  const conflictFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      const method = init.method ?? "GET";
 
-  expect(log[0]).toBe("provider destroy");
-  expect(pending).toMatchObject([{ op: "delete" }]);
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_one", slug: "one", name: "One" },
+          role: "developer",
+          name: "ci",
+        });
+      }
+
+      if (url.pathname === key && method === "GET") {
+        return Response.json(customRow);
+      }
+
+      if (url.pathname === key && method === "DELETE") {
+        deleteAttempts++;
+        const ifMatch = new Headers(init.headers).get("if-match");
+
+        if (!bumpedOnce) {
+          bumpedOnce = true;
+          customRow.version = "v99";
+
+          return Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 });
+        }
+
+        if (ifMatch !== customRow.version) {
+          return Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 });
+        }
+
+        return new Response(null, { status: 204 });
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const client2 = await Beachside.connect({
+    adapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      token: apiToken,
+      trace: false,
+      timeoutMs: 200,
+      fetch: conflictFetch,
+      knownSandboxes: [
+        { reference: box.reference!, cloudId: customRow.id, ref: "cas-box", name: "cas-box" },
+      ],
+    },
+  });
+
+  const reopened = await client2.sandboxes.get(box.reference!);
+  await reopened.destroy();
+
+  // First DELETE hit 409 (stale), re-read verified same cloudId, second DELETE succeeded with v99.
+  expect(deleteAttempts).toBe(2);
+
+  await client2.close();
   await client.close();
 });
 
@@ -518,18 +782,21 @@ test("sandboxes.with deletes the record after its cleanup", async () => {
   await client.sandboxes.with(base, async () => "done");
   await client.close();
 
-  expect(log.slice(-2)).toEqual(["provider destroy", expect.stringMatching(/^cloud DELETE/)]);
+  expect(log.slice(-2)).toEqual([
+    "provider destroy",
+    expect.stringMatching(/^cloud DELETE \/sdk-/),
+  ]);
 });
 
 test("a handle reopened by reference deletes the record on destroy", async () => {
   process.env.BEACHSIDE_TOKEN = apiToken;
   const client = await connect({});
-  const box = await client.sandboxes.create(base);
+  const box = await client.sandboxes.create({ ...base, name: "reopen-del" });
   const reopened = await client.sandboxes.get(box.reference!);
   await reopened.destroy();
   await client.close();
 
-  expect(log.at(-1)).toMatch(/^cloud DELETE \/sbx_/);
+  expect(log.at(-1)).toBe("cloud DELETE /reopen-del");
 });
 
 test("an abandoned create registers nothing", async () => {
@@ -558,11 +825,12 @@ test("GitHub Actions OIDC with explicit cloud options activates trusted workflow
   expect(log).toEqual([
     "github-oidc GET https://cloud.beachsidecompute.com",
     "cloud POST /api/auth/github-oidc",
-    expect.stringMatching(/^cloud PUT \/sbx_/),
+    expect.stringMatching(/^cloud PUT \/sdk-/),
     "provider create",
-    expect.stringMatching(/^cloud PUT \/sbx_/),
+    expect.stringMatching(/^cloud PUT \/sdk-/),
+    expect.stringMatching(/^cloud GET \/sdk-/),
     "provider destroy",
-    expect.stringMatching(/^cloud DELETE \/sbx_/),
+    expect.stringMatching(/^cloud DELETE \/sdk-/),
   ]);
 
   // Untrusted workflow (403 workflow_not_trusted) with explicit `cloud: { ... }` fails loudly.
@@ -1459,7 +1727,7 @@ test("reopened sandbox suspend and resume hydrate CLI-shaped record, preserve ex
     await box.suspend();
     await box.resume();
 
-    expect(getCount).toBe(1);
+    expect(getCount).toBe(2);
     expect(puts).toEqual([
       {
         status: "suspended",
@@ -1594,5 +1862,176 @@ test("aborting caller A does not cancel shared in-flight tokenInfo or orgSetting
     releaseSettings();
     expect(await callerB).toBe(false);
     expect(settingsCalls).toBe(1);
+  }
+});
+
+test("fork({ name }) and snapshot.restore({ name }) share the name key model and throw CLOUD_WRITE_FAILED on post-provider write failure", async () => {
+  const scope = { authority: { kind: "account", id: "one" }, partition: { region: "eu-1" } };
+  let next = 0;
+
+  const forkRestoreAdapter = defineAdapter({
+    name: "fake-fork-restore",
+    config: z.strictObject({}),
+    credentials: z.strictObject({}),
+    async connect() {
+      return {
+        scope,
+        supports: { images: ["prepared"], network: ["blocked"] },
+        async create(_input, ctx) {
+          const id = `box-${++next}`;
+
+          return {
+            id,
+            reference: sandboxReference("fake-fork-restore", scope, id, {
+              operation: ctx.operationId,
+              submission: ctx.submissionId,
+            }),
+            state: "running" as const,
+          };
+        },
+        async destroy() {
+          return { computeStopped: true, retainedResources: [] };
+        },
+        sandboxFork: {
+          capabilities: {
+            preserve: Preserve.FILESYSTEM,
+            interruption: "none",
+            execution: "fresh",
+            independentLifecycle: true,
+            options: { labels: true },
+          },
+          async submit(_input, ctx) {
+            const id = `fork-${++next}`;
+
+            return {
+              id,
+              reference: sandboxReference("fake-fork-restore", scope, id, {
+                operation: ctx.operationId,
+                submission: ctx.submissionId,
+              }),
+              state: "running" as const,
+            };
+          },
+        },
+        snapshotInspect: async (ref) => ({
+          reference: ref,
+          state: "ready" as const,
+          preserve: Preserve.FILESYSTEM,
+          consistency: "crash-consistent" as const,
+          restoreExecution: "fresh" as const,
+          mountHandling: "none" as const,
+          mounts: [],
+          source: { id: "box-1", class: "sandbox" },
+          createdAt: new Date(0).toISOString(),
+          expiration: "unknown" as const,
+          excludedPaths: [],
+          dependencies: [],
+          nativeDependencies: [],
+          restore: {
+            networkPolicies: ["blocked"],
+            resources: false,
+            independentLifecycle: true,
+            mounts: false,
+          },
+          labels: {},
+        }),
+        snapshotRestore: {
+          options: {
+            networkPolicy: true,
+            mounts: false,
+            env: false,
+            labels: false,
+            lifetime: false,
+          },
+          async submit(_input, ctx) {
+            const id = `restored-${++next}`;
+
+            return {
+              id,
+              reference: sandboxReference("fake-fork-restore", scope, id, {
+                operation: ctx.operationId,
+                submission: ctx.submissionId,
+              }),
+              state: "running" as const,
+            };
+          },
+        },
+      };
+    },
+  });
+
+  const client = await Beachside.connect({
+    adapter: forkRestoreAdapter,
+    config: {},
+    credentials: {},
+    cloud: { token: apiToken, trace: false, timeoutMs: 200, fetch: cloudFetch },
+  });
+
+  try {
+    const source = await client.sandboxes.create({ ...base, name: "src-box" });
+
+    // 1. fork({ name }) uses caller-chosen name and rejects taken name with CONFLICT.
+    const forked = await source.fork({ name: "fork-box" });
+    expect(storedRows.get("/api/orgs/org_one/state/sandbox/fork-box")?.record.name).toBe(
+      "fork-box",
+    );
+
+    const forkTaken = await refusal(source.fork({ name: "fork-box" }));
+    expect(forkTaken).toMatchObject({ code: "CONFLICT", effect: "none", retryable: false });
+
+    // 2. fork post-provider settle failure throws CLOUD_WRITE_FAILED with reference.
+    failing = "confirm";
+    const forkCloudFail = await refusal(source.fork({ name: "fork-cloud-fail" }));
+    expect(forkCloudFail).toMatchObject({
+      code: "CLOUD_WRITE_FAILED",
+      effect: "applied",
+      retryable: false,
+    });
+    expect(forkCloudFail.message).toContain("forked");
+    expect(forkCloudFail.reference?.kind).toBe("sandbox_fork");
+    expect(forkCloudFail.reference?.sandboxReference?.nativeId).toMatch(/^fork-/);
+
+    // 3. snapshot.restore({ name }) uses caller-chosen name and rejects invalid/taken names.
+    failing = "none";
+
+    const snapshot = await client.snapshots.get({
+      version: 1,
+      kind: "snapshot",
+      provider: "fake-fork-restore",
+      scope,
+      nativeId: "snap-1",
+      ownership: "verified-created",
+    });
+
+    const badRestoreName = await refusal(snapshot.restore({ name: "BAD_NAME" }));
+    expect(badRestoreName).toMatchObject({
+      code: "INVALID_ARGUMENT",
+      effect: "none",
+      retryable: false,
+    });
+
+    const restored = await snapshot.restore({ name: "restore-box" });
+    expect(storedRows.get("/api/orgs/org_one/state/sandbox/restore-box")?.record.name).toBe(
+      "restore-box",
+    );
+
+    // 4. restore post-provider settle failure throws CLOUD_WRITE_FAILED with reference.
+    failing = "confirm";
+    const restoreCloudFail = await refusal(snapshot.restore({ name: "restore-cloud-fail" }));
+    expect(restoreCloudFail).toMatchObject({
+      code: "CLOUD_WRITE_FAILED",
+      effect: "applied",
+      retryable: false,
+    });
+    expect(restoreCloudFail.message).toContain("restored");
+    expect(restoreCloudFail.reference?.kind).toBe("snapshot_restore");
+    expect(restoreCloudFail.reference?.sandboxReference?.nativeId).toMatch(/^restored-/);
+
+    failing = "none";
+    await restored.destroy();
+    await forked.destroy();
+    await source.destroy();
+  } finally {
+    await client.close();
   }
 });

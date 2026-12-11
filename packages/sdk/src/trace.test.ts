@@ -214,6 +214,8 @@ function fakeCloud(
   const fleetQueries: Array<string | null> = [];
   let mintCount = 0;
   let stateCreateCount = 0;
+  let stateSeq = 0;
+  const stateRows = new Map<string, { id: string; record: unknown; version: string }>();
 
   const customFetch: typeof fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
@@ -273,15 +275,41 @@ function fakeCloud(
     }
 
     if (url.pathname.startsWith("/api/orgs/org_test/state/")) {
-      const isCreate =
-        init?.method === "PUT" && new Headers(init.headers).get("if-none-match") === "*";
+      const method = init?.method ?? "GET";
+
+      if (method === "GET") {
+        const existing = stateRows.get(url.pathname);
+
+        if (!existing)
+          return Response.json(
+            { error: { code: "not_found", message: "Not found" } },
+            { status: 404 },
+          );
+
+        return Response.json(existing);
+      }
+
+      if (method === "DELETE") {
+        stateRows.delete(url.pathname);
+
+        return new Response(null, { status: 204 });
+      }
+
+      const isCreate = method === "PUT" && new Headers(init?.headers).get("if-none-match") === "*";
 
       if (isCreate) stateCreateCount++;
+      stateSeq++;
+      const existing = stateRows.get(url.pathname);
 
-      return Response.json({
-        id: `sbx_cloud_${String(Math.max(1, stateCreateCount)).padStart(14, "0")}`,
-        version: "1",
-      });
+      const id =
+        existing?.id ?? `sbx_cloud_${String(Math.max(1, stateCreateCount)).padStart(14, "0")}`;
+
+      const version = String(stateSeq);
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (body.record) stateRows.set(url.pathname, { id, record: body.record, version });
+
+      return Response.json({ id, version });
     }
 
     return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });

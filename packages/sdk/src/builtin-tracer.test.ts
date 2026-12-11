@@ -32,6 +32,7 @@ type CapturedRequest = {
 function createOtlpStub() {
   const requests: CapturedRequest[] = [];
   const waiters: Array<() => void> = [];
+  const stateRows = new Map<string, { id: string; record: unknown; version: string }>();
 
   const fetchStub: typeof fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -39,6 +40,7 @@ function createOtlpStub() {
 
       if (!request.url.includes("/v1/traces")) {
         const pathname = new URL(request.url).pathname;
+        const method = request.method.toUpperCase();
 
         if (pathname === "/api/token") {
           return Response.json({
@@ -48,7 +50,7 @@ function createOtlpStub() {
           });
         }
 
-        if (pathname.includes("/traces/tokens") && request.method.toUpperCase() === "POST") {
+        if (pathname.includes("/traces/tokens") && method === "POST") {
           return Response.json(
             {
               id: "trc_stub_1",
@@ -60,7 +62,31 @@ function createOtlpStub() {
           );
         }
 
-        if (request.method.toUpperCase() === "DELETE") return new Response(null, { status: 204 });
+        if (method === "GET") {
+          const existing = stateRows.get(pathname);
+
+          return existing
+            ? Response.json(existing)
+            : Response.json({ error: { code: "not_found" } }, { status: 404 });
+        }
+
+        if (method === "DELETE") {
+          stateRows.delete(pathname);
+
+          return new Response(null, { status: 204 });
+        }
+
+        const parsed = z
+          .object({ record: z.unknown() })
+          .safeParse(await request.json().catch(() => null));
+
+        if (parsed.success) {
+          stateRows.set(pathname, {
+            id: "sbx_00000000000000000001",
+            record: parsed.data.record,
+            version: "v1",
+          });
+        }
 
         return Response.json({ id: "sbx_00000000000000000001", version: "v1" }, { status: 201 });
       }
@@ -519,8 +545,12 @@ test("cloud:false and tracing:false suppress BEACHSIDE_TRACES=1 built-in traces"
           });
         }
 
-        if ((init?.method ?? "GET").toUpperCase() === "DELETE")
-          return new Response(null, { status: 204 });
+        const method = (init?.method ?? "GET").toUpperCase();
+
+        if (method === "GET")
+          return Response.json({ error: { code: "not_found" } }, { status: 404 });
+
+        if (method === "DELETE") return new Response(null, { status: 204 });
 
         return Response.json(
           { id: "sbx_00000000000000000000000000", version: "v1" },
@@ -1254,8 +1284,12 @@ test("default-on Cloud tracing exports spans on client.close() without BEACHSIDE
           );
         }
 
-        if ((init?.method ?? "GET").toUpperCase() === "DELETE")
-          return new Response(null, { status: 204 });
+        const method = (init?.method ?? "GET").toUpperCase();
+
+        if (method === "GET")
+          return Response.json({ error: { code: "not_found" } }, { status: 404 });
+
+        if (method === "DELETE") return new Response(null, { status: 204 });
 
         return Response.json({ id: "sbx_00000000000000000001", version: "v1" }, { status: 201 });
       },

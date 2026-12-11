@@ -137,6 +137,31 @@ describe("describeError and managementExitCode", () => {
       }),
     );
 
+    const sandboxRef = {
+      version: 1 as const,
+      kind: "sandbox" as const,
+      provider: "fixture",
+      scope,
+      nativeId: "sb-1",
+      ownership: "verified-created" as const,
+    };
+
+    const cloudWriteRef: RecoveryReference = {
+      ...reference,
+      sandboxId: "sb-1",
+      sandboxReference: sandboxRef,
+    };
+
+    const cloudWriteFailed = describeError(
+      new BeachsideError(
+        "CLOUD_WRITE_FAILED",
+        "cloud write failed after provider mutation",
+        "applied",
+        undefined,
+        cloudWriteRef,
+      ),
+    );
+
     expect(unknown).toMatchObject({
       code: "OUTCOME_UNKNOWN",
       retryable: false,
@@ -166,6 +191,17 @@ describe("describeError and managementExitCode", () => {
 
     expect(fsUncertain).toMatchObject({ code: "TIMEOUT", retryable: false, outcome: "unknown" });
     expect(managementExitCode(fsUncertain)).toBe(6);
+
+    expect(cloudWriteFailed).toMatchObject({
+      code: "CLOUD_WRITE_FAILED",
+      retryable: false,
+      outcome: "unknown",
+      known: {
+        reference: sandboxRef,
+        recovery: cloudWriteRef,
+      },
+    });
+    expect(managementExitCode(cloudWriteFailed)).toBe(6);
   });
 
   test("preserves CliError retryable semantics", () => {

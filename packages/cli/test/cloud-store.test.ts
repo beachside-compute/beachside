@@ -27,7 +27,7 @@ function idPrefix(kind: string): string {
 /** In-memory fake Beachside Cloud StateStore backend matching the org-wide active_ref contract. */
 function fakeCloudFetch() {
   const active = new Map<string, StoredRow>();
-  const failed: { kind: string; ref: string; record: unknown }[] = [];
+  const failed: { kind: string; ref: string; record: StateRecordPayload }[] = [];
   const calls: { method: string; path: string; headers: Headers; body: unknown }[] = [];
   let seq = 0;
 
@@ -209,9 +209,12 @@ test("CloudStateStore supports full CRUD, CAS, and listing across sandbox, image
   const fake = fakeCloudFetch();
   const store = makeStore(fake.fetch);
 
-  // Create sandbox -> attaches cloudId on update and preserves full fields.
+  // Create sandbox -> attaches cloudId on update, omits 26-char client id in Cloud, and preserves full fields.
   const creating = sandbox("web", "creating");
   const { version: v1 } = await store.create("sandbox", "web", creating);
+
+  expect("id" in (fake.active.get("sandbox/web")?.record ?? {})).toBe(false);
+  expect("cloudId" in (fake.active.get("sandbox/web")?.record ?? {})).toBe(false);
 
   await expect(store.create("sandbox", "web", creating)).rejects.toMatchObject({
     code: "CONFLICT",
@@ -220,6 +223,10 @@ test("CloudStateStore supports full CRUD, CAS, and listing across sandbox, image
 
   const confirmed = sandbox("web", "created");
   const { version: v2 } = await store.update("sandbox", "web", confirmed, v1);
+
+  expect("id" in (fake.active.get("sandbox/web")?.record ?? {})).toBe(false);
+  expect("cloudId" in (fake.active.get("sandbox/web")?.record ?? {})).toBe(false);
+  expect(fake.calls.at(-1)?.headers.get("if-match")).toBe(v1);
 
   await expect(store.update("sandbox", "web", confirmed, v1)).rejects.toMatchObject({
     code: "CONFLICT",
@@ -255,6 +262,8 @@ test("CloudStateStore settles a rejected creating claim to failed, freeing the n
 
   expect(fake.failed).toHaveLength(1);
   expect(fake.failed[0]?.record).toMatchObject({ name: "web", status: "failed" });
+  expect("id" in (fake.failed[0]?.record ?? {})).toBe(false);
+  expect("cloudId" in (fake.failed[0]?.record ?? {})).toBe(false);
   expect(await store.get("sandbox", "web")).toBeNull();
 
   // Name is immediately reusable.

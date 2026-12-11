@@ -72,6 +72,7 @@ import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
   getSandboxTraceContext,
+  precheckSandboxCloud,
   readCliCloudSession,
   RequestedConfig,
   resolveTrackedSandbox,
@@ -1394,13 +1395,17 @@ export class AdapterSandbox {
     );
   }
   async suspend(options: WaitOptions = {}): Promise<SuspendResult> {
-    const result = await waitFor(
-      this.client.telemetry,
-      await internalMethod(this.submitSuspend)(options),
-      options,
-    );
+    this.client.ensureOpen();
+    assertSignal(options.signal);
 
-    await sandboxLifecycle(this, "suspended");
+    if (!this.reference) unsupported("Suspension without a verified sandbox reference");
+
+    const precheck = await precheckSandboxCloud(this, "suspend", options.signal);
+
+    const operation = await internalMethod(this.submitSuspend)(options);
+    const result = await waitFor(this.client.telemetry, operation, options);
+
+    await sandboxLifecycle(this, "suspended", precheck, operation.reference);
 
     return result;
   }
@@ -1432,14 +1437,17 @@ export class AdapterSandbox {
     const setupOptions = runOptions({ onSetupOutput, onSetupStep, setupTimeoutSeconds });
 
     validateSetupOptions(setupOptions);
+    this.client.ensureOpen();
+    assertSignal(wait.signal);
 
-    const result = await waitFor(
-      this.client.telemetry,
-      await internalMethod(this.submitResume)(wait),
-      wait,
-    );
+    if (!this.reference) unsupported("Resumption without a verified sandbox reference");
 
-    await sandboxLifecycle(this, "created");
+    const precheck = await precheckSandboxCloud(this, "resume", wait.signal);
+
+    const operation = await internalMethod(this.submitResume)(wait);
+    const result = await waitFor(this.client.telemetry, operation, wait);
+
+    await sandboxLifecycle(this, "created", precheck, operation.reference);
 
     if (result.execution === "fresh" && recordedStartup !== "skip" && this.client.session.exec)
       await startupAfterResume(this, this.setupHost(), setupOptions, wait.signal);
@@ -1621,10 +1629,10 @@ export class AdapterSandbox {
     );
   }
   async fork(
-    request: ForkRequest & { trace?: boolean } = {},
+    request: ForkRequest & { name?: string; trace?: boolean } = {},
     options: WaitOptions = {},
   ): Promise<SandboxHandle<true>> {
-    const { trace: traceOption, ...forkRequest } = request;
+    const { name, trace: traceOption, ...forkRequest } = request;
 
     if (traceOption === true) {
       this.client.cloudSync?.warnTrace(
@@ -1634,17 +1642,17 @@ export class AdapterSandbox {
 
     const forked = await syncedCreate(
       this.client.cloudSync,
-      forkRequest,
+      { ...forkRequest, ...(name !== undefined && { name }) },
       options.signal,
       async (registration) => {
         this.client.telemetry.noteSandbox(registration?.id);
 
-        return waitFor(
-          this.client.telemetry,
-          await internalMethod(this.submitFork)(forkRequest, options),
-          options,
-        );
+        const operation = await internalMethod(this.submitFork)(forkRequest, options);
+        const box = await waitFor(this.client.telemetry, operation, options);
+
+        return { box, operationReference: operation.reference };
       },
+      "fork",
     );
 
     const parentCtx = getSandboxTraceContext(this);
@@ -2688,14 +2696,15 @@ export class AdapterSandbox {
   async destroy(
     options: { signal?: AbortSignal; storage?: "require-durable" | "allow-unconfirmed" } = {},
   ): Promise<import("@beachside/adapter").DestroyValue> {
-    const destroyed = await waitFor(
-      this.client.telemetry,
-      await internalMethod(this.submitDestroy)(options),
-      options,
-    );
+    this.client.ensureOpen();
+    assertSignal(options.signal);
 
-    // The provider confirmed the destroy first, so a cloud outage never blocks cleanup.
-    await untrackSandbox(this);
+    const precheck = await precheckSandboxCloud(this, "destroy", options.signal);
+
+    const operation = await internalMethod(this.submitDestroy)(options);
+    const destroyed = await waitFor(this.client.telemetry, operation, options);
+
+    await untrackSandbox(this, precheck, operation.reference);
 
     return destroyed;
   }
@@ -3287,11 +3296,10 @@ export class AdapterDirectClient {
               }
             }
 
-            return waitFor(
-              this.telemetry,
-              await internalMethod(this.submitCreate)(createRequest, options),
-              options,
-            );
+            const operation = await internalMethod(this.submitCreate)(createRequest, options);
+            const box = await waitFor(this.telemetry, operation, options);
+
+            return { box, operationReference: operation.reference };
           },
         );
 

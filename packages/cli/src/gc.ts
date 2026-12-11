@@ -133,7 +133,7 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
             cloud: entry?.record.cloudId
               ? {
                   id: entry.record.cloudId,
-                  ref: entry.record.id ?? entry.record.name,
+                  ref: entry.ref ?? entry.record.name,
                   name: entry.record.name,
                   ...(entry.record.customOtel && { customOtel: true }),
                 }
