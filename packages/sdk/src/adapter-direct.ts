@@ -88,13 +88,12 @@ import {
 } from "./cloud-sync";
 import {
   buildTraceEnv,
-  cloudReportingDisabledReason,
   disableTraceEnv,
   generateTraceParent,
   hasUserOtelEnv,
   mergeTraceEnv,
-  parseTraceEnvValue,
   resolveTraceEndpoints,
+  resolveTracePolicy,
   restrictedNetworkWarning,
   type TraceEnv,
 } from "./trace";
@@ -4555,17 +4554,23 @@ export async function connectDirect<
   const processEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
     .process?.env;
 
-  const traceFlag = cloudOption?.trace ?? cloudOption?.traces;
-  const envTraceFlag = parseTraceEnvValue(processEnv?.BEACHSIDE_TRACES);
-  const reportingDisabled = cloudReportingDisabledReason(processEnv) !== null;
+  const tracePolicy =
+    connectOptions.cloud === false
+      ? null
+      : resolveTracePolicy({
+          flag: cloudOption?.trace ?? cloudOption?.traces,
+          flagReason: "cloud.trace",
+          env: processEnv,
+          ...(cliSession?.trace !== undefined && { configTrace: cliSession.trace }),
+          signedIn: true,
+          cloudUrl: cloudOption?.url ?? sync?.cloudUrl,
+          tracesUrl: cloudOption?.tracesUrl?.trim() || undefined,
+        });
 
   const injectedTracer =
-    connectOptions.cloud !== false &&
+    tracePolicy?.enabled &&
     connectOptions.tracing !== false &&
-    !(connectOptions.tracing && connectOptions.tracing.tracerProvider) &&
-    !reportingDisabled &&
-    traceFlag !== false &&
-    (traceFlag !== undefined || envTraceFlag !== false)
+    !(connectOptions.tracing && connectOptions.tracing.tracerProvider)
       ? cloudOption?.tracer
       : undefined;
 
@@ -4598,13 +4603,7 @@ export async function connectDirect<
     );
 
   const ownsBuiltInTracer = builtInTracer !== null && !injectedTracer;
-
-  const explicitCloudTraces =
-    connectOptions.cloud !== false &&
-    !reportingDisabled &&
-    (traceFlag === true ||
-      (traceFlag === undefined &&
-        (envTraceFlag === true || (envTraceFlag === undefined && cliSession?.trace === true))));
+  const explicitCloudTraces = Boolean(tracePolicy?.explicit);
 
   const telemetry = new Telemetry(
     connectOptions,

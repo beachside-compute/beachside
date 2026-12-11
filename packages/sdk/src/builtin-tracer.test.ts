@@ -1934,15 +1934,16 @@ test("connectDirect respects BEACHSIDE_CLOUD_REPORTING=0, cloud.trace=false, and
       fetch: otlp.fetchStub,
     });
 
+    const stateRows = new Map<string, { id: string; record: unknown; version: string }>();
+
     const cloudFetch: typeof fetch = Object.assign(
       async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        const url = input instanceof Request ? input.url : String(input);
+        const request = input instanceof Request ? input : new Request(input, init);
+        const url = request.url;
+        const pathname = new URL(url).pathname;
+        const method = request.method.toUpperCase();
 
-        const method = (
-          input instanceof Request ? input.method : (init?.method ?? "GET")
-        ).toUpperCase();
-
-        if (url.endsWith("/api/token")) {
+        if (pathname === "/api/token") {
           return Response.json({
             org: { id: "org_optout", slug: "optout-org", name: "Optout Org" },
             role: "developer",
@@ -1951,13 +1952,37 @@ test("connectDirect respects BEACHSIDE_CLOUD_REPORTING=0, cloud.trace=false, and
           });
         }
 
-        if (url.includes("/traces/tokens")) {
+        if (pathname.includes("/traces/tokens")) {
           traceTokenMintCalls++;
 
           return Response.json({ token: "bsi_guest_should_not_be_minted" }, { status: 201 });
         }
 
-        if (method === "DELETE") return new Response(null, { status: 204 });
+        if (method === "GET") {
+          const existing = stateRows.get(pathname);
+
+          return existing
+            ? Response.json(existing)
+            : Response.json({ error: { code: "not_found" } }, { status: 404 });
+        }
+
+        if (method === "DELETE") {
+          stateRows.delete(pathname);
+
+          return new Response(null, { status: 204 });
+        }
+
+        const parsed = z
+          .object({ record: z.unknown() })
+          .safeParse(await request.json().catch(() => null));
+
+        if (parsed.success) {
+          stateRows.set(pathname, {
+            id: "sbx_00000000000000000011",
+            record: parsed.data.record,
+            version: "v1",
+          });
+        }
 
         return Response.json({ id: "sbx_00000000000000000011", version: "v1" }, { status: 201 });
       },

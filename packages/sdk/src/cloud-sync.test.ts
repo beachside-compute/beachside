@@ -10,7 +10,7 @@ import {
   sandboxReference,
   type SandboxReference,
 } from "@beachside/adapter";
-import { Beachside, BeachsideError, Image, SandboxCleanupError } from "./index";
+import { Beachside, BeachsideError, Image, SandboxCleanupError, diagnosticContext } from "./index";
 import { cloudSync, readCliCloudSession } from "./cloud-sync";
 import {
   StateClient,
@@ -2256,6 +2256,7 @@ test("permanent cloud registration refusals map to non-retryable BeachsideError 
 
     expect(error.code, scenario.label).toBe(scenario.expectedCode);
     expect(error.retryable, scenario.label).toBe(scenario.expectedRetryable);
+    expect(diagnosticContext(error).errorCode, scenario.label).toBe(scenario.expectedCode);
     await client.close();
   }
 });
