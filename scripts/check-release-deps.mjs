@@ -234,6 +234,8 @@ export function checkReleaseDependencies(root = defaultRoot, releaseTagsEnv = un
         "--",
         `${dep.path}/src`,
         `${dep.path}/package.json`,
+        ":(exclude,glob)**/*.test.*",
+        ":(exclude,glob)**/*.spec.*",
       ]);
 
       const commitCount = Number.parseInt(countOutput, 10);

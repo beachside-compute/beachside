@@ -47,9 +47,14 @@ export function checkPrChangesets(root = defaultRoot, baseRef = process.env.BASE
   const packages = loadReleasePackages(root);
   const affected = new Set();
 
+  const isTestFile = (file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
+
   for (const file of changedFiles) {
     for (const pkg of packages) {
-      if (file.startsWith(`${pkg.path}/src/`) || file === `${pkg.path}/package.json`) {
+      if (
+        (file.startsWith(`${pkg.path}/src/`) && !isTestFile(file)) ||
+        file === `${pkg.path}/package.json`
+      ) {
         affected.add(pkg.name);
       }
     }

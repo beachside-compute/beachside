@@ -42,7 +42,9 @@ jobs:
       - name: Check PR changesets
         if: >-
           github.event_name == 'pull_request' &&
-          !startsWith(github.head_ref, 'changeset-release/') &&
+          !(startsWith(github.head_ref, 'changeset-release/') &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login == 'github-actions[bot]') &&
           !contains(github.event.pull_request.labels.*.name, 'no-changeset')
         env:
           BASE: ${{ github.event.pull_request.base.sha }}

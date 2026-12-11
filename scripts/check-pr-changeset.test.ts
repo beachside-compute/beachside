@@ -69,6 +69,7 @@ beforeEach(() => {
   });
   writeText("packages/sdk/src/index.ts", "export const sdk = 1;\n");
   writeText(".changeset/README.md", "# Changesets\n");
+  writeText(".changeset/old.md", '---\n"beachside": patch\n---\n\nOld changeset.\n');
 
   commitAll("baseline");
   baseSha = git(["rev-parse", "HEAD"]);
@@ -84,6 +85,17 @@ describe("checkPrChangesets", () => {
     writeText("README.md", "# Updated\n");
     writeText("packages/sdk/test/example.test.ts", "export {};\n");
     commitAll("docs and tests only");
+
+    const result = checkPrChangesets(repoDir, baseSha);
+
+    expect(result.affected).toEqual([]);
+    expect(result.missing).toEqual([]);
+  });
+
+  test("ignores test-only files under a package's src directory", () => {
+    writeText("packages/sdk/src/foo.test.ts", "export {};\n");
+    writeText("packages/sdk/src/nested/bar.spec.ts", "export {};\n");
+    commitAll("test-only files under sdk src");
 
     const result = checkPrChangesets(repoDir, baseSha);
 
@@ -141,8 +153,9 @@ describe("checkPrChangesets", () => {
 
   test("ignores .changeset/README.md and deleted changeset files", () => {
     writeText(".changeset/README.md", '---\n"beachside": patch\n---\n');
+    rmSync(join(repoDir, ".changeset/old.md"));
     writeText("packages/sdk/src/index.ts", "export const sdk = 2;\n");
-    commitAll("sdk change with README edit");
+    commitAll("sdk change with README edit and deleted old changeset");
 
     const result = checkPrChangesets(repoDir, baseSha);
 

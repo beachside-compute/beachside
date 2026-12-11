@@ -138,6 +138,16 @@ describe("checkReleaseDependencies", () => {
     expect(result.violations).toEqual([]);
   });
 
+  test("ignores test-only commits under a dependency's src directory", () => {
+    writeText("packages/sdk/src/foo.test.ts", "export {};\n");
+    writeText("packages/sdk/src/nested/bar.spec.ts", "export {};\n");
+    commitAll("test-only changes under sdk src");
+
+    const result = checkReleaseDependencies(repoDir, JSON.stringify(["@beachside/cli@0.1.0"]));
+
+    expect(result.violations).toEqual([]);
+  });
+
   test("fails when releasing a package whose workspace dependency has unreleased src commits", () => {
     writeText("packages/sdk/src/index.ts", "export const sdk = 2;\n");
     commitAll("unreleased sdk change");
