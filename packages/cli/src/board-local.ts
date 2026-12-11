@@ -6,6 +6,7 @@ import { cloudBoardAuth, type CloudBoardAuth } from "./board-cloud";
 import {
   BoardServerConfig,
   BrokerName,
+  JoinedBoardConfig,
   resolveEnvReferences,
   SavedBoardConfig,
   type BoardConfig,
@@ -360,7 +361,7 @@ async function release(session: Session, value: string): Promise<void> {
     await removeFromKeychain(value, session.ctx.env, session.ctx.signal).catch(() => false);
 }
 
-async function stdinText(session: Session): Promise<string> {
+async function stdinText(session: Session, flag = "--admin-key"): Promise<string> {
   const parts: Uint8Array[] = [];
 
   for await (const chunk of session.ctx.stdin()) parts.push(chunk);
@@ -369,7 +370,7 @@ async function stdinText(session: Session): Promise<string> {
     .toString("utf8")
     .replace(/\r?\n$/, "");
 
-  if (!text) throw usage("--admin-key - read nothing from stdin");
+  if (!text) throw usage(`${flag} - read nothing from stdin`);
 
   return text;
 }
@@ -833,4 +834,146 @@ export function beachbarFailure(lib: Beachbar, cause: unknown, what: string): Cl
     undefined,
     code === "RATE_LIMIT" || code === "UNAVAILABLE",
   );
+}
+
+const joinName = /^[a-z0-9][a-z0-9._-]{0,47}$/;
+
+/** The URL and token of an agent token saved with `board join`, or null for another name. */
+export async function joinedBoard(
+  session: Session,
+  name: string | undefined,
+): Promise<{ url: string; token: string } | null> {
+  const joined =
+    name === undefined ? undefined : (await selfHosted(session)).settings.joined?.[name];
+
+  if (!joined) return null;
+
+  safeUrl(joined.url, `board.joined.${name}.url`);
+
+  const token = await readSecret(session, joined.token, `board.joined.${name}.token`);
+
+  registerSecret(token);
+
+  return { url: joined.url, token };
+}
+
+/**
+ * `board join <name> --url <url> --token <token|->`: checks an agent token and saves it under a
+ * name, so agents whose shells keep no variables pass `--board <name>` instead of BEACHBAR_*.
+ */
+export async function joinBoard(session: Session, args: readonly string[]): Promise<number> {
+  const parsed = parseStrict(args, "join", {
+    url: { type: "string" },
+    token: { type: "string" },
+    store: { type: "string" },
+  });
+
+  const [name, ...extra] = parsed.positionals;
+
+  if (!name || extra.length)
+    throw usage(
+      "board join takes one name",
+      "for example `beachside board join api-backend-riley`",
+    );
+
+  if (!joinName.test(name))
+    throw usage(`${name} is not a name: 1-48 lowercase letters, digits, '.', '_' or '-'`);
+
+  const url = parsed.values.url;
+
+  if (!url) throw usage("board join needs --url <board url>");
+
+  try {
+    serverOrigin(url);
+  } catch {
+    throw usage(
+      `--url ${url} is not HTTPS`,
+      "tokens are only sent over HTTPS, or plain HTTP to localhost",
+    );
+  }
+
+  const given = parsed.values.token;
+
+  if (!given) throw usage("board join needs --token <token>, or --token - to read it from stdin");
+
+  const store = storeOption(parsed.values.store);
+  const value = given === "-" ? await stdinText(session, "--token") : given;
+
+  const token = References.test(value) ? await readSecret(session, value, "--token") : value;
+
+  registerSecret(token);
+
+  const lib = await beachbar();
+  let status: Awaited<ReturnType<InstanceType<Beachbar["BoardClient"]>["status"]>>;
+
+  try {
+    status = await new lib.BoardClient(url, token, null).status();
+  } catch (cause) {
+    throw beachbarFailure(lib, cause, `checking the token on ${url}`);
+  }
+
+  const { stored, plain } = await keep(session, value, "joined", name, store);
+  const previous = (await selfHosted(session)).settings.joined?.[name];
+
+  const path = await changeBoard(session, (board) => ({
+    ...board,
+    settings: {
+      ...board.settings,
+      joined: {
+        ...JsonRecord.parse(board.settings.joined ?? {}),
+        [name]: JoinedBoardConfig.parse({
+          url,
+          token: stored,
+          board: status.board.name,
+          agent: status.me.name,
+        }),
+      },
+    },
+  }));
+
+  if (plain) await chmod(path, 0o600);
+
+  if (previous && previous.token !== stored) await release(session, previous.token);
+
+  session.ctx.out.success(
+    { name, board: status.board.name, agent: status.me.name, role: status.me.role, url },
+    `joined ${status.board.name} as ${status.me.name} (${status.me.role}); pass --board ${name} to act as ${status.me.name}, for example \`beachside board status --board ${name}\``,
+  );
+
+  return 0;
+}
+
+/** `board leave <name>`: forgets a joined token. Revoking it is the board owner's call. */
+export async function leaveBoard(session: Session, args: readonly string[]): Promise<number> {
+  const parsed = parseStrict(args, "leave", {});
+  const [name, ...extra] = parsed.positionals;
+
+  if (!name || extra.length) throw usage("board leave takes one name");
+
+  const previous = (await selfHosted(session)).settings.joined?.[name];
+
+  if (!previous)
+    throw new CliError(
+      "NOT_FOUND",
+      `No board joined as ${name}`,
+      "list them with `beachside board ls`",
+    );
+
+  await changeBoard(session, (board) => {
+    const { [name]: _gone, ...rest } = JsonRecord.parse(board.settings.joined ?? {});
+
+    return {
+      ...board,
+      settings: { ...board.settings, joined: Object.keys(rest).length ? rest : undefined },
+    };
+  });
+
+  await release(session, previous.token);
+
+  session.ctx.out.success(
+    { left: name },
+    `forgot ${name}; the token still works until it expires or is revoked`,
+  );
+
+  return 0;
 }

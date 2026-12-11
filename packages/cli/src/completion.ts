@@ -302,6 +302,8 @@ const boardWords: readonly (readonly [string, string])[] = [
   ["ls", "List Cloud and self-hosted boards"],
   ["create", "Create a board"],
   ["use", "Pick the default board, or cloud"],
+  ["join", "Save an agent token under a name"],
+  ["leave", "Forget a joined token"],
   ["tui", "Open the board's interactive terminal"],
   ["status", "Your identity, tasks and pings"],
   ["inbox", "Pings waiting for you"],

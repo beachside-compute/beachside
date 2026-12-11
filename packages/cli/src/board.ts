@@ -30,6 +30,9 @@ import {
   chosenBoard,
   CLOUD,
   createSelfHostedBoard,
+  joinBoard,
+  joinedBoard,
+  leaveBoard,
   legacyNote,
   ownerToken,
   parseStrict,
@@ -565,6 +568,8 @@ const knownWords = new Set([
   "rm",
   "usage",
   "token",
+  "join",
+  "leave",
 ]);
 
 /** Whether `tui` will draw interactively, so it needs OpenTUI (and, under Node, a relaunch). */
@@ -611,6 +616,14 @@ export async function boardCommand(session: Session, flags: Flags): Promise<numb
 
   if (word === "use") return await useCommand(session, args.slice(index + 1), target);
 
+  if (word === "join" || word === "leave") {
+    if (target.board || target.server) throw usage(`board ${word} takes no --board or --server`);
+
+    const rest = [...args.slice(0, index), ...args.slice(index + 1)];
+
+    return word === "join" ? await joinBoard(session, rest) : await leaveBoard(session, rest);
+  }
+
   if (word === "ls" || (word === "board" && second === "saved"))
     return await listBoards(session, args.slice(index + (word === "ls" ? 1 : 2)), target.server);
 
@@ -630,6 +643,20 @@ export async function boardCommand(session: Session, flags: Flags): Promise<numb
 
   // An agent's own board: BEACHBAR_URL and BEACHBAR_TOKEN, unless the command names another.
   const mintsForAgent = word === "mcp" && second !== undefined && !second.startsWith("-");
+
+  // A token saved with `board join` comes first: --board names it outright.
+  const joined =
+    boardOps.has(word) && !mintsForAgent && !target.server
+      ? await joinedBoard(session, target.board)
+      : null;
+
+  if (joined)
+    return await runBeachbar(session, beachbarArguments(args, json), {
+      ...env,
+      BEACHBAR_URL: joined.url,
+      BEACHBAR_TOKEN: joined.token,
+      BEACHBAR_BOARD: undefined,
+    });
 
   if (
     boardOps.has(word) &&

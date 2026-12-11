@@ -145,6 +145,49 @@ test("board runs beachbar's own commands in process", async () => {
   expect(JSON.parse(await readFile(join(dir, "beachbar.json"), "utf8")).currentBoard).toBeNull();
 });
 
+test("board join saves an agent token under a name that --board then uses", async () => {
+  const url = board.url("b_api");
+
+  const joinAs = (name: string, agent: string) =>
+    cli(["board", "join", name, "--url", url, "--token", `bbr_agent_${agent}`]);
+
+  const first = await joinAs("api-riley", "riley");
+
+  expect(first.code, first.stderr).toBe(0);
+  expect(first.stdout).toContain("joined api-backend as riley (worker)");
+  expect((await joinAs("api-sam", "sam")).code).toBe(0);
+
+  board.calls.length = 0;
+
+  const riley = await cli(["board", "status", "--board", "api-riley"]);
+  const sam = await cli(["board", "status", "--board", "api-sam"]);
+
+  expect(riley.stdout).toContain("you are riley (worker)");
+  expect(sam.stdout).toContain("you are sam (worker)");
+  expect(board.calls.map((call) => call.auth)).toEqual([
+    "Bearer bbr_agent_riley",
+    "Bearer bbr_agent_sam",
+  ]);
+
+  const saved = JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board.joined;
+
+  expect(Object.keys(saved)).toEqual(["api-riley", "api-sam"]);
+  expect(saved["api-riley"]).toMatchObject({ board: "api-backend", agent: "riley", url });
+
+  const refused = await cli(["board", "join", "bad", "--url", url, "--token", "bbr_nope"]);
+
+  expect(refused.code).not.toBe(0);
+  expect(JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board.joined.bad).toBe(
+    undefined,
+  );
+
+  expect((await cli(["board", "leave", "api-sam"])).code).toBe(0);
+  expect(
+    Object.keys(JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board.joined),
+  ).toEqual(["api-riley"]);
+  expect((await cli(["board", "leave", "api-sam"])).code).toBe(3);
+});
+
 test("settings words go under `board`, even after beachbar's global flags", () => {
   expect(beachbarArguments(["guard", "report"], false)).toEqual(["board", "guard", "report"]);
   expect(beachbarArguments(["--sub", "a", "set", "--stale", "off"], false)).toEqual([

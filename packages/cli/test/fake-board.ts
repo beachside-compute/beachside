@@ -146,6 +146,38 @@ export async function startFakeBoard() {
 
       if (request.method === "GET" && path === "/agents") return reply({ ok: true, data: [] });
 
+      // An agent token `bbr_agent_<name>` is that worker on the board; nothing else is.
+      if (request.method === "GET" && path === "/status") {
+        const agent = /^Bearer bbr_agent_([a-z0-9-]+)$/.exec(
+          request.headers.get("authorization") ?? "",
+        )?.[1];
+
+        if (!agent)
+          return failure(401, "UNAUTHORIZED", "bad_token", "That token is not valid here.");
+
+        return reply({
+          ok: true,
+          data: {
+            board: {
+              id: match?.[1] ?? "b_unknown",
+              name: "api-backend",
+              archived: false,
+              settings: {
+                staleMinutes: 15,
+                workerTasks: true,
+                guard: { mode: "off", checks: ["secret"], threshold: 0.5, onError: "allow" },
+              },
+            },
+            me: { name: agent, role: "worker", tokenExpiresAt: null, status: null },
+            holding: [],
+            assigned: [],
+            pending: 0,
+            openTasks: 0,
+            cursor: 0,
+          },
+        });
+      }
+
       return failure(404, "NOT_FOUND", "no_route", `No route ${request.method} ${path}.`);
     },
   });

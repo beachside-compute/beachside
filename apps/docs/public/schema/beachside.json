@@ -853,6 +853,46 @@
             ],
             "additionalProperties": false
           }
+        },
+        "joined": {
+          "description": "Agent tokens saved with `beachside board join`, used with --board <name>",
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048,
+                "description": "The board's URL"
+              },
+              "token": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The agent token: a value, env:NAME, or op://, bws://, pass:// or keychain:// reference"
+              },
+              "board": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The board's name"
+              },
+              "agent": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The agent's name on the board"
+              }
+            },
+            "required": [
+              "url",
+              "token",
+              "board",
+              "agent"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "additionalProperties": false
