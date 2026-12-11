@@ -76,8 +76,6 @@ export type ErrorReport = {
   details?: BatchDetails;
 };
 
-const retryableCodes = new Set(["RATE_LIMIT", "CAPACITY", "UNAVAILABLE"]);
-
 /** Codes whose effect may already have happened, so blind retry is unsafe. */
 const uncertainEffects = new Set(["possible", "unknown", "partial", "applied"]);
 
@@ -112,7 +110,7 @@ export function describeError(cause: unknown): ErrorReport {
     return {
       code: partial ? "PARTIAL" : cause.code,
       message: cause.message,
-      retryable: outcome === "rejected" && retryableCodes.has(cause.code),
+      retryable: outcome === "rejected" && cause.retryable,
       outcome,
       known,
     };

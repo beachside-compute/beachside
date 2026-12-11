@@ -340,7 +340,21 @@ export type ImageHandle = AdapterImage;
 /** Retained storage, with explicit mount descriptors and deletion. */
 export type VolumeHandle = AdapterVolume;
 
+const RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+  "UNAVAILABLE",
+  "RATE_LIMIT",
+  "TIMEOUT",
+  "CAPACITY",
+]);
+
 export class BeachsideError extends Error {
+  /**
+   * Whether repeating the same call may succeed without risking a duplicate side effect:
+   * `true` only when `effect === "none"`, `outcome?.status !== "partial"`, and `code` is a
+   * transient failure (`UNAVAILABLE`, `RATE_LIMIT`, `TIMEOUT`, or `CAPACITY`).
+   */
+  readonly retryable: boolean;
+
   constructor(
     readonly code: string,
     message: string,
@@ -350,6 +364,8 @@ export class BeachsideError extends Error {
   ) {
     super(message);
     this.name = "BeachsideError";
+    this.retryable =
+      effect === "none" && outcome?.status !== "partial" && RETRYABLE_ERROR_CODES.has(code);
   }
 }
 

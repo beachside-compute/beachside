@@ -66,7 +66,7 @@ Inside Rex or a Herdr app (herdr-core) terminal, or anywhere with `BEACHSIDE_PRO
 | 4 | unsupported, adapter missing (`ADAPTER_NOT_INSTALLED`) or failing to load (`ADAPTER_LOAD_FAILED`), password-manager CLI not installed, or `limits.maxSandboxes` reached |
 | 5 | authentication or permission, including a password-manager secret that cannot be read |
 | 6 | outcome unknown: an effect may have happened, inspect before retrying |
-| 7 | retryable before any effect (rate limit, capacity, unavailable) |
+| 7 | retryable before any effect (rate limit, capacity, timeout, unavailable) |
 | 8 | partial: some steps confirmed, see `error.known` |
 
 `exec`, `sh` and `run` exit with the remote command's exit code. Their own failures always use 125, so they never look like a command's result; providers report deadlines differently, so there is no separate deadline code. A missing exit status is 125 with `OUTCOME_UNKNOWN` and the captured output in `error.known.exec`, never 0. If `run` cannot destroy its sandbox it exits 125 with `CLEANUP_FAILED`, and the command's result is inside that one error document.

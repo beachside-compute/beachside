@@ -614,8 +614,8 @@ const RETRY_CAP_MS = 30_000;
 
 /**
  * Create, and with `--retry` try again while the provider refuses with a retryable error (rate
- * limit, capacity, unavailable) before any effect. An uncertain outcome is never retried, since
- * the first sandbox may exist.
+ * limit, capacity, timeout, unavailable) before any effect. An uncertain outcome is never retried,
+ * since the first sandbox may exist.
  */
 async function createSandbox(session: Session, request: CreateRequest): Promise<Created> {
   if (request.retrySeconds === undefined) return createOnce(session, request);

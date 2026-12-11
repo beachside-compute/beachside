@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { StateClient, StateRecordPayload } from "beachside/reporting";
+import { StateClient, StateClientError, StateRecordPayload } from "beachside/reporting";
 import { z } from "zod";
 import { Session } from "../src/session";
-import { CloudStateStore } from "../src/cloud-store";
-import { CliError, Output } from "../src/output";
+import { CloudStateStore, cloudError } from "../src/cloud-store";
+import { CliError, Output, describeError, managementExitCode } from "../src/output";
 import { type ImageRecord, type SandboxRecord, type SnapshotRecord } from "../src/store";
 
 type StoredRow = { id: string; record: StateRecordPayload; version: string };
@@ -423,4 +423,24 @@ test("Session.profileNamed resolves profiles across machines by local name, uniq
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("cloudError delegates retryability to StateClientError.retryable", () => {
+  for (const code of ["UNAVAILABLE", "TIMEOUT", "UNREACHABLE"] as const) {
+    const report = describeError(cloudError(new StateClientError(code, "transient"), "box"));
+
+    expect(report).toMatchObject({ code: "UNAVAILABLE", retryable: true, outcome: "rejected" });
+    expect(managementExitCode(report)).toBe(7);
+  }
+
+  const unauth = describeError(
+    cloudError(new StateClientError("UNAUTHENTICATED", "expired"), "box"),
+  );
+
+  const refused = describeError(cloudError(new StateClientError("REFUSED", "bad request"), "box"));
+
+  expect(unauth).toMatchObject({ code: "UNAUTHENTICATED", retryable: false, outcome: "rejected" });
+  expect(managementExitCode(unauth)).toBe(5);
+  expect(refused).toMatchObject({ code: "CLOUD_REFUSED", retryable: false, outcome: "rejected" });
+  expect(managementExitCode(refused)).toBe(1);
 });
