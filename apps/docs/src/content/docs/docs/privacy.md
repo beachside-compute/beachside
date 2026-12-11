@@ -1,15 +1,26 @@
 ---
 title: Privacy
-description: The SDK does not track usage. Learn what the website and CLI telemetry collect and how to turn them off.
+description: The SDK does not track usage. Learn what the websites, Beachside Cloud and CLI telemetry collect and how to turn them off.
 ---
 
-**The Beachside SDK and provider packages do not track your usage or send telemetry to Beachside. Only the CLI collects basic usage telemetry.**
+**The Beachside SDK and provider packages do not track your usage or send telemetry to Beachside. The CLI collects basic usage telemetry, and Beachside Cloud records product analytics for signed-in accounts.**
 
 ## Website analytics
 
 The docs and the `/beta/` and `/remote/` pages ask before recording anything. Until you accept, they send no analytics and set no analytics cookies. If you accept, they use PostHog to record page views, clicks and errors, and the `/beta/` and `/remote/` pages also load the Reddit Pixel so we can measure our Reddit ads. A copied install command is reported as a conversion.
 
 To change your choice, use **Analytics preferences** at the bottom of the page. Rejecting stops capture and removes the stored analytics data.
+
+beachsidecompute.com works the same way. Its analytics cookie is shared with Beachside Cloud, so if you accepted it and later sign up, your earlier visits are linked to your account.
+
+## Beachside Cloud analytics
+
+Beachside Cloud records product analytics in PostHog, in the same project as the websites, to understand how the product is used and where people get stuck.
+
+- **From our servers:** signing up and in, creating orgs, inviting and removing members, connecting credentials and GitHub, creating tokens and boards, saving config, and sandboxes reported to your org (with the provider name). Events carry your user ID and org ID, and your email and name are stored with your account's analytics profile. They never include credentials, token values, environment values, sandbox names, or command output.
+- **From the dashboard:** which pages you open, recorded by page type rather than by org or record names. In the EU, EEA, UK and Switzerland, the dashboard asks first and records nothing in your browser until you allow it. Change your choice under **Analytics cookies** in the account menu.
+
+Session recordings and automatic click capture are off.
 
 ## CLI telemetry
 
