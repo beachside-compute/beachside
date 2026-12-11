@@ -1,5 +1,20 @@
 # beachside
 
+## 0.29.0
+
+### Minor Changes
+
+- [#418](https://github.com/beachside-compute/beachside/pull/418) [`e75be4f`](https://github.com/beachside-compute/beachside/commit/e75be4fcfed4534f3422fb66c2982302642a06c7) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Release the SDK, adapter, and CLI tracing and Cloud reporting updates together:
+
+  - `@beachside/adapter`: preserve adapter setup `lifecycle.lifetimeSeconds` and network allowlist metadata on bound adapters for trace TTL and restricted-network checks.
+  - `beachside`: default-on Cloud tracing when signed in, `client.flush()`, `cloud.trace`, `traceId` on `SandboxHandle` and `diagnosticContext()`, local `beachside login` session fallback, explicit GitHub Actions OIDC opt-in, sandbox-wide `OTEL_RESOURCE_ATTRIBUTES`, and `beachside/reporting` trace helpers.
+  - `@beachside/cli`: bump `beachside` dependency to include the new `beachside/reporting` tracing exports alongside the CLI tracing reliability and DX improvements.
+
+### Patch Changes
+
+- Updated dependencies [[`e75be4f`](https://github.com/beachside-compute/beachside/commit/e75be4fcfed4534f3422fb66c2982302642a06c7)]:
+  - @beachside/adapter@0.28.1
+
 ## 0.28.1
 
 ### Patch Changes

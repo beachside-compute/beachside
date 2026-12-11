@@ -1,5 +1,12 @@
 # @beachside/upstash-box
 
+## 0.28.1
+
+### Patch Changes
+
+- Updated dependencies [[`e75be4f`](https://github.com/beachside-compute/beachside/commit/e75be4fcfed4534f3422fb66c2982302642a06c7)]:
+  - @beachside/adapter@0.28.1
+
 ## 0.28.0
 
 ### Minor Changes
