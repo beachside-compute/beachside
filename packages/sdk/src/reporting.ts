@@ -190,9 +190,7 @@ export type StateRecordPayload = z.infer<typeof StateRecordPayload>;
 /** Unique active name for a record (`^[a-z0-9][a-z0-9-]{0,62}$`), shared by SDK and CLI. */
 export const RecordName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 
-/**
- * The id Beachside Cloud gives a sandbox in the fleet, as shown in the dashboard.
- */
+/** The id Beachside Cloud gives a sandbox in the fleet, as shown in the dashboard. */
 export const CloudSandboxId = z.string().regex(/^sbx_[0-9A-Za-z]{20}$/);
 
 /**

@@ -68,3 +68,20 @@ test("forget never touches the store for a reference read from a file", async ()
 
   expect(await store.get("sandbox", "web")).not.toBeNull();
 });
+
+test("FsStateStore.create mints an id for new sandbox records and preserves an explicit id", async () => {
+  const created = await store.create("sandbox", "web", record("one", "2026-10-18T10:00:00.000Z"));
+  expect(created.record.id).toMatch(/^sbx_[0-9a-z]{26}$/);
+  expect((await store.get("sandbox", "web"))?.record.id).toBe(created.record.id);
+
+  const explicitId = "sbx_0123456789abcdefghjkmnpqrs";
+
+  const withExplicit = await store.create("sandbox", "web2", {
+    ...record("two", "2026-10-18T10:00:01.000Z"),
+    name: "web2",
+    id: explicitId,
+  });
+
+  expect(withExplicit.record.id).toBe(explicitId);
+  expect((await store.get("sandbox", "web2"))?.record.id).toBe(explicitId);
+});

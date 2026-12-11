@@ -142,5 +142,9 @@ export async function cleanupOwnedSandbox<T>(
     clearTimeout(timer);
   }
 
-  await untrackSandbox(sandbox, undefined, operation?.reference);
+  try {
+    await untrackSandbox(sandbox, undefined, operation?.reference);
+  } catch (error) {
+    throw new SandboxCleanupError(sandbox, callbackOutcome, error, operation);
+  }
 }

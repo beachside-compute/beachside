@@ -3,13 +3,17 @@ import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 
 import { join } from "node:path";
 import { ResourceScope } from "@beachside/adapter";
 import { ResourceReference, type RecoveryReference } from "beachside";
-import { ObservedSandboxRecordRead, type ObservedSandboxRecord } from "beachside/reporting";
+import {
+  ObservedSandboxRecordRead,
+  RecordName,
+  type ObservedSandboxRecord,
+} from "beachside/reporting";
 import { z } from "zod";
 import { AddonRecord } from "./addons";
 import { SetupRecord } from "./setups";
 import { CliError, usage } from "./output";
 
-export const RecordName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+export { RecordName };
 
 const base32 = "0123456789abcdefghjkmnpqrstvwxyz";
 
@@ -384,7 +388,7 @@ export interface StateStore {
     kind: K,
     name: string,
     record: Records[K],
-  ): Promise<{ version: string; cloudId?: string }>;
+  ): Promise<Versioned<Records[K]>>;
   /** Compare-and-swap on the version returned by get/create; CONFLICT on mismatch. */
   update<K extends RecordKind>(
     kind: K,
@@ -501,8 +505,13 @@ export class FsStateStore implements StateStore {
     kind: K,
     name: string,
     record: Records[K],
-  ): Promise<{ version: string }> {
-    const text = encode(kind, record);
+  ): Promise<Versioned<Records[K]>> {
+    const persisted: Records[K] =
+      record.kind === "sandbox"
+        ? schemas[kind].parse({ ...record, id: record.id ?? newSandboxId() })
+        : record;
+
+    const text = encode(kind, persisted);
     const temporary = await this.temporary(kind, name, text);
 
     try {
@@ -515,7 +524,7 @@ export class FsStateStore implements StateStore {
       await unlink(temporary).catch(() => {});
     }
 
-    return { version: versionOf(text) };
+    return { record: persisted, version: versionOf(text) };
   }
 
   async update<K extends RecordKind>(

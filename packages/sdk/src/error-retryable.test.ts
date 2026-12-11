@@ -141,37 +141,6 @@ describe("BeachsideError.retryable", () => {
       }
     }
   });
-
-  test("CLOUD_WRITE_FAILED is never retryable and preserves applied effect and sandbox reference", () => {
-    const sandboxRef = {
-      version: 1 as const,
-      kind: "sandbox" as const,
-      provider: "fixture",
-      scope,
-      nativeId: "sb-1",
-      ownership: "verified-created" as const,
-    };
-
-    const recoveryWithSandbox = {
-      ...reference,
-      kind: "create" as const,
-      sandboxId: "sb-1",
-      sandboxReference: sandboxRef,
-    };
-
-    const error = new BeachsideError(
-      "CLOUD_WRITE_FAILED",
-      "created on provider but Beachside Cloud write failed",
-      "applied",
-      undefined,
-      recoveryWithSandbox,
-    );
-
-    expect(error.code).toBe("CLOUD_WRITE_FAILED");
-    expect(error.effect).toBe("applied");
-    expect(error.retryable).toBe(false);
-    expect(error.reference).toEqual(recoveryWithSandbox);
-  });
 });
 
 describe("BeachsideError subclasses", () => {

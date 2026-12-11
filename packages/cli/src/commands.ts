@@ -117,10 +117,8 @@ import { CloudStateStore } from "./cloud-store";
 import { FRESH_MS, type CachedSandbox } from "./record-cache";
 import {
   checkName,
-  FsStateStore,
   generatedName,
   listAll,
-  newSandboxId,
   RecordName,
   type SandboxConfigRecord,
   type SandboxRecord,
@@ -514,12 +512,10 @@ async function claimName(
 ): Promise<Versioned> {
   for (let attempt = 0; ; attempt++) {
     const name = requested ? checkName(requested) : generatedName();
-    const full = { ...record, ...(store instanceof FsStateStore && { id: newSandboxId() }), name };
+    const full: SandboxRecord = { ...record, name };
 
     try {
-      const { version, cloudId } = await store.create("sandbox", name, full);
-
-      return { record: cloudId ? { ...full, cloudId } : full, version };
+      return await store.create("sandbox", name, full);
     } catch (cause) {
       if (!(cause instanceof CliError) || cause.code !== "CONFLICT" || attempt >= 8) throw cause;
 

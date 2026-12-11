@@ -212,24 +212,27 @@ export class CloudStateStore implements StateStore {
     kind: K,
     name: string,
     record: Records[K],
-  ): Promise<{ version: string; cloudId?: string }> {
+  ): Promise<Versioned<Records[K]>> {
     const validName = RecordName.parse(name);
     const parsed = cloudPayload(kind, validName, record);
 
     try {
       const written = await this.client.putRecord(kind, validName, parsed, { create: true });
-      let cloudId: string | undefined;
 
       if (kind === "sandbox") {
-        cloudId = CloudSandboxId.safeParse(written.id).data;
+        const cloudId = CloudSandboxId.safeParse(written.id).data;
         const sandbox = SandboxRecord.parse(cloudId ? { ...parsed, cloudId } : parsed);
         this.creating.delete(validName);
 
         if (sandbox.status === "creating")
           this.creating.set(validName, { record: sandbox, version: written.version });
+
+        const persisted = recordSchemas[kind].parse(cloudId ? { ...record, cloudId } : record);
+
+        return { record: persisted, version: written.version };
       }
 
-      return { version: written.version, ...(cloudId && { cloudId }) };
+      return { record, version: written.version };
     } catch (cause) {
       if (cause instanceof StateClientError) {
         if (cause.code === "CONFLICT")

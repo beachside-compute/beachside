@@ -660,13 +660,9 @@ function validateCreateRequest(
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JavaScript callers can pass any create input.
       typeof input === "object" &&
       input !== null &&
-      input.name !== undefined &&
-      !RecordName.safeParse(input.name).success
+      input.name !== undefined
     )
-      throw new BeachsideError(
-        "INVALID_ARGUMENT",
-        "Invalid sandbox name: use 1-63 lowercase letters, digits and dashes, starting with a letter or digit",
-      );
+      validateSandboxName(input.name);
 
     // Report only the bounds; environment keys and values never enter a message.
     if (

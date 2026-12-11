@@ -10,7 +10,7 @@ import {
   sandboxReference,
   type SandboxReference,
 } from "@beachside/adapter";
-import { Beachside, BeachsideError, Image } from "./index";
+import { Beachside, BeachsideError, Image, SandboxCleanupError } from "./index";
 import { cloudSync, readCliCloudSession } from "./cloud-sync";
 import {
   StateClient,
@@ -699,17 +699,12 @@ test("caller-chosen name on create validates format, detects taken names before 
 
 test("destroy handles concurrent CAS edits safely and leaves replacement sandboxes untouched", async () => {
   const client = await connect();
+
+  // Case 1: another writer bumps the version on the SAME sandbox before destroy DELETE.
   const box = await client.sandboxes.create({ ...base, name: "cas-box" });
   const key = "/api/orgs/org_one/state/sandbox/cas-box";
-
-  // Simulate another writer (e.g. CLI) bumping the version on the SAME sandbox before destroy DELETE.
-  const original = storedRows.get(key)!;
+  const customRow = { ...storedRows.get(key)! };
   let bumpedOnce = false;
-  const origSet = storedRows.set.bind(storedRows);
-  void origSet;
-
-  // Hook into provider destroy by bumping version in-place via a second client with custom fetch.
-  const customRow = { ...original };
   let deleteAttempts = 0;
 
   const conflictFetch: typeof fetch = Object.assign(
@@ -772,8 +767,91 @@ test("destroy handles concurrent CAS edits safely and leaves replacement sandbox
 
   // First DELETE hit 409 (stale), re-read verified same cloudId, second DELETE succeeded with v99.
   expect(deleteAttempts).toBe(2);
-
   await client2.close();
+
+  // Case 2: `:ref` now holds a replacement sandbox with a different Cloud id (`current.id !== entry.id`).
+  const oldBox = await client.sandboxes.create({ ...base, name: "cas-replace" });
+  const replaceKey = "/api/orgs/org_one/state/sandbox/cas-replace";
+  const originalReplaceRow = { ...storedRows.get(replaceKey)! };
+  const replacementId = "sbx_replacement000000001";
+  let activeReplaceRow = { ...originalReplaceRow };
+  let replaceDeleteAttempts = 0;
+  let replaceGetCount = 0;
+  let replacementDeleted = false;
+
+  const replacementFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = new URL(String(input));
+      const method = init.method ?? "GET";
+
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_one", slug: "one", name: "One" },
+          role: "developer",
+          name: "ci",
+        });
+      }
+
+      if (url.pathname === replaceKey && method === "GET") {
+        replaceGetCount++;
+
+        return Response.json(activeReplaceRow);
+      }
+
+      if (url.pathname === replaceKey && method === "DELETE") {
+        replaceDeleteAttempts++;
+
+        if (replaceDeleteAttempts === 1) {
+          // Simulate a replacement sandbox taking over `:ref` with a new Cloud id and version.
+          activeReplaceRow = {
+            ...activeReplaceRow,
+            id: replacementId,
+            version: "v-replacement",
+          };
+
+          return Response.json({ error: { code: "conflict", message: "stale" } }, { status: 409 });
+        }
+
+        replacementDeleted = true;
+
+        return new Response(null, { status: 204 });
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const client3 = await Beachside.connect({
+    adapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      token: apiToken,
+      trace: false,
+      timeoutMs: 200,
+      fetch: replacementFetch,
+      knownSandboxes: [
+        {
+          reference: oldBox.reference!,
+          cloudId: originalReplaceRow.id,
+          ref: "cas-replace",
+          name: "cas-replace",
+        },
+      ],
+    },
+  });
+
+  const reopenedOld = await client3.sandboxes.get(oldBox.reference!);
+  await reopenedOld.destroy();
+
+  // First DELETE hit 409, re-read saw a different Cloud id and returned early without a second DELETE.
+  expect(replaceDeleteAttempts).toBe(1);
+  expect(replaceGetCount).toBe(2);
+  expect(replacementDeleted).toBe(false);
+  expect(activeReplaceRow.id).toBe(replacementId);
+
+  await client3.close();
   await client.close();
 });
 
@@ -786,6 +864,62 @@ test("sandboxes.with deletes the record after its cleanup", async () => {
     "provider destroy",
     expect.stringMatching(/^cloud DELETE \/sdk-/),
   ]);
+});
+
+test("sandboxes.with wraps Cloud delete failure in SandboxCleanupError and preserves callbackOutcome", async () => {
+  const client = await connect();
+
+  // 1. Callback succeeds, provider destroy succeeds, Cloud DELETE fails.
+  const successErr = await refusal(
+    client.sandboxes.with(base, async () => {
+      failing = "delete";
+
+      return "work-result";
+    }),
+  );
+
+  expect(successErr).toBeInstanceOf(SandboxCleanupError);
+
+  if (!(successErr instanceof SandboxCleanupError)) throw new Error("expected SandboxCleanupError");
+  expect(successErr.code).toBe("SANDBOX_CLEANUP_FAILED");
+  expect(successErr.effect).toBe("applied");
+  expect(successErr.retryable).toBe(false);
+  expect(successErr.callbackOutcome).toEqual({ status: "completed", value: "work-result" });
+  expect(successErr.cleanupError).toMatchObject({
+    code: "CLOUD_WRITE_FAILED",
+    effect: "applied",
+    retryable: false,
+  });
+  expect(successErr.cleanupOperation).toBeDefined();
+  expect(successErr.reference?.kind).toBe("destroy");
+
+  // 2. Callback throws, provider destroy succeeds, Cloud DELETE fails — caller error is preserved.
+  failing = "none";
+  const workError = new Error("callback boom");
+
+  const failedErr = await refusal(
+    client.sandboxes.with(base, async () => {
+      failing = "delete";
+      throw workError;
+    }),
+  );
+
+  expect(failedErr).toBeInstanceOf(SandboxCleanupError);
+
+  if (!(failedErr instanceof SandboxCleanupError)) throw new Error("expected SandboxCleanupError");
+  expect(failedErr.code).toBe("SANDBOX_CLEANUP_FAILED");
+  expect(failedErr.effect).toBe("applied");
+  expect(failedErr.retryable).toBe(false);
+  expect(failedErr.callbackOutcome).toEqual({ status: "failed", error: workError });
+  expect(failedErr.cleanupError).toMatchObject({
+    code: "CLOUD_WRITE_FAILED",
+    effect: "applied",
+    retryable: false,
+  });
+  expect(failedErr.cleanupOperation).toBeDefined();
+  expect(failedErr.reference?.kind).toBe("destroy");
+
+  await client.close();
 });
 
 test("a handle reopened by reference deletes the record on destroy", async () => {
