@@ -134,33 +134,42 @@ const withinByteLimit = (value: Json) =>
 
 const byteLimitMessage = "Config document exceeds the 64 KiB limit.";
 
+const orgProfileFields = {
+  provider: z
+    .string()
+    .regex(/^[a-z0-9-]{1,64}$/)
+    .optional(),
+  module: OrgModuleSpecifier.optional(),
+  export: z.string().min(1).max(128).optional(),
+  config: z
+    .record(z.string().min(1).max(128), z.json())
+    .refine((value) => Object.keys(value).length <= 128)
+    .refine(hasNoKeychainRef, "keychain:// references cannot be stored in org config.")
+    .optional(),
+  credentials: z
+    .record(z.string().min(1).max(128), OrgSecretRef)
+    .refine((value) => Object.keys(value).length <= 32)
+    .optional(),
+  setup: z.array(OrgConfigName).max(32).optional(),
+  envSets: z.array(OrgConfigName).max(32).optional(),
+  trace: z.boolean().optional(),
+};
+
 export const OrgProfileSchema = z
-  .strictObject({
-    provider: z
-      .string()
-      .regex(/^[a-z0-9-]{1,64}$/)
-      .optional(),
-    module: OrgModuleSpecifier.optional(),
-    export: z.string().min(1).max(128).optional(),
-    config: z
-      .record(z.string().min(1).max(128), z.json())
-      .refine((value) => Object.keys(value).length <= 128)
-      .refine(hasNoKeychainRef, "keychain:// references cannot be stored in org config.")
-      .optional(),
-    credentials: z
-      .record(z.string().min(1).max(128), OrgSecretRef)
-      .refine((value) => Object.keys(value).length <= 32)
-      .optional(),
-    setup: z.array(OrgConfigName).max(32).optional(),
-    envSets: z.array(OrgConfigName).max(32).optional(),
-    trace: z.boolean().optional(),
-  })
+  .strictObject(orgProfileFields)
   .refine((profile) => Boolean(profile.provider || profile.module), {
     message: "A profile needs a provider or a module.",
   })
   .refine(withinByteLimit, byteLimitMessage);
 
 export type OrgProfile = z.infer<typeof OrgProfileSchema>;
+
+/** Tolerant reader for org profiles fetched from Cloud; ignores unknown fields added in the future. */
+export const OrgProfileReadSchema = z
+  .object(orgProfileFields)
+  .refine((profile) => Boolean(profile.provider || profile.module), {
+    message: "A profile needs a provider or a module.",
+  });
 
 const localScriptPrefix = /^(\.\.?\/|~\/)/;
 
@@ -187,21 +196,23 @@ const OrgStringStep = z
 
 const OrgArgvStep = z.array(z.string().max(4096)).min(1).max(128);
 
+const orgStepObjectFields = {
+  run: z.union([z.string().min(1).max(16_384), OrgArgvStep]).optional(),
+  script: z.string().min(1).max(32_768).optional(),
+  name: z.string().min(1).max(200).optional(),
+  cwd: z.string().min(1).max(512).optional(),
+  env: OrgSetupEnvMap.optional(),
+  timeout: Duration.optional(),
+  user: z.literal("root").optional(),
+  cache: z.boolean().optional(),
+};
+
+const hasRunOrScript = (step: { run?: unknown; script?: unknown }) =>
+  (step.run !== undefined) !== (step.script !== undefined);
+
 const OrgStepObject = z
-  .strictObject({
-    run: z.union([z.string().min(1).max(16_384), OrgArgvStep]).optional(),
-    script: z.string().min(1).max(32_768).optional(),
-    name: z.string().min(1).max(200).optional(),
-    cwd: z.string().min(1).max(512).optional(),
-    env: OrgSetupEnvMap.optional(),
-    timeout: Duration.optional(),
-    user: z.literal("root").optional(),
-    cache: z.boolean().optional(),
-  })
-  .refine(
-    (step) => (step.run !== undefined) !== (step.script !== undefined),
-    "A step needs exactly one of run or script.",
-  );
+  .strictObject(orgStepObjectFields)
+  .refine(hasRunOrScript, "A step needs exactly one of run or script.");
 
 const OrgLeafStep = z.union([OrgStringStep, OrgArgvStep, OrgStepObject]);
 
@@ -212,6 +223,20 @@ const OrgParallelStep = z.strictObject({
 });
 
 const OrgStep = z.union([OrgLeafStep, OrgParallelStep]);
+
+const OrgStepObjectRead = z
+  .object(orgStepObjectFields)
+  .refine(hasRunOrScript, "A step needs exactly one of run or script.");
+
+const OrgLeafStepRead = z.union([OrgStringStep, OrgArgvStep, OrgStepObjectRead]);
+
+const OrgParallelStepRead = z.object({
+  parallel: z.array(OrgLeafStepRead).min(2).max(32),
+  name: z.string().min(1).max(200).optional(),
+  cache: z.boolean().optional(),
+});
+
+const OrgStepRead = z.union([OrgLeafStepRead, OrgParallelStepRead]);
 
 export const OrgCacheFile = z
   .string()
@@ -227,14 +252,15 @@ export const OrgCacheFile = z
     "Cache files must be relative paths inside the repository (no leading /, ~/, or .. traversal).",
   );
 
-const OrgCacheConfig = z.union([
-  z.boolean(),
-  z.strictObject({
-    maxAge: Duration.optional(),
-    files: z.array(OrgCacheFile).max(64).optional(),
-    secrets: z.literal("allow").optional(),
-  }),
-]);
+const orgCacheObjectFields = {
+  maxAge: Duration.optional(),
+  files: z.array(OrgCacheFile).max(64).optional(),
+  secrets: z.literal("allow").optional(),
+};
+
+const OrgCacheConfig = z.union([z.boolean(), z.strictObject(orgCacheObjectFields)]);
+
+const OrgCacheConfigRead = z.union([z.boolean(), z.object(orgCacheObjectFields)]);
 
 export const OrgSetupSchema = z
   .strictObject({
@@ -249,49 +275,75 @@ export const OrgSetupSchema = z
 
 export type OrgSetup = z.infer<typeof OrgSetupSchema>;
 
+/** Tolerant reader for org setups fetched from Cloud; strips unknown fields so `toStep` succeeds. */
+export const OrgSetupReadSchema = z.object({
+  extends: z.array(OrgConfigName).max(32).optional(),
+  setup: z.array(OrgStepRead).max(128).optional(),
+  startup: z.array(OrgStepRead).max(128).optional(),
+  network: z.string().min(1).max(128).optional(),
+  env: OrgSetupEnvMap.optional(),
+  cache: OrgCacheConfigRead.optional(),
+});
+
+const orgPlainEnvValueFields = {
+  kind: z.literal("plain"),
+  value: z.string().max(8192),
+};
+
+const orgRefEnvValueFields = {
+  kind: z.literal("ref"),
+  ref: OrgSecretRef,
+  /**
+   * Provider-brokered: the sandbox gets a placeholder and the provider adds the value to HTTPS
+   * requests for these hosts (a service preset in `for`, or `hosts`). Absent: a plain secret.
+   */
+  for: z.enum(["anthropic", "openai", "github", "github-api", "npm"]).optional(),
+  hosts: z
+    .array(
+      z
+        .string()
+        .max(253)
+        .regex(
+          /^(\*\.)?[a-z0-9.-]+$/i,
+          "Use a host name such as api.example.com or *.example.com.",
+        ),
+    )
+    .min(1)
+    .max(32)
+    .optional(),
+};
+
 export const OrgEnvValueSchema = z.discriminatedUnion("kind", [
-  z.strictObject({
-    kind: z.literal("plain"),
-    value: z.string().max(8192),
-  }),
-  z.strictObject({
-    kind: z.literal("ref"),
-    ref: OrgSecretRef,
-    /**
-     * Provider-brokered: the sandbox gets a placeholder and the provider adds the value to HTTPS
-     * requests for these hosts (a service preset in `for`, or `hosts`). Absent: a plain secret.
-     */
-    for: z.enum(["anthropic", "openai", "github", "github-api", "npm"]).optional(),
-    hosts: z
-      .array(
-        z
-          .string()
-          .max(253)
-          .regex(
-            /^(\*\.)?[a-z0-9.-]+$/i,
-            "Use a host name such as api.example.com or *.example.com.",
-          ),
-      )
-      .min(1)
-      .max(32)
-      .optional(),
-  }),
+  z.strictObject(orgPlainEnvValueFields),
+  z.strictObject(orgRefEnvValueFields),
 ]);
 
+const OrgEnvValueReadSchema = z.discriminatedUnion("kind", [
+  z.object(orgPlainEnvValueFields),
+  z.object(orgRefEnvValueFields),
+]);
+
+const orgEnvGrantFields = {
+  integration: IntegrationId,
+  baseUrlEnv: GrantEnvVarName.optional(),
+  apiKeyEnv: GrantEnvVarName.optional(),
+};
+
+const hasMatchingGrantEnvVars = (grant: { baseUrlEnv?: string; apiKeyEnv?: string }) =>
+  (grant.baseUrlEnv === undefined) === (grant.apiKeyEnv === undefined);
+
+const hasDistinctGrantEnvVars = (grant: { baseUrlEnv?: string; apiKeyEnv?: string }) =>
+  grant.baseUrlEnv === undefined || grant.baseUrlEnv !== grant.apiKeyEnv;
+
 export const OrgEnvGrantSchema = z
-  .strictObject({
-    integration: IntegrationId,
-    baseUrlEnv: GrantEnvVarName.optional(),
-    apiKeyEnv: GrantEnvVarName.optional(),
-  })
-  .refine(
-    (grant) => (grant.baseUrlEnv === undefined) === (grant.apiKeyEnv === undefined),
-    "Specify both baseUrlEnv and apiKeyEnv, or neither.",
-  )
-  .refine(
-    (grant) => grant.baseUrlEnv === undefined || grant.baseUrlEnv !== grant.apiKeyEnv,
-    "baseUrlEnv and apiKeyEnv must be different variable names.",
-  );
+  .strictObject(orgEnvGrantFields)
+  .refine(hasMatchingGrantEnvVars, "Specify both baseUrlEnv and apiKeyEnv, or neither.")
+  .refine(hasDistinctGrantEnvVars, "baseUrlEnv and apiKeyEnv must be different variable names.");
+
+const OrgEnvGrantReadSchema = z
+  .object(orgEnvGrantFields)
+  .refine(hasMatchingGrantEnvVars, "Specify both baseUrlEnv and apiKeyEnv, or neither.")
+  .refine(hasDistinctGrantEnvVars, "baseUrlEnv and apiKeyEnv must be different variable names.");
 
 export const OrgEnvSetSchema = z
   .strictObject({
@@ -310,15 +362,34 @@ export const OrgEnvSetSchema = z
 
 export type OrgEnvSet = z.infer<typeof OrgEnvSetSchema>;
 
+/** Tolerant reader for org env sets fetched from Cloud; ignores unknown future fields. */
+export const OrgEnvSetReadSchema = z.object({
+  description: z.string().max(500).optional(),
+  values: z.record(EnvVarName, OrgEnvValueReadSchema).refine((v) => Object.keys(v).length <= 200),
+  grants: z
+    .array(OrgEnvGrantReadSchema)
+    .max(32)
+    .refine(
+      (grants) => new Set(grants.map((grant) => grant.integration)).size === grants.length,
+      "List each broker integration at most once.",
+    )
+    .optional(),
+});
+
+const orgSettingsFields = {
+  defaultProfile: OrgConfigName.nullable().optional(),
+  maxSandboxes: z.number().int().min(1).max(100_000).nullable().optional(),
+  trace: z.boolean().nullable().optional(),
+};
+
 export const OrgSettingsSchema = z
-  .strictObject({
-    defaultProfile: OrgConfigName.nullable().optional(),
-    maxSandboxes: z.number().int().min(1).max(100_000).nullable().optional(),
-    trace: z.boolean().nullable().optional(),
-  })
+  .strictObject(orgSettingsFields)
   .refine(withinByteLimit, byteLimitMessage);
 
 export type OrgSettings = z.infer<typeof OrgSettingsSchema>;
+
+/** Tolerant reader for org settings fetched from Cloud; ignores unknown future fields. */
+export const OrgSettingsReadSchema = z.object(orgSettingsFields);
 
 const Actor = z.object({ id: z.string(), name: z.string() });
 
@@ -332,9 +403,9 @@ function entrySchema<T extends z.ZodType>(body: T) {
   });
 }
 
-export const OrgProfileEntry = entrySchema(OrgProfileSchema);
-export const OrgSetupEntry = entrySchema(OrgSetupSchema);
-export const OrgEnvEntry = entrySchema(OrgEnvSetSchema);
+export const OrgProfileEntry = entrySchema(OrgProfileReadSchema);
+export const OrgSetupEntry = entrySchema(OrgSetupReadSchema);
+export const OrgEnvEntry = entrySchema(OrgEnvSetReadSchema);
 
 export type OrgProfileEntry = z.infer<typeof OrgProfileEntry>;
 
@@ -344,7 +415,7 @@ export type OrgEnvEntry = z.infer<typeof OrgEnvEntry>;
 
 export const OrgSettingsView = z.object({
   version: z.number().int().nonnegative(),
-  body: OrgSettingsSchema,
+  body: OrgSettingsReadSchema,
   note: z.string().nullable(),
   createdBy: Actor.nullable(),
   createdAt: z.string().nullable(),
@@ -453,8 +524,9 @@ const RawBundleShell = z.object({
 });
 
 /**
- * Parse an org config bundle entry-by-entry so an unknown field added by a newer server only
- * skips that entry rather than breaking older CLIs across the whole bundle.
+ * Parse an org config bundle entry-by-entry so an incompatible entry added by a newer server
+ * only skips that entry rather than breaking older CLIs across the whole bundle, while extra
+ * unknown fields on known entries are tolerated via the read schemas.
  */
 function parseBundleLenient(shell: z.infer<typeof RawBundleShell>): OrgConfigBundle {
   const profiles: OrgConfigBundle["profiles"] = {};
@@ -494,6 +566,13 @@ function parseBundleLenient(shell: z.infer<typeof RawBundleShell>): OrgConfigBun
       };
 
   return { orgId: shell.orgId, profiles, setups, env, settings };
+}
+
+/** Parse a raw HTTP org-config bundle response tolerantly, returning `null` if the envelope is invalid. */
+export function parseOrgConfigBundle(raw: Json): OrgConfigBundle | null {
+  const shell = RawBundleShell.safeParse(raw);
+
+  return shell.success ? parseBundleLenient(shell.data) : null;
 }
 
 /** Read the on-disk org config cache without hitting the network, for local-profile shadow hints. */

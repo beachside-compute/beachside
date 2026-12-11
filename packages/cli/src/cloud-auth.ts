@@ -14,14 +14,12 @@ import { callCloud, cloudOrigin, cloudUrl, parseBody, userAgent } from "./cloud-
 import { CliError, registerSecret } from "./output";
 import type { Session } from "./session";
 
-const Role = z.enum(["owner", "developer", "viewer"]);
-
 export const Org = z.object({
   id: z.string(),
   slug: z.string(),
   name: z.string(),
   personal: z.boolean(),
-  role: Role,
+  role: z.string().min(1),
   previousSlugs: z.array(z.string()).default([]),
 });
 

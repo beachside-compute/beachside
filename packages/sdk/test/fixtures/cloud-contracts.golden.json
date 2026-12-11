@@ -1,0 +1,1023 @@
+{
+  "maxStateRecordBytes": 65536,
+  "observedSandboxWrites": {
+    "validSdk": [
+      {
+        "name": "sdk-creating",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "sdk-a1b2c3d4",
+          "status": "creating",
+          "provider": "e2b",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {
+            "env": "ci"
+          },
+          "reference": null
+        }
+      },
+      {
+        "name": "sdk-created",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "api-worker",
+          "status": "created",
+          "provider": "boxd",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {
+            "team": "platform",
+            "env": "staging"
+          },
+          "image": "node:22-slim",
+          "reference": {
+            "version": 1,
+            "kind": "sandbox",
+            "provider": "boxd",
+            "scope": {
+              "authority": {
+                "kind": "org",
+                "id": "org_boxd_1"
+              },
+              "partition": {
+                "zone": "us-east-1a"
+              }
+            },
+            "nativeId": "vm_12345",
+            "generation": "gen_1",
+            "ownership": "verified-created"
+          },
+          "resources": {
+            "vcpus": 2,
+            "memoryMiB": 4096
+          },
+          "region": "us-east-1a"
+        }
+      },
+      {
+        "name": "sdk-suspended",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "api-worker",
+          "status": "suspended",
+          "provider": "boxd",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": {
+            "version": 1,
+            "kind": "sandbox",
+            "provider": "boxd",
+            "scope": {
+              "authority": {
+                "kind": "org",
+                "id": "org_boxd_1"
+              },
+              "partition": {
+                "region": "us-east"
+              }
+            },
+            "nativeId": "vm_12345",
+            "ownership": "verified-created"
+          },
+          "adopted": true,
+          "resources": {
+            "vcpus": 4,
+            "memoryMiB": 8192
+          },
+          "region": "us-east"
+        }
+      },
+      {
+        "name": "sdk-failed",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "sdk-failed1",
+          "status": "failed",
+          "provider": "daytona",
+          "createdAt": "2026-12-04T15:01:00.000Z",
+          "labels": {},
+          "reference": null
+        }
+      }
+    ],
+    "validCli": [
+      {
+        "name": "cli-full-sandbox",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "id": "sbx_0123456789abcdefghjkmnpqrs",
+          "cloudId": "sbx_0123456789abcdefghij",
+          "name": "dev-box",
+          "status": "created",
+          "profile": "dev-boxd",
+          "provider": "boxd",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {
+            "team": "core",
+            "beachside.managed": "1"
+          },
+          "image": "ubuntu:24.04",
+          "reference": {
+            "version": 1,
+            "kind": "sandbox",
+            "provider": "boxd",
+            "scope": {
+              "authority": {
+                "kind": "org",
+                "id": "org_1"
+              },
+              "partition": {
+                "zone": "us-east-1a"
+              }
+            },
+            "nativeId": "vm_cli_1",
+            "generation": "1",
+            "ownership": "verified-created",
+            "history": {
+              "createdBy": "cli"
+            }
+          },
+          "adopted": true,
+          "customOtel": true,
+          "addons": [
+            {
+              "name": "rex",
+              "hostname": "beachside-dev-box-rex",
+              "state": "ready",
+              "connect": "https://beachside-dev-box-rex.tailnet.ts.net"
+            },
+            {
+              "name": "herdr",
+              "hostname": "beachside-dev-box",
+              "state": "ready",
+              "connect": "hc machine add root@beachside-dev-box.tailnet.ts.net --temp --install --name dev-box",
+              "knownHosts": [
+                "beachside-dev-box.tailnet.ts.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey"
+              ]
+            }
+          ],
+          "setup": {
+            "digest": "a1b2c3d4",
+            "sources": ["base", "node"],
+            "request": {
+              "setups": ["node"],
+              "commands": [],
+              "startups": [],
+              "startupCommands": [],
+              "defaults": ["base"]
+            },
+            "state": "ready",
+            "steps": [
+              {
+                "phase": "setup",
+                "name": "step 1",
+                "status": "ran",
+                "exitCode": 0,
+                "seconds": 4.2
+              },
+              {
+                "phase": "startup",
+                "name": "step 2",
+                "status": "skipped"
+              }
+            ],
+            "cache": {
+              "status": "hit",
+              "key": "0123456789abcdef0123456789abcdef",
+              "snapshot": "cache-base-1"
+            }
+          },
+          "recovery": {
+            "version": 2,
+            "provider": "boxd",
+            "operationId": "op_1"
+          },
+          "grant": {
+            "broker": "cloud",
+            "url": "https://cloud.beachside.sh",
+            "id": "grt_0123456789",
+            "integrations": ["openrouter"],
+            "env": ["OPENROUTER_API_KEY"],
+            "expiresAt": "2026-12-04T16:00:00.000Z"
+          },
+          "secrets": [
+            {
+              "env": "ANTHROPIC_API_KEY",
+              "delivery": "provider",
+              "hosts": ["api.anthropic.com"]
+            },
+            {
+              "env": "APP_SECRET",
+              "delivery": "plain"
+            }
+          ],
+          "board": {
+            "board": "eng-board",
+            "url": "https://cloud.beachside.sh",
+            "tokenId": "btk_0123456789",
+            "agent": "dev-box",
+            "role": "worker",
+            "expiresAt": "2026-12-05T15:00:00.000Z"
+          },
+          "resources": {
+            "vcpus": 4,
+            "memoryMiB": 8192
+          },
+          "region": "us-east-1a",
+          "config": {
+            "profile": {
+              "name": "dev-boxd",
+              "source": "org",
+              "version": 3
+            },
+            "setups": [
+              {
+                "name": "base",
+                "source": "org",
+                "version": 2
+              },
+              {
+                "name": "local-tweaks",
+                "source": "local"
+              },
+              {
+                "name": "repo",
+                "source": "project"
+              }
+            ],
+            "envSets": [
+              {
+                "name": "staging",
+                "source": "org",
+                "version": 5
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "unknown-top-level-key",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "sdk-bad-key",
+          "status": "creating",
+          "provider": "e2b",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": null,
+          "unexpectedKey": true
+        }
+      },
+      {
+        "name": "unknown-reference-key",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "sdk-bad-ref",
+          "status": "created",
+          "provider": "boxd",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": {
+            "version": 1,
+            "kind": "sandbox",
+            "provider": "boxd",
+            "scope": {
+              "authority": {
+                "kind": "org",
+                "id": "org_1"
+              },
+              "partition": {}
+            },
+            "nativeId": "vm_1",
+            "ownership": "verified-created",
+            "extraRefKey": "nope"
+          }
+        }
+      },
+      {
+        "name": "bad-name-uppercase",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "BadName",
+          "status": "creating",
+          "provider": "e2b",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": null
+        }
+      },
+      {
+        "name": "bad-name-leading-dash",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "-web",
+          "status": "creating",
+          "provider": "e2b",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": null
+        }
+      },
+      {
+        "name": "oversized-name",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "status": "creating",
+          "provider": "e2b",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": null
+        }
+      },
+      {
+        "name": "bad-status-fleet-word",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "web",
+          "status": "running",
+          "provider": "e2b",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": null
+        }
+      },
+      {
+        "name": "invalid-resources-negative",
+        "value": {
+          "format": 1,
+          "kind": "sandbox",
+          "name": "web",
+          "status": "created",
+          "provider": "boxd",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "labels": {},
+          "reference": null,
+          "resources": {
+            "vcpus": -1,
+            "memoryMiB": 1024
+          }
+        }
+      }
+    ]
+  },
+  "stateRecords": {
+    "validImages": [
+      {
+        "name": "built-image",
+        "value": {
+          "format": 1,
+          "kind": "image",
+          "name": "node-22",
+          "status": "built",
+          "profile": "dev-e2b",
+          "provider": "e2b",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "source": "node:22-slim",
+          "prepared": {
+            "kind": "prepared",
+            "value": "tpl_123",
+            "provider": "e2b",
+            "scope": {
+              "authority": {
+                "kind": "account",
+                "id": "acct_1"
+              },
+              "partition": {}
+            }
+          },
+          "retainedResources": [
+            {
+              "kind": "template",
+              "id": "tpl_123",
+              "ownership": "verified",
+              "cleanup": "manual"
+            }
+          ],
+          "reference": {
+            "version": 1,
+            "kind": "image",
+            "provider": "e2b",
+            "scope": {
+              "authority": {
+                "kind": "account",
+                "id": "acct_1"
+              },
+              "partition": {}
+            },
+            "nativeId": "tpl_123",
+            "ownership": "verified-created"
+          }
+        }
+      }
+    ],
+    "validSnapshots": [
+      {
+        "name": "cached-snapshot",
+        "value": {
+          "format": 1,
+          "kind": "snapshot",
+          "name": "cache-base-1",
+          "status": "captured",
+          "profile": "dev-boxd",
+          "provider": "boxd",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "sandbox": "dev-box",
+          "preserve": "filesystem",
+          "reference": {
+            "version": 1,
+            "kind": "snapshot",
+            "provider": "boxd",
+            "scope": {
+              "authority": {
+                "kind": "org",
+                "id": "org_1"
+              },
+              "partition": {
+                "zone": "us-east-1a"
+              }
+            },
+            "nativeId": "snap_123",
+            "ownership": "verified-created"
+          },
+          "cache": {
+            "key": "0123456789abcdef0123456789abcdef",
+            "setup": "base",
+            "builtAt": "2026-12-04T15:00:00.000Z",
+            "buildSeconds": 12.5,
+            "maxAgeSeconds": 604800
+          }
+        }
+      }
+    ]
+  },
+  "tolerantReads": {
+    "stateGetSdk": {
+      "id": "sbx_0123456789abcdefghij",
+      "version": "ver_sdk_1",
+      "futureEnvelopeField": "cloud-v2",
+      "record": {
+        "format": 1,
+        "kind": "sandbox",
+        "name": "api-worker",
+        "status": "created",
+        "provider": "boxd",
+        "createdAt": "2026-12-04T15:00:00.000Z",
+        "labels": {
+          "team": "platform"
+        },
+        "image": "node:22-slim",
+        "reference": {
+          "version": 1,
+          "kind": "sandbox",
+          "provider": "boxd",
+          "scope": {
+            "authority": {
+              "kind": "org",
+              "id": "org_boxd_1",
+              "futureAuthorityField": true
+            },
+            "partition": {
+              "zone": "us-east-1a"
+            },
+            "futureScopeField": "v2"
+          },
+          "nativeId": "vm_12345",
+          "ownership": "verified-created",
+          "futureReferenceField": "extra"
+        },
+        "resources": {
+          "vcpus": 2,
+          "memoryMiB": 4096,
+          "diskGiB": 20
+        },
+        "region": "us-east-1a",
+        "futureRecordField": {
+          "nested": true
+        }
+      }
+    },
+    "stateGetCli": {
+      "id": "sbx_0123456789abcdefghij",
+      "version": "ver_cli_1",
+      "futureEnvelopeField": "cloud-v2",
+      "record": {
+        "format": 1,
+        "kind": "sandbox",
+        "id": "sbx_0123456789abcdefghjkmnpqrs",
+        "name": "dev-box",
+        "status": "created",
+        "profile": "dev-boxd",
+        "provider": "boxd",
+        "createdAt": "2026-12-04T15:00:00.000Z",
+        "labels": {
+          "team": "core"
+        },
+        "reference": {
+          "version": 1,
+          "kind": "sandbox",
+          "provider": "boxd",
+          "scope": {
+            "authority": {
+              "kind": "org",
+              "id": "org_1",
+              "futureAuthorityField": true
+            },
+            "partition": {
+              "zone": "us-east-1a"
+            },
+            "futureScopeField": 1
+          },
+          "nativeId": "vm_cli_1",
+          "ownership": "verified-created",
+          "futureReferenceField": "strip-for-adapter"
+        },
+        "addons": [
+          {
+            "name": "rex",
+            "hostname": "beachside-dev-box",
+            "state": "ready",
+            "connect": "https://beachside-dev-box.tailnet.ts.net",
+            "futureAddonField": "kept"
+          }
+        ],
+        "setup": {
+          "digest": "a1b2c3d4",
+          "sources": ["base"],
+          "request": {
+            "setups": ["base"],
+            "commands": [],
+            "startups": [],
+            "startupCommands": [],
+            "defaults": [],
+            "futureRequestField": true
+          },
+          "state": "ready",
+          "steps": [
+            {
+              "phase": "setup",
+              "name": "step 1",
+              "status": "ran",
+              "exitCode": 0,
+              "futureStepField": "ok"
+            }
+          ],
+          "cache": {
+            "status": "hit",
+            "key": "0123456789abcdef0123456789abcdef",
+            "futureCacheField": 7
+          },
+          "futureSetupField": "kept"
+        },
+        "grant": {
+          "broker": "cloud",
+          "url": "https://cloud.beachside.sh",
+          "id": "grt_0123456789",
+          "integrations": ["openrouter"],
+          "env": ["OPENROUTER_API_KEY"],
+          "expiresAt": "2026-12-04T16:00:00.000Z",
+          "futureGrantField": "kept"
+        },
+        "secrets": [
+          {
+            "env": "ANTHROPIC_API_KEY",
+            "delivery": "provider",
+            "hosts": ["api.anthropic.com"],
+            "futureSecretField": "kept"
+          }
+        ],
+        "board": {
+          "board": "eng-board",
+          "url": "https://cloud.beachside.sh",
+          "tokenId": "btk_0123456789",
+          "agent": "dev-box",
+          "role": "worker",
+          "expiresAt": null,
+          "futureBoardField": "kept"
+        },
+        "resources": {
+          "vcpus": 4,
+          "memoryMiB": 8192,
+          "gpuCount": 1
+        },
+        "region": "us-east-1a",
+        "config": {
+          "profile": {
+            "name": "dev-boxd",
+            "source": "org",
+            "version": 3,
+            "futurePinField": "p1"
+          },
+          "setups": [
+            {
+              "name": "local-tweaks",
+              "source": "local",
+              "futurePinField": "p2"
+            },
+            {
+              "name": "repo",
+              "source": "project",
+              "futurePinField": "p3"
+            }
+          ],
+          "futureConfigField": "kept"
+        },
+        "futureRecordField": "preserve-across-rmw"
+      }
+    },
+    "stateGetImage": {
+      "id": "img_0123456789abcdefghij",
+      "version": "ver_img_1",
+      "futureEnvelopeField": true,
+      "record": {
+        "format": 1,
+        "kind": "image",
+        "name": "node-22",
+        "status": "built",
+        "profile": "dev-e2b",
+        "provider": "e2b",
+        "createdAt": "2026-12-04T15:00:00.000Z",
+        "source": "node:22-slim",
+        "prepared": {
+          "kind": "prepared",
+          "value": "tpl_123",
+          "provider": "e2b",
+          "scope": {
+            "authority": {
+              "kind": "account",
+              "id": "acct_1",
+              "futureAuthorityField": true
+            },
+            "partition": {},
+            "futureScopeField": "v2"
+          },
+          "futurePreparedField": "kept"
+        },
+        "retainedResources": [
+          {
+            "kind": "template",
+            "id": "tpl_123",
+            "ownership": "verified",
+            "cleanup": "manual",
+            "futureRetainedField": "kept"
+          }
+        ],
+        "reference": {
+          "version": 1,
+          "kind": "image",
+          "provider": "e2b",
+          "scope": {
+            "authority": {
+              "kind": "account",
+              "id": "acct_1"
+            },
+            "partition": {}
+          },
+          "nativeId": "tpl_123",
+          "ownership": "verified-created",
+          "futureReferenceField": "stripped"
+        },
+        "futureImageField": "preserve-across-rmw"
+      }
+    },
+    "stateGetSnapshot": {
+      "id": "snp_0123456789abcdefghij",
+      "version": "ver_snp_1",
+      "futureEnvelopeField": true,
+      "record": {
+        "format": 1,
+        "kind": "snapshot",
+        "name": "cache-base-1",
+        "status": "captured",
+        "profile": "dev-boxd",
+        "provider": "boxd",
+        "createdAt": "2026-12-04T15:00:00.000Z",
+        "sandbox": "dev-box",
+        "preserve": "filesystem",
+        "reference": {
+          "version": 1,
+          "kind": "snapshot",
+          "provider": "boxd",
+          "scope": {
+            "authority": {
+              "kind": "org",
+              "id": "org_1",
+              "futureAuthorityField": true
+            },
+            "partition": {},
+            "futureScopeField": "v2"
+          },
+          "nativeId": "snap_123",
+          "ownership": "verified-created",
+          "futureReferenceField": "stripped"
+        },
+        "cache": {
+          "key": "0123456789abcdef0123456789abcdef",
+          "setup": "base",
+          "builtAt": "2026-12-04T15:00:00.000Z",
+          "buildSeconds": 12.5,
+          "maxAgeSeconds": 604800,
+          "futureCacheField": "kept"
+        },
+        "futureSnapshotField": "preserve-across-rmw"
+      }
+    },
+    "fleet": {
+      "orgId": "org_0123456789abcdefghij",
+      "sandboxes": [
+        {
+          "id": "sbx_0123456789abcdefghij",
+          "ref": "dev-box",
+          "name": "dev-box",
+          "provider": "boxd",
+          "status": "running",
+          "user": {
+            "id": "usr_1",
+            "name": "Riley Chen",
+            "futureUserField": "extra"
+          },
+          "source": {
+            "kind": "github_actions",
+            "repository": "acme/app",
+            "workflow": "ci.yml",
+            "ref": "refs/heads/main",
+            "event": "push",
+            "runId": "998877",
+            "sha": "abcdef1234567890",
+            "futureSourceField": true
+          },
+          "token": "ci-runner",
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "updatedAt": "2026-12-04T15:05:00.000Z",
+          "lastSeenAt": "2026-12-04T15:05:00.000Z",
+          "archivedAt": null,
+          "reference": {
+            "version": 1,
+            "kind": "sandbox",
+            "provider": "boxd",
+            "scope": {
+              "authority": {
+                "kind": "org",
+                "id": "org_1",
+                "futureAuthorityField": true
+              },
+              "partition": {
+                "zone": "us-east-1a"
+              },
+              "futureScopeField": "v2"
+            },
+            "nativeId": "vm_cli_1",
+            "ownership": "verified-created",
+            "futureReferenceField": "ok"
+          },
+          "estimatedCost": {
+            "usd": 0.12,
+            "missing": null
+          },
+          "futureSandboxField": {
+            "regionTier": "standard"
+          }
+        }
+      ],
+      "total": 1,
+      "totals": {
+        "creating": 0,
+        "running": 1,
+        "sleeping": 0,
+        "failed": 0,
+        "unknown": 0,
+        "archived": 0
+      },
+      "pageSize": 200,
+      "nextCursor": null,
+      "firstSandbox": {
+        "provider": "boxd",
+        "at": "2026-12-04T15:00:00.000Z"
+      },
+      "futureFleetField": "cloud-v2"
+    },
+    "traceToken": {
+      "id": "tit_0123456789abcdefghij",
+      "token": "bsi_test_ingest_token",
+      "sandboxId": "sbx_0123456789abcdefghij",
+      "expiresAt": "2026-12-04T16:00:00.000Z",
+      "futureTraceTokenField": "v2",
+      "signingKeyId": "kid_1"
+    },
+    "tokenInfo": {
+      "org": {
+        "id": "org_0123456789abcdefghij",
+        "slug": "acme",
+        "name": "Acme Corp",
+        "futureOrgField": true
+      },
+      "role": "future-role",
+      "name": "ci-runner",
+      "traceDefault": true,
+      "workflow": {
+        "repository": "acme/app",
+        "workflowRef": "acme/app/.github/workflows/ci.yml@refs/heads/main",
+        "workflowPath": ".github/workflows/ci.yml",
+        "ref": "refs/heads/main",
+        "event": "push",
+        "runId": "998877",
+        "integrations": ["openrouter"],
+        "futureWorkflowField": "v2"
+      },
+      "futureTokenInfoField": 42
+    },
+    "orgSettings": {
+      "orgId": "org_0123456789abcdefghij",
+      "version": 3,
+      "futureSettingsEnvelopeField": true,
+      "body": {
+        "defaultProfile": "dev-boxd",
+        "maxSandboxes": 10,
+        "trace": true,
+        "futureSettingField": "enabled"
+      }
+    },
+    "orgConfigBundle": {
+      "orgId": "org_0123456789abcdefghij",
+      "futureBundleField": "v2",
+      "profiles": {
+        "dev-boxd": {
+          "version": 3,
+          "note": "default profile",
+          "createdBy": {
+            "id": "usr_1",
+            "name": "Riley Chen",
+            "futureActorField": true
+          },
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "futureEntryField": "v2",
+          "body": {
+            "provider": "boxd",
+            "config": {
+              "region": "us-east"
+            },
+            "setup": ["base"],
+            "envSets": ["staging"],
+            "trace": true,
+            "futureProfileField": {
+              "tier": "pro"
+            }
+          }
+        }
+      },
+      "setups": {
+        "base": {
+          "version": 2,
+          "note": null,
+          "createdBy": {
+            "id": "usr_1",
+            "name": "Riley Chen"
+          },
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "futureEntryField": "v2",
+          "body": {
+            "setup": [
+              "echo hello",
+              {
+                "run": "bun --version",
+                "name": "check-bun",
+                "futureStepField": true
+              },
+              {
+                "parallel": [
+                  "node --version",
+                  {
+                    "script": "echo ok\n",
+                    "name": "check-script",
+                    "futureNestedStepField": 1
+                  }
+                ],
+                "name": "parallel-checks",
+                "futureParallelField": "v2"
+              }
+            ],
+            "cache": {
+              "maxAge": "7d",
+              "files": ["package.json"],
+              "futureCacheField": true
+            },
+            "futureSetupField": "v2"
+          }
+        }
+      },
+      "env": {
+        "staging": {
+          "version": 5,
+          "note": "staging secrets",
+          "createdBy": {
+            "id": "usr_1",
+            "name": "Riley Chen"
+          },
+          "createdAt": "2026-12-04T15:00:00.000Z",
+          "futureEntryField": "v2",
+          "body": {
+            "description": "Staging defaults",
+            "values": {
+              "APP_ENV": {
+                "kind": "plain",
+                "value": "staging",
+                "futurePlainField": true
+              },
+              "ANTHROPIC_API_KEY": {
+                "kind": "ref",
+                "ref": "env:ANTHROPIC_API_KEY",
+                "for": "anthropic",
+                "futureRefField": "v2"
+              }
+            },
+            "grants": [
+              {
+                "integration": "openrouter",
+                "futureGrantField": 1
+              }
+            ],
+            "futureEnvSetField": "v2"
+          }
+        }
+      },
+      "settings": {
+        "version": 3,
+        "note": null,
+        "createdBy": {
+          "id": "usr_1",
+          "name": "Riley Chen"
+        },
+        "createdAt": "2026-12-04T15:00:00.000Z",
+        "futureSettingsViewField": true,
+        "body": {
+          "defaultProfile": "dev-boxd",
+          "maxSandboxes": 10,
+          "trace": true,
+          "futureSettingField": "enabled"
+        }
+      }
+    },
+    "githubOidc": {
+      "token": "bsw_test_workflow_token",
+      "expiresAt": "2026-12-04T15:15:00.000Z",
+      "org": {
+        "id": "org_0123456789abcdefghij",
+        "slug": "acme",
+        "name": "Acme Corp",
+        "futureOrgField": true
+      },
+      "role": "future-ci-role",
+      "integrations": ["openrouter"],
+      "traceDefault": true,
+      "workflow": {
+        "repository": "acme/app",
+        "workflowRef": "acme/app/.github/workflows/ci.yml@refs/heads/main",
+        "workflowPath": ".github/workflows/ci.yml",
+        "ref": "refs/heads/main",
+        "event": "push",
+        "runId": "998877",
+        "futureWorkflowField": "v2"
+      },
+      "futureExchangeField": "cloud-v2"
+    },
+    "me": {
+      "user": {
+        "id": "usr_1",
+        "email": "riley@acme.test",
+        "name": "Riley Chen",
+        "image": null,
+        "cliSignedInAt": "2026-12-04T15:00:00.000Z",
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "futureUserField": true
+      },
+      "orgs": [
+        {
+          "id": "org_0123456789abcdefghij",
+          "slug": "acme",
+          "name": "Acme Corp",
+          "personal": false,
+          "role": "future-admin",
+          "previousSlugs": ["acme-old"],
+          "color": "blue",
+          "disabled": false,
+          "futureOrgField": "v2"
+        }
+      ],
+      "staff": false,
+      "analytics": null,
+      "futureMeField": 1
+    }
+  }
+}

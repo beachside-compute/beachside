@@ -589,14 +589,13 @@ export function setupFailed(message: string, sandbox: string, kept: boolean): Cl
   return new CliError("SETUP_FAILED", message, setupFailedHint(sandbox, kept), { sandbox });
 }
 
-/** What the store keeps about a sandbox's setup: names and digests, never script bodies. */
-export const SetupRecord = z.strictObject({
+const setupRecordFields = {
   digest: z.string().nullable(),
   /** Named setups and script paths, so `beachside setup <sandbox>` can run them again. */
   sources: z.array(z.string()),
   /** What was asked for, file paths absolute; older records lack it. */
   request: z
-    .strictObject({
+    .looseObject({
       setups: z.array(z.string()),
       commands: z.array(z.string()),
       startups: z.array(z.string()),
@@ -607,7 +606,7 @@ export const SetupRecord = z.strictObject({
   /** `running` is saved before the first step, so an interrupted setup is still visible. */
   state: z.enum(["running", "ready", "failed"]),
   steps: z.array(
-    z.strictObject({
+    z.looseObject({
       phase: z.enum(["setup", "startup"]),
       name: z.string(),
       status: z.enum(["running", "ran", "skipped", "failed"]),
@@ -617,15 +616,18 @@ export const SetupRecord = z.strictObject({
   ),
   /** Phase 3: whether this sandbox came from a setup cache. */
   cache: z
-    .strictObject({
+    .looseObject({
       status: z.enum(["hit", "built", "skipped"]),
       key: z.string(),
       snapshot: z.string().optional(),
     })
     .optional(),
-});
+};
 
-export type SetupRecord = z.infer<typeof SetupRecord>;
+/** What the store keeps about a sandbox's setup: names and digests, never script bodies. */
+export const SetupRecord = z.looseObject(setupRecordFields);
+
+export type SetupRecord = z.infer<z.ZodObject<typeof setupRecordFields>>;
 
 /** One line per setup for human output. */
 export function setupLines(setup: SetupRecord | undefined): string[] {

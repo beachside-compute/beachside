@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import {
   CloudSandboxId,
-  ObservedSandboxRecord,
+  ObservedSandboxRecordRead,
   RecordRef,
   StateClientError,
   cloudCause,
@@ -138,10 +138,11 @@ function parseRecord<K extends RecordKind>(
 
     // An active sandbox written by the SDK (BEACHSIDE_TOKEN) lacks a CLI `profile`; project it onto
     // its provider name so `ls`, `inspect`, and `rm` work cleanly across the org.
-    const observed = ObservedSandboxRecord.safeParse(raw);
+    const observed = ObservedSandboxRecordRead.safeParse(raw);
 
     if (observed.success && observed.data.status !== "failed") {
       const projected = SandboxRecord.safeParse({
+        ...raw,
         ...observed.data,
         ...(cloudId && { cloudId }),
         profile: observed.data.provider,

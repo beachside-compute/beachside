@@ -20,7 +20,7 @@ export const addonNames = ["rex", "herdr"] as const;
 
 export type AddonName = (typeof addonNames)[number];
 
-export const AddonRecord = z.strictObject({
+const addonRecordFields = {
   name: z.enum(addonNames),
   /** The tailnet device name the add-on asked for. */
   hostname: z.string().min(1),
@@ -36,9 +36,11 @@ export const AddonRecord = z.strictObject({
    * over the provider's channel, so the first connect can be checked rather than trusted.
    */
   knownHosts: z.array(z.string().min(1)).optional(),
-});
+};
 
-export type AddonRecord = z.infer<typeof AddonRecord>;
+export const AddonRecord = z.looseObject(addonRecordFields);
+
+export type AddonRecord = z.infer<z.ZodObject<typeof addonRecordFields>>;
 
 const keyVariable = "TAILSCALE_AUTH_KEY";
 
