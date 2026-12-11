@@ -524,14 +524,19 @@ const RawBundleShell = z.object({
 });
 
 /**
- * Parse an org config bundle entry-by-entry so an incompatible entry added by a newer server
- * only skips that entry rather than breaking older CLIs across the whole bundle, while extra
- * unknown fields on known entries are tolerated via the read schemas.
+ * Parse a raw HTTP org-config bundle response entry-by-entry so an incompatible entry added by a
+ * newer server only skips that entry rather than breaking older CLIs across the whole bundle,
+ * while extra unknown fields on known entries are tolerated via the read schemas. Returns `null`
+ * if the outer envelope is invalid.
  */
-function parseBundleLenient(shell: z.infer<typeof RawBundleShell>): OrgConfigBundle {
+export function parseOrgConfigBundle(raw: Json): OrgConfigBundle | null {
+  const shell = RawBundleShell.safeParse(raw);
+
+  if (!shell.success) return null;
+
   const profiles: OrgConfigBundle["profiles"] = {};
 
-  for (const [name, entry] of Object.entries(shell.profiles ?? {})) {
+  for (const [name, entry] of Object.entries(shell.data.profiles ?? {})) {
     const parsed = OrgProfileEntry.safeParse(entry);
 
     if (parsed.success) profiles[name] = parsed.data;
@@ -539,7 +544,7 @@ function parseBundleLenient(shell: z.infer<typeof RawBundleShell>): OrgConfigBun
 
   const setups: OrgConfigBundle["setups"] = {};
 
-  for (const [name, entry] of Object.entries(shell.setups ?? {})) {
+  for (const [name, entry] of Object.entries(shell.data.setups ?? {})) {
     const parsed = OrgSetupEntry.safeParse(entry);
 
     if (parsed.success) setups[name] = parsed.data;
@@ -547,13 +552,13 @@ function parseBundleLenient(shell: z.infer<typeof RawBundleShell>): OrgConfigBun
 
   const env: OrgConfigBundle["env"] = {};
 
-  for (const [name, entry] of Object.entries(shell.env ?? {})) {
+  for (const [name, entry] of Object.entries(shell.data.env ?? {})) {
     const parsed = OrgEnvEntry.safeParse(entry);
 
     if (parsed.success) env[name] = parsed.data;
   }
 
-  const settingsParsed = OrgSettingsView.safeParse(shell.settings);
+  const settingsParsed = OrgSettingsView.safeParse(shell.data.settings);
 
   const settings: OrgConfigBundle["settings"] = settingsParsed.success
     ? settingsParsed.data
@@ -565,14 +570,7 @@ function parseBundleLenient(shell: z.infer<typeof RawBundleShell>): OrgConfigBun
         createdAt: null,
       };
 
-  return { orgId: shell.orgId, profiles, setups, env, settings };
-}
-
-/** Parse a raw HTTP org-config bundle response tolerantly, returning `null` if the envelope is invalid. */
-export function parseOrgConfigBundle(raw: Json): OrgConfigBundle | null {
-  const shell = RawBundleShell.safeParse(raw);
-
-  return shell.success ? parseBundleLenient(shell.data) : null;
+  return { orgId: shell.data.orgId, profiles, setups, env, settings };
 }
 
 /** Read the on-disk org config cache without hitting the network, for local-profile shadow hints. */
@@ -638,12 +636,13 @@ async function fetchRemoteBundle(
     );
   }
 
-  const shell = RawBundleShell.safeParse(await response.json().catch(() => undefined));
+  const json = z.json().safeParse(await response.json().catch(() => undefined));
+  const bundle = json.success ? parseOrgConfigBundle(json.data) : null;
 
-  if (!shell.success)
+  if (!bundle)
     throw new CliError("INTERNAL", "Beachside Cloud returned an invalid org config response");
 
-  return parseBundleLenient(shell.data);
+  return bundle;
 }
 
 /**

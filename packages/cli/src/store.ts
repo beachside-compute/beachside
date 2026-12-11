@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RecoveryReference } from "beachside";
-import { ObservedSandboxRecord } from "beachside/reporting";
+import { ResourceScope } from "@beachside/adapter";
+import { ResourceReference, type RecoveryReference } from "beachside";
+import { ObservedSandboxRecordRead, type ObservedSandboxRecord } from "beachside/reporting";
 import { z } from "zod";
 import { AddonRecord } from "./addons";
 import { SetupRecord } from "./setups";
@@ -34,31 +35,21 @@ export function sandboxId(record: Pick<SandboxRecord, "id" | "provider" | "name"
 }
 
 /**
- * Tolerant readers for persisted ResourceScope / ResourceReference objects: unknown fields from
- * newer Cloud/CLI versions are ignored on read and stripped so strict adapter validation on
- * `open()` and `Image.prepared()` still succeeds.
+ * Tolerant readers for persisted ResourceScope / ResourceReference objects: built from the
+ * canonical adapter shapes so future adapter fields are inherited automatically, while unknown
+ * fields from newer Cloud/CLI versions are stripped so strict adapter validation on `open()` and
+ * `Image.prepared()` still succeeds.
  */
 const StoredResourceScope = z.object({
-  authority: z.object({ kind: z.string().min(1).max(64), id: z.string().min(1).max(512) }),
-  partition: z
-    .record(z.string().min(1).max(64), z.string().max(2048))
-    .refine((value) => Object.keys(value).length <= 32),
+  ...ResourceScope.shape,
+  authority: z.object(ResourceScope.shape.authority.shape),
 });
 
 function storedResourceReference<K extends "sandbox" | "image" | "snapshot">(kind: K) {
   return z.object({
-    version: z.literal(1),
+    ...ResourceReference.shape,
     kind: z.literal(kind),
-    provider: z.string().min(1).max(128),
     scope: StoredResourceScope,
-    nativeId: z.string().min(1).max(512),
-    generation: z.string().min(1).max(512).optional(),
-    ownership: z.enum(["borrowed", "verified-created", "unknown"]),
-    history: z
-      .json()
-      .refine((value) => new TextEncoder().encode(JSON.stringify(value)).length <= 4096)
-      .optional(),
-    receipt: z.string().min(1).max(4096).optional(),
   });
 }
 
@@ -92,68 +83,66 @@ export const SandboxBoardRecord = z.looseObject(sandboxBoardFields);
 
 export type SandboxBoardRecord = z.infer<z.ZodObject<typeof sandboxBoardFields>>;
 
-const SandboxConfigPin = z.discriminatedUnion("source", [
-  z.looseObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("org"),
-    version: z.number().int().positive(),
-  }),
-  z.looseObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("local"),
-    version: z.never().optional(),
-  }),
-]);
-
-const SandboxSetupPin = z.discriminatedUnion("source", [
-  z.looseObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("org"),
-    version: z.number().int().positive(),
-  }),
-  z.looseObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("local"),
-    version: z.never().optional(),
-  }),
-  z.looseObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("project"),
-    version: z.never().optional(),
-  }),
-]);
-
-/** Pinned profile, setup, and env-set versions used when the sandbox was created. */
-export const SandboxConfigRecord = z.looseObject({
-  profile: SandboxConfigPin.optional(),
-  setups: z.array(SandboxSetupPin).max(64).optional(),
-  envSets: z.array(SandboxConfigPin).max(64).optional(),
-});
-
-export type SandboxConfigPin =
-  | { name: string; source: "org"; version: number }
-  | { name: string; source: "local" };
-
-export type SandboxSetupPin =
-  | { name: string; source: "org"; version: number }
-  | { name: string; source: "local" }
-  | { name: string; source: "project" };
-
-export type SandboxConfigRecord = {
-  profile?: SandboxConfigPin;
-  setups?: SandboxSetupPin[];
-  envSets?: SandboxConfigPin[];
+const orgPinFields = {
+  name: z.string().min(1).max(128),
+  source: z.literal("org"),
+  version: z.number().int().positive(),
 };
 
+const localPinFields = {
+  name: z.string().min(1).max(128),
+  source: z.literal("local"),
+};
+
+const projectPinFields = {
+  name: z.string().min(1).max(128),
+  source: z.literal("project"),
+};
+
+const StrictSandboxConfigPin = z.discriminatedUnion("source", [
+  z.strictObject(orgPinFields),
+  z.strictObject(localPinFields),
+]);
+
+const StrictSandboxSetupPin = z.discriminatedUnion("source", [
+  z.strictObject(orgPinFields),
+  z.strictObject(localPinFields),
+  z.strictObject(projectPinFields),
+]);
+
+/** Strict pinned profile, setup, and env-set schema (matches Beachside Cloud's write contract). */
+export const SandboxConfigRecord = z.strictObject({
+  profile: StrictSandboxConfigPin.optional(),
+  setups: z.array(StrictSandboxSetupPin).max(64).optional(),
+  envSets: z.array(StrictSandboxConfigPin).max(64).optional(),
+});
+
+export type SandboxConfigPin = z.infer<typeof StrictSandboxConfigPin>;
+
+export type SandboxSetupPin = z.infer<typeof StrictSandboxSetupPin>;
+
+export type SandboxConfigRecord = z.infer<typeof SandboxConfigRecord>;
+
+const StoredSandboxConfigPin = z.discriminatedUnion("source", [
+  z.looseObject(orgPinFields),
+  z.looseObject(localPinFields),
+]);
+
+const StoredSandboxSetupPin = z.discriminatedUnion("source", [
+  z.looseObject(orgPinFields),
+  z.looseObject(localPinFields),
+  z.looseObject(projectPinFields),
+]);
+
+/** Tolerant persisted config pin schema: ignores/preserves extra fields on all pin variants. */
+const StoredSandboxConfigRecord = z.looseObject({
+  profile: StoredSandboxConfigPin.optional(),
+  setups: z.array(StoredSandboxSetupPin).max(64).optional(),
+  envSets: z.array(StoredSandboxConfigPin).max(64).optional(),
+});
+
 const StoredSandboxResources = z
-  .looseObject({
-    vcpus: z.number().positive().max(4096),
-    memoryMiB: z
-      .number()
-      .int()
-      .positive()
-      .max(64 * 1024 * 1024),
-  })
+  .looseObject(ObservedSandboxRecordRead.shape.resources.unwrap().shape)
   .optional();
 
 const sandboxRecordFields = {
@@ -214,9 +203,9 @@ const sandboxRecordFields = {
   board: SandboxBoardRecord.optional(),
   /** Size and region, for Beachside Cloud's cost estimates; absent when neither is known. */
   resources: StoredSandboxResources,
-  region: ObservedSandboxRecord.shape.region,
+  region: ObservedSandboxRecordRead.shape.region,
   /** Pinned config sources and versions used to create this sandbox. */
-  config: SandboxConfigRecord.optional(),
+  config: StoredSandboxConfigRecord.optional(),
   /** True when the sandbox was created with user-supplied `OTEL_EXPORTER_OTLP_*` env. */
   customOtel: z.literal(true).optional(),
 };

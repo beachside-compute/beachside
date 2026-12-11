@@ -157,6 +157,8 @@ export const ObservedSandboxRecordRead = z.object({
   region: z.string().min(1).optional(),
 });
 
+export type ObservedSandboxRecordRead = z.infer<typeof ObservedSandboxRecordRead>;
+
 export const STATE_RECORD_KINDS = ["sandbox", "image", "snapshot"] as const;
 
 export type StateRecordKind = (typeof STATE_RECORD_KINDS)[number];
@@ -772,7 +774,7 @@ export class StateClient {
     kind: "sandbox",
     ref: string,
     options?: CallOptions,
-  ): Promise<{ id: string; record: ObservedSandboxRecord; version: string } | null> {
+  ): Promise<{ id: string; record: ObservedSandboxRecordRead; version: string } | null> {
     return this.call(
       (signal) => this.recordPath(kind, ref, signal),
       { allow404: true },

@@ -1,5 +1,5 @@
 ---
-"beachside": patch
+"beachside": minor
 "@beachside/cli": patch
 ---
 

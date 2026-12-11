@@ -16,6 +16,7 @@ import {
   OrgSetupSchema,
   parseOrgConfigBundle,
 } from "../src/org-config";
+import { StepConfig } from "../src/setups";
 import { FsStateStore, ImageRecord, SandboxRecord, SnapshotRecord } from "../src/store";
 
 const JsonObject = z.record(z.string(), z.json());
@@ -178,6 +179,21 @@ describe("cloud contract golden fixtures (CLI)", () => {
       if (!updated) throw new Error("expected updated record");
       expect(updated.record.status).toBe("suspended");
       expect(JsonObject.parse(updated.record).futureRecordField).toBe("preserve-across-rmw");
+
+      // A newer CLI stamping a `version` field on local/project pins must not trigger STORE_INVALID.
+      const withStampedLocalPin = SandboxRecord.safeParse({
+        ...golden.tolerantReads.stateGetCli.record,
+        config: {
+          profile: { name: "local-boxd", source: "local", version: 1 },
+          setups: [
+            { name: "local-tweaks", source: "local", version: 2 },
+            { name: "repo", source: "project", version: 3 },
+          ],
+          envSets: [{ name: "local-env", source: "local", version: 4 }],
+        },
+      });
+
+      expect(withStampedLocalPin.success).toBe(true);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -186,12 +202,28 @@ describe("cloud contract golden fixtures (CLI)", () => {
   test("OrgConfigBundle read parsing tolerates unknown Cloud fields while push schemas stay strict", () => {
     const bundle = golden.tolerantReads.orgConfigBundle;
 
-    // Direct schema parse and lenient HTTP bundle parser both keep every entry intact.
+    const expectedSetupBody = {
+      setup: [
+        "echo hello",
+        { run: "bun --version", name: "check-bun" },
+        {
+          parallel: ["node --version", { script: "echo ok\n", name: "check-script" }],
+          name: "parallel-checks",
+        },
+      ],
+      cache: {
+        maxAge: "7d",
+        files: ["package.json"],
+      },
+    };
+
+    // Direct schema parse and lenient HTTP bundle parser both keep every entry intact
+    // and strip unknown step/cache fields so strict StepConfig / toStep validation succeeds.
     const direct = OrgConfigBundle.safeParse(bundle);
 
     expect(direct.success).toBe(true);
     expect(direct.data?.profiles["dev-boxd"]?.body.provider).toBe("boxd");
-    expect(direct.data?.setups.base?.body.setup).toHaveLength(3);
+    expect(direct.data?.setups.base?.body).toEqual(expectedSetupBody);
     expect(direct.data?.env.staging?.body.values.ANTHROPIC_API_KEY?.kind).toBe("ref");
     expect(direct.data?.settings.body).toEqual({
       defaultProfile: "dev-boxd",
@@ -204,9 +236,16 @@ describe("cloud contract golden fixtures (CLI)", () => {
     expect(parsed).not.toBeNull();
     expect(Object.keys(parsed?.profiles ?? {})).toEqual(["dev-boxd"]);
     expect(Object.keys(parsed?.setups ?? {})).toEqual(["base"]);
+    expect(parsed?.setups.base?.body).toEqual(expectedSetupBody);
+
+    for (const step of parsed?.setups.base?.body.setup ?? []) {
+      expect(StepConfig.safeParse(step).success).toBe(true);
+    }
+
     expect(Object.keys(parsed?.env ?? {})).toEqual(["staging"]);
     expect(parsed?.settings.body.defaultProfile).toBe("dev-boxd");
     expect(parsed?.settings.body.maxSandboxes).toBe(10);
+    expect(parseOrgConfigBundle({ notAnOrgId: 1 })).toBeNull();
 
     // Strict write/push validation MUST continue rejecting those extra unknown fields.
     expect(OrgProfileSchema.safeParse(bundle.profiles["dev-boxd"].body).success).toBe(false);

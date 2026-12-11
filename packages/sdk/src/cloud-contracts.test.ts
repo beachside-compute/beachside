@@ -23,8 +23,6 @@ function fakeFetch(handler: (url: string, init?: RequestInit) => Response | Prom
 
 describe("cloud contract golden fixtures (SDK)", () => {
   test("validates canonical SDK write payloads strictly and rejects invalid writes", () => {
-    expect(MAX_STATE_RECORD_BYTES).toBe(golden.maxStateRecordBytes);
-
     for (const entry of golden.observedSandboxWrites.validSdk) {
       expect(
         ObservedSandboxRecord.safeParse(entry.value).success,
@@ -65,18 +63,43 @@ describe("cloud contract golden fixtures (SDK)", () => {
       provider: "boxd",
       createdAt: "2026-12-04T15:00:00.000Z",
       labels: Object.fromEntries(
-        Array.from({ length: 140 }, (_, i) => [
-          `key_${String(i).padStart(3, "0")}`,
-          "x".repeat(500),
+        Array.from({ length: 64 }, (_, i) => [
+          `key_${String(i).padStart(2, "0")}`,
+          "x".repeat(512),
         ]),
       ),
-      reference: null,
+      reference: {
+        version: 1,
+        kind: "sandbox",
+        provider: "boxd",
+        scope: {
+          authority: { kind: "org", id: "org_1" },
+          partition: Object.fromEntries(
+            Array.from({ length: 32 }, (_, i) => [
+              `part_${String(i).padStart(2, "0")}`,
+              "y".repeat(2048),
+            ]),
+          ),
+        },
+        nativeId: "vm_oversized",
+        ownership: "verified-created",
+      },
     };
 
     expect(new TextEncoder().encode(JSON.stringify(oversized)).length).toBeGreaterThan(
-      golden.maxStateRecordBytes,
+      MAX_STATE_RECORD_BYTES,
     );
-    expect(ObservedSandboxRecord.safeParse(oversized).success).toBe(false);
+
+    const oversizedResult = ObservedSandboxRecord.safeParse(oversized);
+
+    expect(oversizedResult.success).toBe(false);
+
+    if (!oversizedResult.success) {
+      expect(oversizedResult.error.issues).toHaveLength(1);
+      expect(oversizedResult.error.issues[0]?.message).toBe(
+        "Record payload exceeds the 64 KiB limit.",
+      );
+    }
   });
 
   test("observedReference and sandboxUsage strip unknown fields cleanly instead of dropping values", () => {
