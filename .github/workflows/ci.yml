@@ -31,12 +31,22 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - run: bun run lint
       - run: bun run format:check
+      - name: Check PR changesets
+        if: >-
+          github.event_name == 'pull_request' &&
+          !startsWith(github.head_ref, 'changeset-release/') &&
+          !contains(github.event.pull_request.labels.*.name, 'no-changeset')
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bun scripts/check-pr-changeset.mjs
   build:
     needs: scope
     if: needs.scope.outputs.full == 'true'
@@ -71,7 +81,7 @@ jobs:
             git diff --no-renames --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed-files"
             # The release rehearsal tests the release tooling, so it runs only when that changes.
             if grep -Eq \
-              -e '^scripts/(release|release-fixture|check-installers|npm-bootstrap|refresh-workspace-lock|assert-pending-changesets)\.mjs$' \
+              -e '^scripts/(release|release-fixture|check-installers|check-release-deps|check-pr-changeset|npm-bootstrap|refresh-workspace-lock|assert-pending-changesets)\.mjs$' \
               -e '^scripts/release-packages\.json$' \
               -e '^\.changeset/(config|pre)\.json$' \
               -e '^\.github/workflows/(ci|release-npm|version-prepare)\.yml$' \
