@@ -104,7 +104,7 @@ beachside rm --json job-1
   beachside board task add 'Add rate limiter. Done when: bun test passes.' --board api-backend
   beachside board tui api-backend
   ```
-  `--board` mints a scoped token and injects `BEACHBAR_URL` + `BEACHBAR_TOKEN`; `rm` revokes it immediately. Manage boards with `board ls|show|create|use|archive|rm|usage|mcp|token ls|token mint|token revoke`. `BEACHBAR_URL` + `BEACHBAR_TOKEN` in the environment always win for agent commands, so a sandbox's agent acts as itself. Handed a board URL and token instead, save them once with `board join <name> --url <url> --token -` (token on stdin) and add `--board <name>` to every agent command; each agent on a machine joins under its own name, and `board leave <name>` forgets it. Self-hosted beachbar: `board server add local --url <url> --admin-key env:BEACHBAR_ADMIN_KEY`, then `--server local` on any board command (works while signed in).
+  `--board` mints a scoped token and injects `BEACHBAR_URL` + `BEACHBAR_TOKEN`; `rm` revokes it immediately. Manage boards with `board ls|show|create|use|archive|rm|usage|mcp|token ls|token mint|token revoke`. `BEACHBAR_URL` + `BEACHBAR_TOKEN` in the environment win for agent commands unless `--board` names a joined token, so a sandbox's agent acts as itself. Handed a board URL and token instead, save them once with `board join <name> --url <url> --token -` (token on stdin) and add `--board <name>` to every agent command; each agent on a machine joins under its own name, and `board ls` lists joined names and `board leave <name>` forgets it. Self-hosted beachbar: `board server add local --url <url> --admin-key env:BEACHBAR_ADMIN_KEY`, then `--server local` on any board command (works while signed in).
 
 ## Beachside Cloud (optional)
 

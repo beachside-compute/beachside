@@ -70,7 +70,7 @@ beforeEach(async () => {
   );
 });
 
-async function cli(args: string[], env: Record<string, string> = {}) {
+async function cli(args: string[], env: Record<string, string> = {}, input?: string) {
   const child = Bun.spawn(["bun", main, ...args], {
     cwd: dir,
     env: {
@@ -85,7 +85,7 @@ async function cli(args: string[], env: Record<string, string> = {}) {
       NO_PROXY: "127.0.0.1,localhost",
       ...env,
     },
-    stdin: "ignore",
+    stdin: input === undefined ? "ignore" : new Blob([input]),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -155,12 +155,25 @@ test("board join saves an agent token under a name that --board then uses", asyn
 
   expect(first.code, first.stderr).toBe(0);
   expect(first.stdout).toContain("joined api-backend as riley (worker)");
-  expect((await joinAs("api-sam", "sam")).code).toBe(0);
+
+  const piped = await cli(
+    ["board", "join", "api-sam", "--url", url, "--token", "-"],
+    {},
+    "bbr_agent_sam\n",
+  );
+
+  expect(piped.code, piped.stderr).toBe(0);
+  expect(piped.stdout).toContain("now holds the token");
 
   board.calls.length = 0;
 
   const riley = await cli(["board", "status", "--board", "api-riley"]);
-  const sam = await cli(["board", "status", "--board", "api-sam"]);
+
+  // A joined name wins over an agent token already in the environment.
+  const sam = await cli(["board", "status", "--board", "api-sam"], {
+    BEACHBAR_URL: url,
+    BEACHBAR_TOKEN: "bbr_agent_other",
+  });
 
   expect(riley.stdout).toContain("you are riley (worker)");
   expect(sam.stdout).toContain("you are sam (worker)");
@@ -181,6 +194,13 @@ test("board join saves an agent token under a name that --board then uses", asyn
     undefined,
   );
 
+  const listed = await cli(["board", "ls", "--json"]);
+
+  expect(JSON.parse(listed.stdout).data.boards).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: "api-sam", source: "joined", agent: "sam" }),
+    ]),
+  );
   expect((await cli(["board", "leave", "api-sam"])).code).toBe(0);
   expect(
     Object.keys(JSON.parse(await readFile(join(dir, "beachside.json"), "utf8")).board.joined),

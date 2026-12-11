@@ -53,9 +53,9 @@ import type { SandboxBoardRecord, SandboxRecord } from "./store";
 import { parseDuration } from "./units";
 
 /**
- * `beachside board ...` and `create --board` reach three kinds of board. An agent's own board in
- * BEACHBAR_URL and BEACHBAR_TOKEN always wins for board operations, so an agent shell is never
- * taken over by a Cloud sign-in. Otherwise `--server`, then `board.default`, then the signed-in
+ * `beachside board ...` and `create --board` reach three kinds of board. For board operations a
+ * token saved with `board join` and named by --board comes first, then an agent's own board in
+ * BEACHBAR_URL and BEACHBAR_TOKEN, so an agent shell is never taken over by a Cloud sign-in. Otherwise `--server`, then `board.default`, then the signed-in
  * Beachside Cloud org, then the self-hosted servers in beachside.json (see board-local.ts) choose.
  * Board operations run beachbar's own CLI in this process, under the `beachside board` prefix.
  */
@@ -726,7 +726,7 @@ type BoardRow = {
   name: string;
   source: string;
   id: string;
-  state: "active" | "archived" | "saved";
+  state: "active" | "archived" | "saved" | "joined";
   current: boolean;
   url?: string;
   agent?: string;
@@ -815,6 +815,20 @@ async function listBoards(
         agent: saved.agent,
       });
   }
+
+  if (server === undefined)
+    for (const [name, joined] of Object.entries(local.settings.joined ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b),
+    ))
+      rows.push({
+        name,
+        source: "joined",
+        id: joined.board,
+        state: "joined",
+        current: false,
+        url: joined.url,
+        agent: joined.agent,
+      });
 
   const note = legacyNote(local);
 

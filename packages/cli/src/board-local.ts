@@ -899,7 +899,7 @@ export async function joinBoard(session: Session, args: readonly string[]): Prom
   const store = storeOption(parsed.values.store);
   const value = given === "-" ? await stdinText(session, "--token") : given;
 
-  const token = References.test(value) ? await readSecret(session, value, "--token") : value;
+  const token = await readSecret(session, value, "--token");
 
   registerSecret(token);
 
@@ -936,8 +936,19 @@ export async function joinBoard(session: Session, args: readonly string[]): Prom
   if (previous && previous.token !== stored) await release(session, previous.token);
 
   session.ctx.out.success(
-    { name, board: status.board.name, agent: status.me.name, role: status.me.role, url },
-    `joined ${status.board.name} as ${status.me.name} (${status.me.role}); pass --board ${name} to act as ${status.me.name}, for example \`beachside board status --board ${name}\``,
+    {
+      name,
+      board: status.board.name,
+      agent: status.me.name,
+      role: status.me.role,
+      url,
+      config: path,
+    },
+    [
+      `joined ${status.board.name} as ${status.me.name} (${status.me.role}); pass --board ${name} to act as ${status.me.name}`,
+      ...(plain ? [`note: ${path} now holds the token; it is readable only by you (0600)`] : []),
+      `next: beachside board status --board ${name}`,
+    ].join("\n"),
   );
 
   return 0;
