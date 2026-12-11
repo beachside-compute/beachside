@@ -135,6 +135,12 @@ test("board runs beachbar's own commands in process", async () => {
   expect(help.stdout).not.toContain("beachbar task take");
   expect((await cli(["board", "nonsense-command"])).code).toBe(2);
 
+  const guide = await cli(["board", "guide", "claude-code"]);
+
+  expect(guide.code, guide.stderr).toBe(0);
+  expect(guide.stdout).toContain("beachside board");
+  expect(guide.stdout).not.toMatch(/\bbeachbar (task|read|reply|post|wait|guide)\b/);
+
   const used = await cli(["board", "use", "fix-auth"]);
 
   expect(used.code, used.stderr).toBe(0);
