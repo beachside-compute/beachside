@@ -398,8 +398,6 @@ export const FleetSandboxReference = z
     nativeId: z.string().min(1).max(512),
     generation: z.string().min(1).max(512).optional(),
     ownership: z.enum(["borrowed", "verified-created", "unknown"]),
-    history: z.json().optional(),
-    receipt: z.string().min(1).max(4096).optional(),
   })
   .nullable();
 

@@ -12,7 +12,13 @@ import {
 } from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
 import { cloudSync, readCliCloudSession } from "./cloud-sync";
-import { StateClient, fleetStatus, sandboxUsage, type CloudRetryEvent } from "./reporting";
+import {
+  StateClient,
+  fleetStatus,
+  observedReference,
+  sandboxUsage,
+  type CloudRetryEvent,
+} from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
 
@@ -1133,7 +1139,8 @@ test("CloudSync lookupByReference matches scope.partition regardless of JSON key
 });
 
 test("StateClient.fleet and CloudSync.lookupByReference accept references with receipt, history, >512-char partition, and extra fields", async () => {
-  const longPartitionValue = "p".repeat(1024);
+  const longPartitionValue = "p".repeat(2048);
+  const longReceipt = "r".repeat(5000);
 
   const clientRef: SandboxReference = {
     version: 1,
@@ -1147,9 +1154,11 @@ test("StateClient.fleet and CloudSync.lookupByReference accept references with r
     ownership: "verified-created",
   };
 
+  expect(observedReference(clientRef)?.scope.partition.context).toBe(longPartitionValue);
+
   const serverRef = {
     ...clientRef,
-    receipt: "rcpt_legacy_payload_v1",
+    receipt: longReceipt,
     history: [{ event: "created", at: "2026-01-01T00:00:00.000Z" }],
     futureServerField: "preserved",
   };
@@ -1202,7 +1211,7 @@ test("StateClient.fleet and CloudSync.lookupByReference accept references with r
 
   const fleet = await stateClient.fleet({ limit: 100 });
   expect(fleet.sandboxes).toHaveLength(1);
-  expect(fleet.sandboxes[0]!.reference?.receipt).toBe("rcpt_legacy_payload_v1");
+  expect(fleet.sandboxes[0]!.reference?.receipt).toBe(longReceipt);
   expect(fleet.sandboxes[0]!.reference?.history).toEqual([
     { event: "created", at: "2026-01-01T00:00:00.000Z" },
   ]);

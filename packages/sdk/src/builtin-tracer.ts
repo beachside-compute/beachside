@@ -1084,8 +1084,8 @@ export class BuiltInTracer {
 /**
  * Create a built-in tracer when Beachside Cloud is enabled (static token or lazy token resolver
  * such as GitHub Actions OIDC), unless tracing is explicitly disabled (`cloud: false`,
- * `tracing: false`, `cloud.trace: false`, `BEACHSIDE_TRACES=0`, or `BEACHSIDE_CLOUD_REPORTING=0`
- * without explicit `trace: true` / `BEACHSIDE_TRACES=1`) or an explicit provider is supplied.
+ * `tracing: false`, `cloud.trace: false`, `BEACHSIDE_TRACES=0`, or `BEACHSIDE_CLOUD_REPORTING=0`,
+ * which disables Cloud reporting and Cloud tracing outright) or an explicit provider is supplied.
  */
 export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,

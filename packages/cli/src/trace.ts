@@ -500,7 +500,7 @@ export async function prepareTraceEnv(
 ): Promise<TraceEnv | null> {
   if (await usesLocalStateStore(session)) return null;
 
-  const { out, signal } = session.ctx;
+  const { signal } = session.ctx;
   const explicit = options.explicit ?? true;
   const remint = options.remint ?? false;
 
@@ -508,7 +508,8 @@ export async function prepareTraceEnv(
 
   if (reportingDisabled) {
     if (explicit) {
-      out.note(
+      session.noteOnce(
+        remint ? "trace_remint_reporting_off" : "trace_skip_reporting_off",
         remint
           ? `warning: could not re-mint sandbox-scoped trace ingest token — Beachside Cloud reporting is disabled (${reportingDisabled}); continuing with unscoped token`
           : `warning: tracing skipped — Beachside Cloud reporting is disabled (${reportingDisabled}); running untraced`,
@@ -527,7 +528,14 @@ export async function prepareTraceEnv(
     if (explicit) {
       const invalidTracesUrl = session.ctx.env.BEACHSIDE_TRACES_URL?.trim();
 
-      out.note(
+      session.noteOnce(
+        invalidTracesUrl
+          ? remint
+            ? "trace_remint_invalid_url"
+            : "trace_skip_invalid_url"
+          : remint
+            ? "trace_remint_custom_cloud_url"
+            : "trace_skip_custom_cloud_url",
         invalidTracesUrl
           ? remint
             ? `warning: could not re-mint sandbox-scoped trace ingest token — invalid BEACHSIDE_TRACES_URL (${invalidTracesUrl}); continuing with unscoped token`
@@ -546,7 +554,8 @@ export async function prepareTraceEnv(
     allowlist: options.allowlist,
   });
 
-  if (networkWarning && explicit) out.note(`warning: ${networkWarning}`);
+  if (networkWarning && explicit)
+    session.noteOnce(`trace_network_warning:${networkWarning}`, `warning: ${networkWarning}`);
 
   let client;
 
@@ -554,7 +563,8 @@ export async function prepareTraceEnv(
     client = await cloudStateClient(session);
   } catch (cause) {
     if (explicit) {
-      out.note(
+      session.noteOnce(
+        remint ? "trace_remint_auth_error" : "trace_skip_auth_error",
         remint
           ? `warning: could not re-mint sandbox-scoped trace ingest token — could not authenticate with Beachside Cloud (${describeError(cause).message}); continuing with unscoped token`
           : `warning: tracing skipped — could not authenticate with Beachside Cloud (${describeError(cause).message}); running untraced`,
@@ -566,7 +576,8 @@ export async function prepareTraceEnv(
 
   if (!client) {
     if (explicit) {
-      out.note(
+      session.noteOnce(
+        remint ? "trace_remint_signed_out" : "trace_skip_signed_out",
         remint
           ? "warning: could not re-mint sandbox-scoped trace ingest token — not signed in to Beachside Cloud; continuing with unscoped token"
           : "warning: tracing skipped — not signed in to Beachside Cloud (run `beachside login` or set BEACHSIDE_TOKEN); running untraced",
@@ -601,7 +612,8 @@ export async function prepareTraceEnv(
       const reason =
         cause instanceof StateClientError ? cloudCause(cause) : describeError(cause).message;
 
-      out.note(
+      session.noteOnce(
+        remint ? "trace_remint_mint_error" : "trace_skip_mint_error",
         remint
           ? `warning: could not mint sandbox-scoped trace ingest token (${reason}); continuing with unscoped token`
           : `warning: tracing skipped — could not mint trace ingest token (${reason}); running untraced`,
@@ -696,7 +708,8 @@ export async function withPreparedTrace<T>(
         allowlist: options.allowlist,
       });
 
-      if (networkWarning) session.ctx.out.note(`warning: ${networkWarning}`);
+      if (networkWarning)
+        session.noteOnce(`trace_network_warning:${networkWarning}`, `warning: ${networkWarning}`);
     }
 
     const resolvedSandboxId = options.sandboxId ?? existing.sandboxId;

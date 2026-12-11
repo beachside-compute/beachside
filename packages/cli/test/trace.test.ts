@@ -2063,6 +2063,8 @@ test("prepareTraceEnv and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL a
   );
 
   expect(await prepareTraceEnv(invalidUrlSession, { explicit: true })).toBeNull();
+  expect(await prepareTraceEnv(invalidUrlSession, { explicit: true })).toBeNull();
+  expect(invalidUrlNotes).toHaveLength(1);
   expect(invalidUrlNotes.join("\n")).toContain("invalid BEACHSIDE_TRACES_URL");
   expect(invalidUrlNotes.join("\n")).not.toContain("custom BEACHSIDE_CLOUD_URL");
 
