@@ -439,7 +439,6 @@ export async function shouldTrace(
   session: Session,
   flag: boolean | undefined,
   profile?: { trace?: boolean } | null,
-  options: { remoteOrgConfig?: boolean } = {},
 ): Promise<boolean> {
   if (await usesLocalStateStore(session)) {
     warnLocalStateTracingSkipped(session, flag);
@@ -471,8 +470,6 @@ export async function shouldTrace(
   const config = await session.config();
 
   if (config.value.trace !== undefined) return config.value.trace;
-
-  if (options.remoteOrgConfig === false) return false;
 
   const org = await session.orgConfig();
 
@@ -811,7 +808,7 @@ export async function withSandboxTrace<T>(
   spanName: string,
   record: { id?: string; cloudId?: string; profile: string; provider: string },
   fn: (traceEnv: TraceEnv | null, explicit: boolean) => Promise<T>,
-  options: { flag?: boolean; remoteOrgConfig?: boolean; explicitOnly?: boolean } = {},
+  options: { flag?: boolean; explicitOnly?: boolean } = {},
 ): Promise<T> {
   if (await usesLocalStateStore(session)) {
     warnLocalStateTracingSkipped(session, options.flag);
@@ -827,7 +824,7 @@ export async function withSandboxTrace<T>(
 
   if (options.explicitOnly) {
     if (!explicit) return fn(null, false);
-  } else if (!(await shouldTrace(session, options.flag, profile, options))) {
+  } else if (!(await shouldTrace(session, options.flag, profile))) {
     return fn(null, false);
   }
 

@@ -69,10 +69,10 @@ function makeAdapter(
             };
           },
         },
-        ...(options.restoreEnv && {
+        ...(options.restoreEnv !== undefined && {
           snapshotRestore: {
             mountInput: "specs" as const,
-            options: { env: true, labels: true },
+            options: { env: options.restoreEnv, labels: true },
             async submit(input, ctx) {
               captured.restoreEnv = input.request.env ? { ...input.request.env } : undefined;
               const id = "box-restored-1";
@@ -1246,6 +1246,89 @@ test("snapshot.restore honors trace: false and BYO OTel on subsequent implicit e
       await restored.exec({ command: { kind: "argv", argv: ["echo", "explicit"] }, trace: true });
       expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
       expect(cloud.getMintCount()).toBe(1);
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("snapshot.submitRestore applies trace: true, warns when restore env is unsupported, and rejects non-boolean trace", async () => {
+  const snapRef = {
+    version: 1 as const,
+    kind: "snapshot" as const,
+    provider: "fake",
+    scope: { authority: { kind: "account" as const, id: "one" }, partition: { region: "us-1" } },
+    nativeId: "snap-1",
+    ownership: "verified-created" as const,
+  };
+
+  // 1. Provider supporting restoreEnv: trace: true injects OTLP env; trace: false skips; non-boolean rejects.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: true }),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+
+      const opFalse = await snap.submitRestore({ network: "internet", trace: false });
+      const restoredFalse = await opFalse.wait();
+      expect(restoredFalse.id).toBe("box-restored-1");
+      expect(captured.restoreEnv).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+
+      const opTrue = await snap.submitRestore({ network: "internet", trace: true });
+      const restoredTrue = await opTrue.wait();
+      expect(restoredTrue.id).toBe("box-restored-1");
+      expect(captured.restoreEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+      expect(captured.restoreEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBeDefined();
+      expect(cloud.getMintCount()).toBe(1);
+
+      const invalidRequest: Parameters<typeof snap.submitRestore>[0] = JSON.parse(
+        JSON.stringify({ network: "internet", trace: "yes" }),
+      );
+
+      await expect(snap.submitRestore(invalidRequest)).rejects.toThrow("Invalid restore request");
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 2. Provider without restoreEnv: trace: true warns via onTraceWarning and does not inject env or mint.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+    const warnings: string[] = [];
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: false }),
+      config: {},
+      credentials: {},
+      cloud: {
+        url: DEFAULT_CLOUD_URL,
+        token: orgToken,
+        fetch: cloud.fetch,
+        retries: 0,
+        onTraceWarning: (msg) => warnings.push(msg),
+      },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+      const op = await snap.submitRestore({ network: "internet", trace: true });
+      const restored = await op.wait();
+      expect(restored.id).toBe("box-restored-1");
+      expect(captured.restoreEnv).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+      expect(warnings).toEqual([
+        "Tracing env skipped on restore: this provider does not support restore-time env; pass trace: true on exec() instead.",
+      ]);
     } finally {
       await client.close();
     }

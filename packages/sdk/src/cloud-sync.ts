@@ -7,6 +7,7 @@ import {
   isGitHubActionsOidcAvailable,
   isGitHubOidcNotTrustedError,
   observedReference,
+  raceSignal,
   sandboxUsage,
   StateClient,
   StateClientError,
@@ -14,6 +15,7 @@ import {
   type GitHubOidcTokenProvider,
   type ObservedSandboxRecord,
   type SandboxUsage,
+  type StateRecordPayload,
 } from "./reporting";
 import { BeachsideError } from "./resource";
 import type { SandboxReference } from "@beachside/adapter";
@@ -76,7 +78,14 @@ export type CloudPendingEvent = {
   pending: number;
 };
 
-type Pending = { name: string; op: "put" | "delete"; record?: ObservedSandboxRecord };
+type StoredSandboxRecord = StateRecordPayload & { status: ObservedSandboxRecord["status"] };
+
+type Pending = {
+  name: string;
+  op: "put" | "delete";
+  record?: StoredSandboxRecord;
+  version?: string;
+};
 
 export type CloudRegistration = { id: string; ref: string; record: ObservedSandboxRecord };
 
@@ -351,6 +360,7 @@ export const RequestedConfig = z.looseObject({
 const MAX_CACHED_TRACE_TOKENS = 500;
 const FAILURE_CACHE_MS = 30_000;
 const MAX_CACHED_LOOKUP_MISSES = 500;
+const MAX_FLEET_LOOKUP_PAGES = 5;
 
 type CachedTraceToken = {
   id: string;
@@ -492,25 +502,31 @@ export class CloudSync {
       }
 
       const providerQuery = ProviderName.test(reference.provider) ? reference.provider : "custom";
+      let cursor: string | undefined;
 
-      const fleet = await this.client.fleet(
-        { limit: 100, q: providerQuery },
-        { ...(signal && { signal }), retry: { attempts: 1 }, quiet: true },
-      );
+      for (let page = 0; page < MAX_FLEET_LOOKUP_PAGES; page++) {
+        const fleet = await this.client.fleet(
+          { limit: 100, q: providerQuery, ...(cursor && { cursor }) },
+          { ...(signal && { signal }), retry: { attempts: 1 }, quiet: true },
+        );
 
-      for (const row of fleet.sandboxes) {
-        if (row.reference && identity(row.reference) === key) {
-          const entry: Tracked = {
-            sync: this,
-            id: row.id,
-            ref: row.ref,
-            name: row.name,
-          };
+        for (const row of fleet.sandboxes) {
+          if (row.reference && identity(row.reference) === key) {
+            const entry: Tracked = {
+              sync: this,
+              id: row.id,
+              ref: row.ref,
+              name: row.name,
+            };
 
-          this.tracked.set(key, entry);
+            this.tracked.set(key, entry);
 
-          return entry;
+            return entry;
+          }
         }
+
+        if (!fleet.nextCursor || fleet.nextCursor === cursor) break;
+        cursor = fleet.nextCursor;
       }
 
       if (!signal?.aborted) this.recordLookupMiss(key);
@@ -693,9 +709,33 @@ export class CloudSync {
     return record;
   }
 
+  /** Best-effort read of a sandbox's stored record and CAS version for lifecycle updates on reopened handles. */
+  async fetchRecord(
+    ref: string,
+  ): Promise<{ record: StateRecordPayload; version: string } | undefined> {
+    if (this.oidcState === "disabled") return undefined;
+
+    try {
+      const found = await this.client.getRecord("sandbox", ref, oneTry);
+
+      return found ? { record: found.record, version: found.version } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Sends a confirmed suspend (`suspended`) or resume (`created`), so the cloud stops or starts counting. */
-  async changed(ref: string, record: ObservedSandboxRecord): Promise<void> {
-    await this.deliver(ref, { name: record.name, op: "put", record });
+  async changed(
+    ref: string,
+    record: StoredSandboxRecord,
+    version?: string,
+  ): Promise<string | undefined> {
+    return this.deliver(ref, {
+      name: record.name,
+      op: "put",
+      record,
+      ...(version && { version }),
+    });
   }
 
   /** Deletes the record after the provider confirmed the destroy. */
@@ -703,19 +743,31 @@ export class CloudSync {
     await this.deliver(ref, { name, op: "delete" });
   }
 
-  private async send(ref: string, update: Pending, quiet = false): Promise<void> {
-    if (update.op === "delete")
+  private async send(ref: string, update: Pending, quiet = false): Promise<string | undefined> {
+    if (update.op === "delete") {
       await this.client.remove("sandbox", ref, undefined, quiet ? oneTry : undefined);
-    else await this.client.put(ref, update.record!, {}, quiet ? oneTry : undefined);
+
+      return undefined;
+    }
+
+    const written = await this.client.putRecord(
+      "sandbox",
+      ref,
+      update.record!,
+      update.version ? { version: update.version } : {},
+      quiet ? oneTry : undefined,
+    );
+
+    return written.version;
   }
 
-  private async deliver(ref: string, update: Pending): Promise<void> {
+  private async deliver(ref: string, update: Pending): Promise<string | undefined> {
     const [sent] = await Promise.allSettled([this.send(ref, update), this.resend(ref)]);
 
     if (sent.status === "fulfilled") {
       this.pending.delete(ref);
 
-      return;
+      return sent.value;
     }
 
     const cause = asCloudError(sent.reason);
@@ -847,6 +899,12 @@ export function cloudSync(
     let tokenInfoFailure: { cause: unknown; untilMs: number } | undefined;
 
     const loadTokenInfo = (callSignal?: AbortSignal) => {
+      if (callSignal?.aborted) {
+        return Promise.reject(
+          new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"),
+        );
+      }
+
       if (!tokenInfoPromise) {
         if (tokenInfoFailure && Date.now() < tokenInfoFailure.untilMs) {
           return Promise.reject(tokenInfoFailure.cause);
@@ -854,24 +912,22 @@ export function cloudSync(
 
         tokenInfoFailure = undefined;
 
-        tokenInfoPromise = client
-          .tokenInfo(callSignal ? { signal: callSignal } : undefined)
-          .catch((cause) => {
-            tokenInfoPromise = undefined;
+        // Run shared lookup with the client-level signal only so one caller's abort never cancels others.
+        tokenInfoPromise = client.tokenInfo().catch((cause) => {
+          tokenInfoPromise = undefined;
 
-            const interrupted =
-              callSignal?.aborted ||
-              (cause instanceof StateClientError && cause.code === "INTERRUPTED");
+          const interrupted =
+            signal?.aborted || (cause instanceof StateClientError && cause.code === "INTERRUPTED");
 
-            if (!interrupted) {
-              tokenInfoFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
-            }
+          if (!interrupted) {
+            tokenInfoFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
+          }
 
-            throw cause;
-          });
+          throw cause;
+        });
       }
 
-      return tokenInfoPromise;
+      return raceSignal(tokenInfoPromise, callSignal);
     };
 
     const client: StateClient = new StateClient({
@@ -913,6 +969,12 @@ export function cloudSync(
     let orgSettingsFailure: { cause: unknown; untilMs: number } | undefined;
 
     const loadOrgSettings = (callSignal?: AbortSignal) => {
+      if (callSignal?.aborted) {
+        return Promise.reject(
+          new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"),
+        );
+      }
+
       if (!orgSettingsPromise) {
         if (orgSettingsFailure && Date.now() < orgSettingsFailure.untilMs) {
           return Promise.reject(orgSettingsFailure.cause);
@@ -920,24 +982,22 @@ export function cloudSync(
 
         orgSettingsFailure = undefined;
 
-        orgSettingsPromise = client
-          .orgSettings(callSignal ? { signal: callSignal } : undefined)
-          .catch((cause) => {
-            orgSettingsPromise = undefined;
+        // Run shared lookup with the client-level signal only so one caller's abort never cancels others.
+        orgSettingsPromise = client.orgSettings().catch((cause) => {
+          orgSettingsPromise = undefined;
 
-            const interrupted =
-              callSignal?.aborted ||
-              (cause instanceof StateClientError && cause.code === "INTERRUPTED");
+          const interrupted =
+            signal?.aborted || (cause instanceof StateClientError && cause.code === "INTERRUPTED");
 
-            if (!interrupted) {
-              orgSettingsFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
-            }
+          if (!interrupted) {
+            orgSettingsFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
+          }
 
-            throw cause;
-          });
+          throw cause;
+        });
       }
 
-      return orgSettingsPromise;
+      return raceSignal(orgSettingsPromise, callSignal);
     };
 
     return new CloudSync(
@@ -1025,7 +1085,8 @@ type Tracked = {
   id: string;
   ref: string;
   name: string;
-  record?: ObservedSandboxRecord;
+  record?: StateRecordPayload;
+  version?: string;
   traceContext?: SandboxTraceContext;
 };
 
@@ -1117,16 +1178,35 @@ export async function resolveTrackedSandbox(
   return sync.lookupByReference(box.reference, signal);
 }
 
-/** After a confirmed suspend or resume: report it, if the sandbox's record was made here. */
+/** After a confirmed suspend or resume: report it, if the sandbox's record is tracked here. */
 export async function sandboxLifecycle(
   box: AdapterSandbox,
   status: "suspended" | "created",
 ): Promise<void> {
   const entry = trackedEntry(box);
 
-  if (!entry?.record || entry.record.status === status) return;
-  entry.record = { ...entry.record, status, reference: observedReference(box.reference) };
-  await entry.sync.changed(entry.ref, entry.record);
+  if (!entry) return;
+
+  if (!entry.record) {
+    const hydrated = await entry.sync.fetchRecord(entry.ref);
+
+    if (!hydrated) return;
+    entry.record = hydrated.record;
+    entry.version = hydrated.version;
+  }
+
+  if (entry.record.status === status) return;
+
+  const nextRecord: StoredSandboxRecord = {
+    ...entry.record,
+    status,
+    reference: observedReference(box.reference),
+  };
+
+  entry.record = nextRecord;
+  const nextVersion = await entry.sync.changed(entry.ref, nextRecord, entry.version);
+
+  if (nextVersion !== undefined) entry.version = nextVersion;
 }
 
 /** The sandbox's size and region, read best-effort: a failed or slow inspect falls back to the requested size. */

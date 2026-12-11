@@ -204,11 +204,14 @@ export class AdapterSnapshot {
     }
 
     const selection = z
-      .looseObject({ network: z.string().min(1).max(128).optional() })
+      .looseObject({
+        network: z.string().min(1).max(128).optional(),
+        trace: z.boolean().optional(),
+      })
       .safeParse(normalized);
 
     if (!selection.success) throw new BeachsideError("INVALID_ARGUMENT", "Invalid restore request");
-    const { network, lifecycle, ...rest } = selection.data;
+    const { network, lifecycle, trace, ...rest } = selection.data;
     // SAFETY: splitEnv passes anything that is not a plain object through for validation below.
     const split = splitEnv(rest.env as RestoreInput["env"]);
 
@@ -308,6 +311,26 @@ export class AdapterSnapshot {
       unmet.push("Snapshot mount restore is not implemented: snapshot contains recorded mounts");
 
     if (unmet.length) throw new UnsupportedFeatureError("snapshot restore", unmet);
+
+    if (trace === true) {
+      if (this.client.session.snapshotRestore?.options?.env) {
+        const traceEnv = await this.client.resolveTraceEnv(
+          {
+            ttlSeconds: input.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
+            networkPolicy: input.networkPolicy,
+            explicit: true,
+            includeTraceParent: false,
+          },
+          options.signal,
+        );
+
+        if (traceEnv) input.env = mergeTraceEnv(input.env, traceEnv, true);
+      } else {
+        this.client.cloudSync?.warnTrace(
+          "Tracing env skipped on restore: this provider does not support restore-time env; pass trace: true on exec() instead.",
+        );
+      }
+    }
 
     return this.client.submit(
       "snapshot_restore",

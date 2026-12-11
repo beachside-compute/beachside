@@ -682,6 +682,9 @@ export const localShell = bindAdapter(
 
       const snapshotRestore: typeof restore = {
         ...restore,
+        ...(process.env.BEACHSIDE_FAKE_NO_RESTORE_ENV === "1" && {
+          options: { ...restore.options, env: false },
+        }),
         async submit(input, ctx) {
           const result = await restore.submit(input, ctx);
           const id = z.object({ id: z.string() }).safeParse(result);

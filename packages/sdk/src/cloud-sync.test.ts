@@ -18,6 +18,7 @@ import {
   observedReference,
   sandboxUsage,
   type CloudRetryEvent,
+  type StateRecordPayload,
 } from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
@@ -1225,4 +1226,373 @@ test("StateClient.fleet and CloudSync.lookupByReference accept references with r
   const found = await sync.lookupByReference(clientRef);
   expect(found?.id).toBe("sbx_00000000000000000123");
   expect(found?.ref).toBe("cli-box");
+});
+
+test("observedReference strips references with empty authority.id", () => {
+  const ref = {
+    version: 1 as const,
+    kind: "sandbox" as const,
+    provider: "fake",
+    scope: { authority: { kind: "account", id: "" }, partition: { region: "eu-1" } },
+    nativeId: "sbx-empty-auth",
+    ownership: "verified-created" as const,
+  };
+
+  expect(observedReference(ref)).toBeNull();
+});
+
+test("CloudSync.lookupByReference paginates through fleet.nextCursor", async () => {
+  const targetRef: SandboxReference = {
+    version: 1,
+    kind: "sandbox",
+    provider: "fake",
+    scope: { authority: { kind: "account", id: "one" }, partition: { region: "eu-1" } },
+    nativeId: "box-page-2",
+    ownership: "verified-created",
+  };
+
+  const otherRef: SandboxReference = {
+    ...targetRef,
+    nativeId: "box-page-1",
+  };
+
+  const cursors: (string | null)[] = [];
+
+  const fakeFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_page", slug: "page-org", name: "Page Org" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (url.pathname === "/api/orgs/org_page/fleet") {
+        const cursor = url.searchParams.get("cursor");
+        cursors.push(cursor);
+
+        if (!cursor) {
+          return Response.json({
+            sandboxes: [
+              {
+                id: "sbx_00000000000000000001",
+                ref: "sbx_page1_ref",
+                name: "box-page-1",
+                provider: "fake",
+                status: "running",
+                user: { id: "usr_1", name: "dev" },
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+                lastSeenAt: null,
+                archivedAt: null,
+                reference: otherRef,
+              },
+            ],
+            total: 2,
+            pageSize: 100,
+            nextCursor: "cursor-page-2",
+          });
+        }
+
+        return Response.json({
+          sandboxes: [
+            {
+              id: "sbx_00000000000000000002",
+              ref: "sbx_page2_ref",
+              name: "box-page-2",
+              provider: "fake",
+              status: "running",
+              user: { id: "usr_1", name: "dev" },
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              lastSeenAt: null,
+              archivedAt: null,
+              reference: targetRef,
+            },
+          ],
+          total: 2,
+          pageSize: 100,
+          nextCursor: null,
+        });
+      }
+
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const sync = cloudSync(
+    { url: "https://cloud.beachsidecompute.com", token: apiToken, fetch: fakeFetch, retries: 0 },
+    "fake",
+  )!;
+
+  const found = await sync.lookupByReference(targetRef);
+  expect(found?.id).toBe("sbx_00000000000000000002");
+  expect(found?.ref).toBe("sbx_page2_ref");
+  expect(cursors).toEqual([null, "cursor-page-2"]);
+});
+
+test("reopened sandbox suspend and resume hydrate CLI-shaped record, preserve extra fields and CAS version", async () => {
+  const ref: SandboxReference = {
+    version: 1,
+    kind: "sandbox",
+    provider: "fake",
+    scope: { authority: { kind: "account", id: "one" }, partition: { region: "eu-1" } },
+    nativeId: "box-reopen-lifecycle",
+    ownership: "verified-created",
+  };
+
+  let storedRecord: StateRecordPayload = {
+    format: 1,
+    kind: "sandbox",
+    name: "reopened-lifecycle",
+    status: "created",
+    provider: "fake",
+    profile: "dev",
+    setup: { hash: "abc123", steps: ["npm ci"] },
+    customOtel: false,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    labels: {},
+    reference: ref,
+  };
+
+  let currentVersion = 1;
+  const puts: { status: string; ifMatch: string | null; profile: unknown; setup: unknown }[] = [];
+  let getCount = 0;
+
+  const fakeFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_life", slug: "life-org", name: "Life Org" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (url.pathname === "/api/orgs/org_life/fleet") {
+        return Response.json({
+          sandboxes: [
+            {
+              id: "sbx_00000000000000000999",
+              ref: "sbx_reopened_ref",
+              name: "reopened-lifecycle",
+              provider: "fake",
+              status: "running",
+              user: { id: "usr_1", name: "dev" },
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              lastSeenAt: null,
+              archivedAt: null,
+              reference: ref,
+            },
+          ],
+          total: 1,
+          pageSize: 100,
+        });
+      }
+
+      if (url.pathname === "/api/orgs/org_life/state/sandbox/sbx_reopened_ref") {
+        if (method === "GET") {
+          getCount++;
+
+          return Response.json({
+            id: "sbx_00000000000000000999",
+            record: storedRecord,
+            version: String(currentVersion),
+          });
+        }
+
+        if (method === "PUT") {
+          const headers = new Headers(
+            init?.headers ?? (input instanceof Request ? input.headers : undefined),
+          );
+
+          const body = z
+            .object({
+              record: z.looseObject({ status: z.enum(["created", "suspended"]) }),
+            })
+            .parse(JSON.parse(String(init?.body ?? "{}")));
+
+          storedRecord = body.record;
+          currentVersion++;
+          puts.push({
+            status: body.record.status,
+            ifMatch: headers.get("if-match"),
+            profile: body.record.profile,
+            setup: body.record.setup,
+          });
+
+          return Response.json({
+            id: "sbx_00000000000000000999",
+            version: String(currentVersion),
+          });
+        }
+      }
+
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const client = await Beachside.connect({
+    adapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: fakeFetch,
+      retries: 0,
+      trace: false,
+    },
+  });
+
+  try {
+    const box = await client.sandboxes.get(ref);
+    await box.suspend();
+    await box.resume();
+
+    expect(getCount).toBe(1);
+    expect(puts).toEqual([
+      {
+        status: "suspended",
+        ifMatch: "1",
+        profile: "dev",
+        setup: { hash: "abc123", steps: ["npm ci"] },
+      },
+      {
+        status: "created",
+        ifMatch: "2",
+        profile: "dev",
+        setup: { hash: "abc123", steps: ["npm ci"] },
+      },
+    ]);
+  } finally {
+    await client.close();
+  }
+});
+
+test("aborting caller A does not cancel shared in-flight tokenInfo or orgSettings for caller B", async () => {
+  // 1. Token path: shared loadTokenInfo
+  {
+    let releaseTokenInfo!: () => void;
+    let markTokenInfoStarted!: () => void;
+    let tokenInfoCalls = 0;
+
+    const tokenInfoStarted = new Promise<void>((resolve) => {
+      markTokenInfoStarted = resolve;
+    });
+
+    const fakeFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+
+        if (url.pathname === "/api/token") {
+          tokenInfoCalls++;
+          await new Promise<void>((resolve, reject) => {
+            releaseTokenInfo = resolve;
+            markTokenInfoStarted();
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+              once: true,
+            });
+          });
+
+          return Response.json({
+            org: { id: "org_shared", slug: "shared-org", name: "Shared Org" },
+            role: "developer",
+            name: "tok",
+            traceDefault: false,
+          });
+        }
+
+        return Response.json(
+          { error: { code: "not_found", message: "not found" } },
+          { status: 404 },
+        );
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const sync = cloudSync(
+      { url: "https://cloud.beachsidecompute.com", token: apiToken, fetch: fakeFetch, retries: 0 },
+      "fake",
+    )!;
+
+    const controllerA = new AbortController();
+    const callerA = sync.isOrgTracingEnabled(controllerA.signal);
+    const callerB = sync.isOrgTracingEnabled();
+
+    await tokenInfoStarted;
+    controllerA.abort();
+    expect(await callerA).toBe(true);
+
+    releaseTokenInfo();
+    expect(await callerB).toBe(false);
+    expect(tokenInfoCalls).toBe(1);
+  }
+
+  // 2. CLI session path: shared loadOrgSettings
+  {
+    let releaseSettings!: () => void;
+    let markSettingsStarted!: () => void;
+    let settingsCalls = 0;
+
+    const settingsStarted = new Promise<void>((resolve) => {
+      markSettingsStarted = resolve;
+    });
+
+    const fakeFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+
+        if (url.pathname === "/api/orgs/org_cli_shared/config/settings") {
+          settingsCalls++;
+          await new Promise<void>((resolve, reject) => {
+            releaseSettings = resolve;
+            markSettingsStarted();
+            init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
+              once: true,
+            });
+          });
+
+          return Response.json({
+            orgId: "org_cli_shared",
+            version: 1,
+            body: { trace: false },
+          });
+        }
+
+        return Response.json(
+          { error: { code: "not_found", message: "not found" } },
+          { status: 404 },
+        );
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const sync = cloudSync({ fetch: fakeFetch, retries: 0 }, "fake", undefined, {
+      url: "https://cloud.beachsidecompute.com",
+      org: "org_cli_shared",
+      token: apiToken,
+    })!;
+
+    const controllerA = new AbortController();
+    const callerA = sync.isOrgTracingEnabled(controllerA.signal);
+    const callerB = sync.isOrgTracingEnabled();
+
+    await settingsStarted;
+    controllerA.abort();
+    expect(await callerA).toBe(true);
+
+    releaseSettings();
+    expect(await callerB).toBe(false);
+    expect(settingsCalls).toBe(1);
+  }
 });
