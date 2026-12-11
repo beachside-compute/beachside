@@ -1904,3 +1904,270 @@ test("BEACHSIDE_CLOUD_REPORTING=0 disables built-in tracer even when BEACHSIDE_T
   await new Promise((resolve) => setTimeout(resolve, 25));
   expect(seenRequests).toHaveLength(0);
 });
+
+test("connectDirect respects BEACHSIDE_CLOUD_REPORTING=0, cloud.trace=false, and BEACHSIDE_TRACES=0 even when cloud.tracer is injected", async () => {
+  const cases: Array<{
+    label: string;
+    env?: Record<string, string>;
+    cloudTrace?: boolean;
+  }> = [
+    { label: "BEACHSIDE_CLOUD_REPORTING=0", env: { BEACHSIDE_CLOUD_REPORTING: "0" } },
+    { label: "cloud.trace=false", cloudTrace: false },
+    { label: "BEACHSIDE_TRACES=0", env: { BEACHSIDE_TRACES: "0" } },
+  ];
+
+  for (const scenario of cases) {
+    delete process.env.BEACHSIDE_CLOUD_REPORTING;
+    delete process.env.BEACHSIDE_TRACES;
+
+    if (scenario.env) {
+      for (const [k, v] of Object.entries(scenario.env)) process.env[k] = v;
+    }
+
+    const otlp = createOtlpStub();
+    let capturedCreateEnv: Record<string, string> | undefined;
+    let traceTokenMintCalls = 0;
+
+    const tracer = new BuiltInTracer({
+      url: "http://127.0.0.1:4318/v1/traces",
+      token: "bsi_injected_token",
+      fetch: otlp.fetchStub,
+    });
+
+    const cloudFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = input instanceof Request ? input.url : String(input);
+
+        const method = (
+          input instanceof Request ? input.method : (init?.method ?? "GET")
+        ).toUpperCase();
+
+        if (url.endsWith("/api/token")) {
+          return Response.json({
+            org: { id: "org_optout", slug: "optout-org", name: "Optout Org" },
+            role: "developer",
+            name: "sdk",
+            traceDefault: true,
+          });
+        }
+
+        if (url.includes("/traces/tokens")) {
+          traceTokenMintCalls++;
+
+          return Response.json({ token: "bsi_guest_should_not_be_minted" }, { status: 201 });
+        }
+
+        if (method === "DELETE") return new Response(null, { status: 204 });
+
+        return Response.json({ id: "sbx_00000000000000000011", version: "v1" }, { status: 201 });
+      },
+      { preconnect: () => {} },
+    );
+
+    const baseAdapter = fixtureAdapter();
+    const origConnect = baseAdapter.adapter.connect;
+
+    const spyAdapter = {
+      ...baseAdapter.adapter,
+      connect: async (opts: Parameters<typeof origConnect>[0]) => {
+        const session = await origConnect(opts);
+        const origSubmit = session.create.submit;
+
+        return {
+          ...session,
+          create: {
+            ...session.create,
+            submit: async (
+              input: Parameters<typeof origSubmit>[0],
+              ctx: Parameters<typeof origSubmit>[1],
+            ) => {
+              capturedCreateEnv = input.env ? { ...input.env } : undefined;
+
+              return origSubmit(input, ctx);
+            },
+          },
+        };
+      },
+    };
+
+    const client = await Beachside.connect({
+      adapter: spyAdapter,
+      config: {},
+      credentials: {},
+      cloud: {
+        token: "bst_optout_token",
+        tracesUrl: "http://127.0.0.1:4318/v1/traces",
+        fetch: cloudFetch,
+        tracer,
+        ...(scenario.cloudTrace !== undefined && { trace: scenario.cloudTrace }),
+      },
+    });
+
+    const box = await client.sandboxes.create({ environment: Image.prepared("alpine") });
+    await box.destroy();
+    await client.close();
+    await tracer.flush();
+    tracer.dispose();
+
+    expect(otlp.allSpans(), scenario.label).toHaveLength(0);
+    expect(traceTokenMintCalls, scenario.label).toBe(0);
+    expect(capturedCreateEnv?.OTEL_EXPORTER_OTLP_ENDPOINT, scenario.label).toBeUndefined();
+    expect(capturedCreateEnv?.OTEL_EXPORTER_OTLP_HEADERS, scenario.label).toBeUndefined();
+  }
+});
+
+test("BuiltInTracer isolates per-trace tokens across sequential runSpan calls when an earlier flush is still slow", async () => {
+  const sbxA = "sbx_0000000000000000001a";
+  const sbxB = "sbx_0000000000000000002b";
+
+  let releaseFirstPost!: () => void;
+  let firstPostBlocked = false;
+  const delivered: Array<{ auth: string | null; spans: OtlpSpan[] }> = [];
+
+  const gatedFetch: typeof fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const headers = new Headers(init?.headers);
+      const auth = headers.get("authorization");
+      // SAFETY: This test stub only receives OTLP/HTTP JSON payloads produced by BuiltInTracer.
+      const payload = JSON.parse(String(init?.body)) as OtlpExportTraceServiceRequest;
+      const spans = payload.resourceSpans.flatMap((rs) => rs.scopeSpans.flatMap((ss) => ss.spans));
+
+      if (!firstPostBlocked) {
+        firstPostBlocked = true;
+        await new Promise<void>((resolve) => {
+          releaseFirstPost = resolve;
+        });
+      }
+
+      delivered.push({ auth, spans });
+
+      return new Response("{}", { status: 200 });
+    },
+    { preconnect: () => {} },
+  );
+
+  // batchSize: 1 ensures the first span of opA starts an in-flight POST while the second span
+  // of opA remains queued when opA's flushTimeoutMs expires and opB begins.
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_fallback_unused",
+    batchSize: 1,
+    fetch: gatedFetch,
+  });
+
+  await tracer.runSpan(
+    "beachside.cli.rm.a",
+    { sandboxId: sbxA, token: "bsi_token_A", flushTimeoutMs: 10 },
+    async () => {
+      await tracer.runSpan("beachside.cli.rm.a.child", {}, async () => {});
+    },
+  );
+
+  await tracer.runSpan(
+    "beachside.cli.rm.b",
+    { sandboxId: sbxB, token: "bsi_token_B", flushTimeoutMs: 10 },
+    async () => {
+      await tracer.runSpan("beachside.cli.rm.b.child", {}, async () => {});
+    },
+  );
+
+  releaseFirstPost();
+  await tracer.flush();
+  tracer.dispose();
+
+  const aBatches = delivered.filter((req) => req.auth === "Bearer bsi_token_A");
+  const bBatches = delivered.filter((req) => req.auth === "Bearer bsi_token_B");
+
+  const otherBatches = delivered.filter(
+    (req) => req.auth !== "Bearer bsi_token_A" && req.auth !== "Bearer bsi_token_B",
+  );
+
+  expect(otherBatches).toHaveLength(0);
+
+  const aSpans = aBatches.flatMap((req) => req.spans);
+  const bSpans = bBatches.flatMap((req) => req.spans);
+
+  expect(aSpans.map((s) => s.name).sort()).toEqual([
+    "beachside.cli.rm.a",
+    "beachside.cli.rm.a.child",
+  ]);
+  expect(bSpans.map((s) => s.name).sort()).toEqual([
+    "beachside.cli.rm.b",
+    "beachside.cli.rm.b.child",
+  ]);
+
+  for (const span of aSpans) expect(attrValue(span, "beachside.sandbox.id")).toBe(sbxA);
+
+  for (const span of bSpans) expect(attrValue(span, "beachside.sandbox.id")).toBe(sbxB);
+});
+
+test("BuiltInTracer isolates sandboxId, stampSandboxId, and token across concurrent runSpan calls", async () => {
+  const sbxA = "sbx_000000000000000001aa";
+  const sbxB = "sbx_000000000000000002bb";
+  const otlp = createOtlpStub();
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_initial_fallback",
+    fetch: otlp.fetchStub,
+  });
+
+  let traceIdA = "";
+  let traceIdB = "";
+
+  await Promise.all([
+    tracer.runSpan("beachside.cli.concurrent.a", {}, async (span) => {
+      traceIdA = span.spanContext().traceId;
+      await tracer.runSpan("beachside.cli.concurrent.a.early", {}, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      tracer.stampSandboxId(sbxA);
+      tracer.setToken("bsi_concurrent_A");
+      await tracer.runSpan("beachside.cli.concurrent.a.late", {}, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+    }),
+    tracer.runSpan(
+      "beachside.cli.concurrent.b",
+      { sandboxId: sbxB, token: "bsi_concurrent_B" },
+      async (span) => {
+        traceIdB = span.spanContext().traceId;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await tracer.runSpan("beachside.cli.concurrent.b.child", {}, async () => {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        });
+      },
+    ),
+  ]);
+
+  await tracer.flush();
+  tracer.dispose();
+
+  expect(traceIdA).not.toBe(traceIdB);
+
+  for (const req of otlp.requests) {
+    const auth = req.headers.get("authorization");
+
+    const spans = req.payload.resourceSpans.flatMap((rs) =>
+      rs.scopeSpans.flatMap((ss) => ss.spans),
+    );
+
+    if (auth === "Bearer bsi_concurrent_A") {
+      for (const s of spans) {
+        expect(s.traceId).toBe(traceIdA);
+        expect(attrValue(s, "beachside.sandbox.id")).toBe(sbxA);
+      }
+    } else if (auth === "Bearer bsi_concurrent_B") {
+      for (const s of spans) {
+        expect(s.traceId).toBe(traceIdB);
+        expect(attrValue(s, "beachside.sandbox.id")).toBe(sbxB);
+      }
+    } else {
+      throw new Error(`Unexpected authorization header: ${auth}`);
+    }
+  }
+
+  const all = otlp.allSpans();
+  expect(all.filter((s) => s.traceId === traceIdA)).toHaveLength(3);
+  expect(all.filter((s) => s.traceId === traceIdB)).toHaveLength(2);
+});

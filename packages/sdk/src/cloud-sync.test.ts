@@ -2169,3 +2169,93 @@ test("fork({ name }) and snapshot.restore({ name }) share the name key model and
     await client.close();
   }
 });
+
+test("permanent cloud registration refusals map to non-retryable BeachsideError codes while transient failures stay retryable", async () => {
+  const cases: Array<{
+    label: string;
+    status: number;
+    body: { error: { code: string; message: string } };
+    expectedCode: string;
+    expectedRetryable: boolean;
+  }> = [
+    {
+      label: "sandbox_limit (429)",
+      status: 429,
+      body: { error: { code: "sandbox_limit", message: "sandbox limit reached" } },
+      expectedCode: "LIMIT_REACHED",
+      expectedRetryable: false,
+    },
+    {
+      label: "CONFLICT (409)",
+      status: 409,
+      body: { error: { code: "conflict", message: "duplicate sandbox" } },
+      expectedCode: "CONFLICT",
+      expectedRetryable: false,
+    },
+    {
+      label: "NOT_FOUND (404)",
+      status: 404,
+      body: { error: { code: "not_found", message: "org not found" } },
+      expectedCode: "NOT_FOUND",
+      expectedRetryable: false,
+    },
+    {
+      label: "FORBIDDEN (403)",
+      status: 403,
+      body: { error: { code: "forbidden", message: "policy denied" } },
+      expectedCode: "FORBIDDEN",
+      expectedRetryable: false,
+    },
+    {
+      label: "REFUSED (400)",
+      status: 400,
+      body: { error: { code: "invalid_request", message: "bad sandbox payload" } },
+      expectedCode: "CLOUD_REFUSED",
+      expectedRetryable: false,
+    },
+    {
+      label: "transient UNAVAILABLE (503)",
+      status: 503,
+      body: { error: { code: "unavailable", message: "temporarily unavailable" } },
+      expectedCode: "UNAVAILABLE",
+      expectedRetryable: true,
+    },
+  ];
+
+  for (const scenario of cases) {
+    const fakeFetch: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL): Promise<Response> => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+
+        if (url.pathname === "/api/token") {
+          return Response.json({
+            org: { id: "org_refusal", slug: "refusal", name: "Refusal Org" },
+            role: "developer",
+            name: "sdk",
+          });
+        }
+
+        return Response.json(scenario.body, { status: scenario.status });
+      },
+      { preconnect: fetch.preconnect },
+    );
+
+    const client = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+      cloud: {
+        url: "https://cloud.beachsidecompute.com",
+        token: apiToken,
+        fetch: fakeFetch,
+        retries: 0,
+      },
+    });
+
+    const error = await refusal(client.sandboxes.create(base));
+
+    expect(error.code, scenario.label).toBe(scenario.expectedCode);
+    expect(error.retryable, scenario.label).toBe(scenario.expectedRetryable);
+    await client.close();
+  }
+});

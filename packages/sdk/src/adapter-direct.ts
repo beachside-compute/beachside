@@ -88,6 +88,7 @@ import {
 } from "./cloud-sync";
 import {
   buildTraceEnv,
+  cloudReportingDisabledReason,
   disableTraceEnv,
   generateTraceParent,
   hasUserOtelEnv,
@@ -4550,10 +4551,21 @@ export async function connectDirect<
 
   const onTraceWarning = cloudOption?.onTraceWarning;
 
+  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+  const processEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+    .process?.env;
+
+  const traceFlag = cloudOption?.trace ?? cloudOption?.traces;
+  const envTraceFlag = parseTraceEnvValue(processEnv?.BEACHSIDE_TRACES);
+  const reportingDisabled = cloudReportingDisabledReason(processEnv) !== null;
+
   const injectedTracer =
     connectOptions.cloud !== false &&
     connectOptions.tracing !== false &&
-    !(connectOptions.tracing && connectOptions.tracing.tracerProvider)
+    !(connectOptions.tracing && connectOptions.tracing.tracerProvider) &&
+    !reportingDisabled &&
+    traceFlag !== false &&
+    (traceFlag !== undefined || envTraceFlag !== false)
       ? cloudOption?.tracer
       : undefined;
 
@@ -4587,16 +4599,12 @@ export async function connectDirect<
 
   const ownsBuiltInTracer = builtInTracer !== null && !injectedTracer;
 
-  // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
-  const envTraces = (globalThis as { process?: { env?: Record<string, string | undefined> } })
-    .process?.env?.BEACHSIDE_TRACES;
-
   const explicitCloudTraces =
     connectOptions.cloud !== false &&
-    ((cloudOption?.trace ?? cloudOption?.traces) === true ||
-      ((cloudOption?.trace ?? cloudOption?.traces) === undefined &&
-        (parseTraceEnvValue(envTraces) === true ||
-          (parseTraceEnvValue(envTraces) === undefined && cliSession?.trace === true))));
+    !reportingDisabled &&
+    (traceFlag === true ||
+      (traceFlag === undefined &&
+        (envTraceFlag === true || (envTraceFlag === undefined && cliSession?.trace === true))));
 
   const telemetry = new Telemetry(
     connectOptions,
