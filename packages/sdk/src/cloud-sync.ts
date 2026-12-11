@@ -3,6 +3,7 @@ import {
   boundedLabels,
   cloudCause,
   createGitHubOidcTokenProvider,
+  isBeachsideCloudEnvEnabled,
   isGitHubActionsOidcAvailable,
   isGitHubOidcNotTrustedError,
   observedReference,
@@ -22,8 +23,9 @@ import { internalMethod } from "./observability";
 
 /**
  * Beachside Cloud sync for SDK sandboxes. On with an org API token (`token`, else
- * `BEACHSIDE_TOKEN`), or via GitHub Actions OIDC when running in a trusted workflow, unless
- * `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0`.
+ * `BEACHSIDE_TOKEN`), or via GitHub Actions OIDC when explicitly opted in (`BEACHSIDE_CLOUD=1`,
+ * `BEACHSIDE_ORG`, `cloud: true`, or `cloud: { ... }`), unless `cloud: false` or
+ * `BEACHSIDE_CLOUD_REPORTING=0`.
  */
 export type CloudSyncOptions = {
   /** Defaults to `BEACHSIDE_CLOUD_URL`, then Beachside Cloud. */
@@ -34,7 +36,8 @@ export type CloudSyncOptions = {
   org?: string;
   /**
    * Exchange the GitHub Actions OIDC token for a short-lived Beachside Cloud workflow token when
-   * no static token is set. Auto-detected by default; `true` requires OIDC and fails loudly if
+   * no static token is set. Requires explicit Cloud opt-in (`BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`,
+   * `cloud: true`, or `cloud: { ... }`); `true` requires OIDC and fails loudly if unavailable or
    * untrusted, `false` disables OIDC.
    */
   githubActionsOidc?: boolean;
@@ -135,16 +138,22 @@ function warnCliSessionOnce(
  * Returns `null` cleanly in non-Node runtimes (e.g. Cloudflare Workers).
  */
 export async function readCliCloudSession(
-  option: false | CloudSyncOptions | undefined,
+  option: boolean | CloudSyncOptions | undefined,
   env: Record<string, string | undefined> = environment(),
 ): Promise<CliCloudSession | null> {
   if (option === false) return null;
 
+  const cloudOption = option === undefined || option === true ? undefined : option;
+
   if (offValues.includes(env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "")) return null;
 
-  if (option?.token || env.BEACHSIDE_TOKEN?.trim()) return null;
+  if (cloudOption?.token || env.BEACHSIDE_TOKEN?.trim()) return null;
 
-  if (option?.githubActionsOidc === true || option?.org?.trim() || env.BEACHSIDE_ORG?.trim())
+  if (
+    cloudOption?.githubActionsOidc === true ||
+    cloudOption?.org?.trim() ||
+    env.BEACHSIDE_ORG?.trim()
+  )
     return null;
 
   if (isCI(env) || isGitHubActionsOidcAvailable(env)) return null;
@@ -230,7 +239,7 @@ export async function readCliCloudSession(
     return null;
   }
 
-  const requestedUrl = option?.url ?? (env.BEACHSIDE_CLOUD_URL || undefined);
+  const requestedUrl = cloudOption?.url ?? (env.BEACHSIDE_CLOUD_URL || undefined);
 
   if (requestedUrl) {
     try {
@@ -250,7 +259,7 @@ export async function readCliCloudSession(
     warnCliSessionOnce(
       `${configPath}:${rawToken}`,
       "signed in via keychain; set BEACHSIDE_TOKEN or run `beachside token create`",
-      option?.onTraceWarning,
+      cloudOption?.onTraceWarning,
     );
 
     return null;
@@ -260,7 +269,7 @@ export async function readCliCloudSession(
     warnCliSessionOnce(
       `${configPath}:${rawToken}`,
       "signed in via vault reference; set BEACHSIDE_TOKEN or run `beachside token create`",
-      option?.onTraceWarning,
+      cloudOption?.onTraceWarning,
     );
 
     return null;
@@ -795,22 +804,23 @@ function registrationError(cause: unknown, usingOidc = false): BeachsideError {
   );
 }
 
-/** The connection's sync, or null when it is off or no static token, CLI login session, or GitHub Actions OIDC is available. */
+/** The connection's sync, or null when it is off or no static token, CLI login session, or opted-in GitHub Actions OIDC is available. */
 export function cloudSync(
-  option: false | CloudSyncOptions | undefined,
+  option: boolean | CloudSyncOptions | undefined,
   provider: string,
   signal?: AbortSignal,
   cliSession?: CliCloudSession | null,
 ): CloudSync | null {
   if (option === false) return null;
+  const cloudOption = option === undefined || option === true ? undefined : option;
   const env = environment();
 
   if (offValues.includes(env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "")) return null;
-  const token = option?.token ?? env.BEACHSIDE_TOKEN;
+  const token = cloudOption?.token ?? env.BEACHSIDE_TOKEN;
 
   const validateRetryOptions = () => {
-    const retries = option?.retries ?? 2;
-    const timeoutMs = option?.timeoutMs ?? 4000;
+    const retries = cloudOption?.retries ?? 2;
+    const timeoutMs = cloudOption?.timeoutMs ?? 4000;
 
     if (!Number.isSafeInteger(retries) || retries < 0 || retries > 10)
       throw new BeachsideError(
@@ -827,11 +837,11 @@ export function cloudSync(
     return { retries, timeoutMs };
   };
 
-  const configuredTracesUrl = option?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
+  const configuredTracesUrl = cloudOption?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
 
   if (token) {
     const { retries, timeoutMs } = validateRetryOptions();
-    const url = cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
+    const url = cloudOrigin(cloudOption?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
 
     let tokenInfoPromise: Promise<Awaited<ReturnType<StateClient["tokenInfo"]>>> | undefined;
     let tokenInfoFailure: { cause: unknown; untilMs: number } | undefined;
@@ -869,17 +879,17 @@ export function cloudSync(
       findOrg: async (callSignal) => (await loadTokenInfo(callSignal)).org.id,
       token: () => token,
       retry: { attempts: retries + 1, timeoutMs },
-      ...(option?.onRetry && { onRetry: option.onRetry }),
-      ...(option?.fetch && { fetch: option.fetch }),
+      ...(cloudOption?.onRetry && { onRetry: cloudOption.onRetry }),
+      ...(cloudOption?.fetch && { fetch: cloudOption.fetch }),
       ...(signal && { signal }),
     });
 
     return new CloudSync(
       client,
       provider,
-      option?.onPending,
+      cloudOption?.onPending,
       undefined,
-      option?.onTraceWarning,
+      cloudOption?.onTraceWarning,
       url,
       configuredTracesUrl,
       async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
@@ -894,8 +904,8 @@ export function cloudSync(
       org: cliSession.org,
       token: () => cliSession.token,
       retry: { attempts: retries + 1, timeoutMs },
-      ...(option?.onRetry && { onRetry: option.onRetry }),
-      ...(option?.fetch && { fetch: option.fetch }),
+      ...(cloudOption?.onRetry && { onRetry: cloudOption.onRetry }),
+      ...(cloudOption?.fetch && { fetch: cloudOption.fetch }),
       ...(signal && { signal }),
     });
 
@@ -933,21 +943,27 @@ export function cloudSync(
     return new CloudSync(
       client,
       provider,
-      option?.onPending,
+      cloudOption?.onPending,
       undefined,
-      option?.onTraceWarning,
+      cloudOption?.onTraceWarning,
       cliSession.url,
       configuredTracesUrl,
       async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
     );
   }
 
-  if (option?.githubActionsOidc === false) return null;
-  const org = option?.org?.trim() || env.BEACHSIDE_ORG?.trim() || undefined;
-  const explicit = Boolean(option?.githubActionsOidc === true || org);
+  if (cloudOption?.githubActionsOidc === false) return null;
+  const org = cloudOption?.org?.trim() || env.BEACHSIDE_ORG?.trim() || undefined;
+  const cloudEnvOptIn = isBeachsideCloudEnvEnabled(env);
+
+  const oidcOptIn = Boolean(option === true || cloudOption !== undefined || org || cloudEnvOptIn);
+
+  if (!oidcOptIn) return null;
+
+  const explicit = oidcOptIn;
 
   if (!isGitHubActionsOidcAvailable(env)) {
-    if (explicit)
+    if (cloudOption?.githubActionsOidc === true || org)
       throw new BeachsideError(
         "UNAUTHENTICATED",
         org
@@ -958,10 +974,7 @@ export function cloudSync(
     return null;
   }
 
-  const url = cloudOrigin(option?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
-
-  // Never implicitly send GitHub OIDC tokens to custom/non-default hosts without explicit opt-in.
-  if (!explicit && url !== new URL(DEFAULT_CLOUD_URL).origin) return null;
+  const url = cloudOrigin(cloudOption?.url ?? (env.BEACHSIDE_CLOUD_URL || DEFAULT_CLOUD_URL));
 
   const { retries, timeoutMs } = validateRetryOptions();
 
@@ -970,8 +983,8 @@ export function cloudSync(
     ...(org && { org }),
     env,
     retry: { attempts: retries + 1, timeoutMs },
-    ...(option?.onRetry && { onRetry: option.onRetry }),
-    ...(option?.fetch && { fetch: option.fetch }),
+    ...(cloudOption?.onRetry && { onRetry: cloudOption.onRetry }),
+    ...(cloudOption?.fetch && { fetch: cloudOption.fetch }),
     ...(signal && { signal }),
   });
 
@@ -981,17 +994,17 @@ export function cloudSync(
     token: (callSignal) => oidc.token(callSignal),
     cacheToken: false,
     retry: { attempts: retries + 1, timeoutMs },
-    ...(option?.onRetry && { onRetry: option.onRetry }),
-    ...(option?.fetch && { fetch: option.fetch }),
+    ...(cloudOption?.onRetry && { onRetry: cloudOption.onRetry }),
+    ...(cloudOption?.fetch && { fetch: cloudOption.fetch }),
     ...(signal && { signal }),
   });
 
   return new CloudSync(
     client,
     provider,
-    option?.onPending,
+    cloudOption?.onPending,
     { provider: oidc, explicit },
-    option?.onTraceWarning,
+    cloudOption?.onTraceWarning,
     url,
     configuredTracesUrl,
   );

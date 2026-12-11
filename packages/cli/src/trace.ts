@@ -4,6 +4,7 @@ import {
   cloudCause,
   generateTraceParent,
   hasUserOtelEnv,
+  isBeachsideCloudEnvEnabled,
   isGitHubActionsOidcAvailable,
   mergeTraceEnv,
   noteBuiltInRootSandboxId,
@@ -282,10 +283,16 @@ export async function resolveTraceStatus(
     return { enabled: false, source, reason, endpoint: null, host: null };
   }
 
+  const oidcOptedIn = Boolean(
+    env.BEACHSIDE_ORG?.trim() ||
+    isBeachsideCloudEnvEnabled(env) ||
+    loaded.value.state?.kind === "cloud",
+  );
+
   const isSignedIn =
     options.signedIn ??
     (Boolean(await cloudConfig(session).catch(() => undefined)) ||
-      isGitHubActionsOidcAvailable(env));
+      (oidcOptedIn && isGitHubActionsOidcAvailable(env)));
 
   if (!isSignedIn) {
     return {
@@ -442,6 +449,7 @@ export async function prepareTraceEnv(
     network?: string;
     explicit?: boolean;
     remint?: boolean;
+    includeTraceParent?: boolean;
   } = {},
 ): Promise<TraceEnv | null> {
   if (await usesLocalStateStore(session)) return null;
@@ -510,9 +518,15 @@ export async function prepareTraceEnv(
 
     registerSecret(minted.token);
 
-    const traceparent = generateTraceParent();
+    const traceparent = options.includeTraceParent === false ? undefined : generateTraceParent();
 
-    return buildTraceEnv(minted.token, traceparent, endpoints.baseEndpoint);
+    return buildTraceEnv(
+      minted.token,
+      traceparent,
+      endpoints.baseEndpoint,
+      undefined,
+      options.sandboxId ?? minted.sandboxId ?? undefined,
+    );
   } catch (cause) {
     if (explicit) {
       const reason =
@@ -545,7 +559,13 @@ export function activePreparedTraceEnv(): TraceEnv | null {
   const existing = activePreparedTrace.getStore();
 
   return existing
-    ? buildTraceEnv(existing.token, existing.traceparent, existing.baseEndpoint)
+    ? buildTraceEnv(
+        existing.token,
+        existing.traceparent,
+        existing.baseEndpoint,
+        undefined,
+        existing.sandboxId,
+      )
     : null;
 }
 
@@ -560,13 +580,20 @@ export function activePreparedTraceEnv(): TraceEnv | null {
 export async function withPreparedTrace<T>(
   session: Session,
   spanName: string,
-  options: { sandboxId?: string; ttlSeconds?: number; network?: string; explicit?: boolean },
+  options: {
+    sandboxId?: string;
+    ttlSeconds?: number;
+    network?: string;
+    explicit?: boolean;
+    includeTraceParent?: boolean;
+  },
   fn: (traceEnv: TraceEnv | null) => Promise<T>,
 ): Promise<T> {
   if (await usesLocalStateStore(session)) return fn(null);
 
   const existing = activePreparedTrace.getStore();
   const explicit = options.explicit ?? true;
+  const includeTraceParent = options.includeTraceParent !== false;
 
   if (existing) {
     let token = existing.token;
@@ -599,10 +626,20 @@ export async function withPreparedTrace<T>(
       if (networkWarning) session.ctx.out.note(`warning: ${networkWarning}`);
     }
 
-    if (options.sandboxId) noteBuiltInRootSandboxId(options.sandboxId);
+    const resolvedSandboxId = options.sandboxId ?? existing.sandboxId;
+
+    if (resolvedSandboxId) noteBuiltInRootSandboxId(resolvedSandboxId);
 
     if (existing.spanName === spanName) {
-      return fn(buildTraceEnv(token, existing.traceparent, baseEndpoint));
+      return fn(
+        buildTraceEnv(
+          token,
+          includeTraceParent ? existing.traceparent : undefined,
+          baseEndpoint,
+          undefined,
+          resolvedSandboxId,
+        ),
+      );
     }
 
     return runWithBuiltInRootSpan(
@@ -610,9 +647,18 @@ export async function withPreparedTrace<T>(
         name: spanName,
         token,
         serviceName: "beachside-cli",
-        ...(options.sandboxId && { sandboxId: options.sandboxId }),
+        ...(resolvedSandboxId && { sandboxId: resolvedSandboxId }),
       },
-      (traceparent) => fn(buildTraceEnv(token, traceparent, baseEndpoint)),
+      (traceparent) =>
+        fn(
+          buildTraceEnv(
+            token,
+            includeTraceParent ? traceparent : undefined,
+            baseEndpoint,
+            undefined,
+            resolvedSandboxId,
+          ),
+        ),
     );
   }
 
@@ -655,7 +701,16 @@ export async function withPreparedTrace<T>(
           traceparent,
           ...(options.sandboxId && { sandboxId: options.sandboxId }),
         },
-        () => fn(buildTraceEnv(token, traceparent, baseEndpoint)),
+        () =>
+          fn(
+            buildTraceEnv(
+              token,
+              includeTraceParent ? traceparent : undefined,
+              baseEndpoint,
+              undefined,
+              options.sandboxId,
+            ),
+          ),
       );
     },
   );

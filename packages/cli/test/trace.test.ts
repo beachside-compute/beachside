@@ -357,7 +357,16 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
   const configPath = await writeConfig();
 
   const created = await runCli(
-    ["create", "--name", "traced-box", "--prepared", "fake-starter", "--trace"],
+    [
+      "create",
+      "--name",
+      "traced-box",
+      "--prepared",
+      "fake-starter",
+      "--env",
+      "OTEL_RESOURCE_ATTRIBUTES=env=ci",
+      "--trace",
+    ],
     configPath,
   );
 
@@ -373,20 +382,22 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
       "--",
       "sh",
       "-c",
-      'printf "%s|%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT"',
+      'printf "%s|%s|%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT" "$OTEL_RESOURCE_ATTRIBUTES"',
     ],
     configPath,
   );
 
   expect(inspectCreateEnv.stderr).toBe("");
   expect(inspectCreateEnv.exitCode).toBe(0);
-  const [endpoint, headers, traceparent] = inspectCreateEnv.stdout.split("|");
+  const [endpoint, headers, traceparent, resourceAttrs] = inspectCreateEnv.stdout.split("|");
   expect(endpoint).toBe(DEFAULT_OTLP_ENDPOINT);
   expect(headers).toBe(`Authorization=Bearer ${ingestToken}`);
-  expect(traceparent).toMatch(traceparentPattern);
+  expect(traceparent).toBe("");
+  expect(resourceAttrs).toMatch(/^env=ci,beachside\.sandbox\.id=sbx_/);
   expect(inspectCreateEnv.stdout).not.toContain(orgToken);
 
-  // Passing --no-trace on exec disables tracing even on a sandbox created with --trace.
+  // Passing --no-trace on exec disables tracing even on a sandbox created with --trace,
+  // while preserving unrelated OTEL_RESOURCE_ATTRIBUTES.
   const suppressedExec = await runCli(
     [
       "exec",
@@ -395,13 +406,15 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
       "--",
       "sh",
       "-c",
-      'printf "%s|%s|%s|%s" "$OTEL_SDK_DISABLED" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT"',
+      'printf "%s|%s|%s|%s|%s" "$OTEL_SDK_DISABLED" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT" "$OTEL_RESOURCE_ATTRIBUTES"',
     ],
     configPath,
   );
 
   expect(suppressedExec.exitCode).toBe(0);
-  expect(suppressedExec.stdout).toBe("true|||");
+  const [sdkDisabled, offEndpoint, offHeaders, offTp, offAttrs] = suppressedExec.stdout.split("|");
+  expect([sdkDisabled, offEndpoint, offHeaders, offTp]).toEqual(["true", "", "", ""]);
+  expect(offAttrs).toMatch(/^env=ci,beachside\.sandbox\.id=sbx_/);
 
   // Now exec --trace on a sandbox created without tracing (orgTraceDefault is false).
   const plain = await runCli(
@@ -420,17 +433,18 @@ test("create --trace and exec --trace inject three OTLP env vars and never leak 
       "--",
       "sh",
       "-c",
-      'printf "%s|%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT"',
+      'printf "%s|%s|%s|%s" "$OTEL_EXPORTER_OTLP_ENDPOINT" "$OTEL_EXPORTER_OTLP_HEADERS" "$TRACEPARENT" "$OTEL_RESOURCE_ATTRIBUTES"',
     ],
     configPath,
   );
 
   expect(tracedExec.exitCode).toBe(0);
   expect(mintCalls).toHaveLength(2);
-  const [execEndpoint, execHeaders, execTraceparent] = tracedExec.stdout.split("|");
+  const [execEndpoint, execHeaders, execTraceparent, execAttrs] = tracedExec.stdout.split("|");
   expect(execEndpoint).toBe(DEFAULT_OTLP_ENDPOINT);
   expect(execHeaders).toBe(`Authorization=Bearer ${ingestToken}`);
   expect(execTraceparent).toMatch(traceparentPattern);
+  expect(execAttrs).toMatch(/^beachside\.sandbox\.id=sbx_/);
   expect(tracedExec.stdout).not.toContain(orgToken);
 });
 

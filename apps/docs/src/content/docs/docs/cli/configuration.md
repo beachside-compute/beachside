@@ -139,11 +139,14 @@ References also work in a provider's environment variable, for example `E2B_API_
 
 ## Hosted tracing
 
-When signed in to Beachside Cloud, tracing is **on by default** for mutating and execution sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `suspend`, `resume`, `cp`, `push`, `setup`, `snapshot create`, `gc`); pure read-only commands (`inspect`, `cat`) are skipped by default and only traced when requested explicitly (`--trace` or `BEACHSIDE_TRACES=1`). On `create`, `exec`, `sh`, `run`, and `setup`, the CLI also mints a short-lived, write-only trace ingest token and injects OpenTelemetry environment variables into the sandbox or command so guest agent spans join the same trace:
+When signed in to Beachside Cloud, tracing is **on by default** for mutating and execution sandbox commands (`create`, `run`, `exec`, `sh`, `rm`, `suspend`, `resume`, `cp`, `push`, `setup`, `snapshot create`, `gc`); pure read-only commands (`inspect`, `cat`) are skipped by default and only traced when requested explicitly (`--trace` or `BEACHSIDE_TRACES=1`). On `create`, `exec`, `sh`, `run`, and `setup`, the CLI also mints a short-lived, write-only trace ingest token and injects OpenTelemetry environment variables into the sandbox or command so guest agent spans attach to the sandbox and join the enclosing trace:
 
 - `OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.beachside.sh` (or the base endpoint from `BEACHSIDE_TRACES_URL`)
 - `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <ingest token>`
-- `TRACEPARENT=<w3c traceparent>`
+- `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`
+- `OTEL_SERVICE_NAME=beachside-sandbox` (unless already set in your env)
+- `OTEL_RESOURCE_ATTRIBUTES=beachside.sandbox.id=<sandboxId>` (merged with any caller-supplied `OTEL_RESOURCE_ATTRIBUTES` without duplicating `beachside.sandbox.id`)
+- `TRACEPARENT=<w3c traceparent>` on per-call commands (`exec`, `sh`, `run`, `setup`) so guest spans join the host command span — intentionally omitted from sandbox-wide `create` and `restore` env so long-lived background processes (SSH sessions, daemons, interactive agents) start fresh traces per task while still attaching to the sandbox via `OTEL_RESOURCE_ATTRIBUTES` and the signed ingest token.
 
 If you already pass `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS` in your sandbox or command env, default-on tracing leaves your OpenTelemetry configuration untouched; only an explicit `--trace` overrides it. Using a local state store (`--state-dir`, `BEACHSIDE_STATE_DIR`, or `"state": { "kind": "fs" }`) disables Beachside Cloud tracing completely. Setting `BEACHSIDE_CLOUD_REPORTING=0` disables both Beachside Cloud reporting and Beachside Cloud tracing.
 

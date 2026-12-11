@@ -298,6 +298,7 @@ afterEach(() => {
   else process.env.BEACHSIDE_CONFIG = savedBeachsideConfig;
   delete process.env.BEACHSIDE_TOKEN;
   delete process.env.BEACHSIDE_ORG;
+  delete process.env.BEACHSIDE_CLOUD;
   delete process.env.BEACHSIDE_CLOUD_REPORTING;
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
   delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
@@ -536,11 +537,11 @@ test("an abandoned create registers nothing", async () => {
   expect(log.filter((entry) => entry.includes("PUT") || entry.startsWith("provider"))).toEqual([]);
 });
 
-test("GitHub Actions OIDC auto-detects trusted workflows and silently falls back when untrusted", async () => {
+test("GitHub Actions OIDC with explicit cloud options activates trusted workflows and fails loudly when untrusted", async () => {
   process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://oidc.github.test/token";
   process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "gh-req-token";
 
-  // Trusted workflow activates Cloud sync seamlessly.
+  // Trusted workflow with explicit `cloud: { ... }` activates Cloud sync seamlessly.
   const trusted = await connect({});
   const box = await trusted.sandboxes.create(base);
   await box.destroy();
@@ -557,25 +558,17 @@ test("GitHub Actions OIDC auto-detects trusted workflows and silently falls back
     expect.stringMatching(/^cloud DELETE \/sbx_/),
   ]);
 
-  // Untrusted workflow (403 workflow_not_trusted) silently falls back to local-only without retrying.
+  // Untrusted workflow (403 workflow_not_trusted) with explicit `cloud: { ... }` fails loudly.
   log = [];
   oidcExchanges = 0;
   oidcMode = "not_trusted";
   const untrusted = await connect({});
-  const first = await untrusted.sandboxes.create(base);
-  await first.destroy();
-  const second = await untrusted.sandboxes.create(base);
-  await second.destroy();
+  const err = await refusal(untrusted.sandboxes.create(base));
+  expect(err.code).toBe("FORBIDDEN");
+  expect(err.message).toContain("not trusted");
+  expect(log.includes("provider create")).toBe(false);
   await untrusted.close();
-
   expect(oidcExchanges).toBe(1);
-  expect(log.filter((entry) => entry.startsWith("provider"))).toEqual([
-    "provider create",
-    "provider destroy",
-    "provider create",
-    "provider destroy",
-  ]);
-  expect(log.filter((entry) => entry.includes("PUT") || entry.includes("DELETE"))).toEqual([]);
 });
 
 test("explicit OIDC options fail loudly on refusal, and static token / opt-outs take precedence", async () => {
@@ -626,15 +619,24 @@ test("explicit OIDC options fail loudly on refusal, and static token / opt-outs 
   expect(log.includes("provider create")).toBe(false);
   await abortable.close();
 
-  // Custom non-default cloud.url never implicitly sends GitHub OIDC tokens, but works when explicit.
+  // Explicit `cloud: { url }` opts in and allows custom cloud.url, including failing loudly if untrusted.
   log = [];
   oidcMode = "ok";
-  const customImplicit = await connect({ url: "https://custom.example.com" });
-  await (await customImplicit.sandboxes.create(base)).destroy();
-  await customImplicit.close();
-  expect(log.some((entry) => entry.includes("github-oidc"))).toBe(false);
+  const customCloudOption = await connect({ url: "https://custom.example.com" });
+  await (await customCloudOption.sandboxes.create(base)).destroy();
+  await customCloudOption.close();
+  expect(log[0]).toBe("github-oidc GET https://custom.example.com");
 
   log = [];
+  oidcMode = "not_trusted";
+  const customUntrusted = await connect({ url: "https://custom.example.com" });
+  const customUntrustedErr = await refusal(customUntrusted.sandboxes.create(base));
+  expect(customUntrustedErr.code).toBe("FORBIDDEN");
+  expect(customUntrustedErr.message).toContain("not trusted");
+  await customUntrusted.close();
+
+  log = [];
+  oidcMode = "ok";
 
   const customExplicit = await connect({
     url: "https://custom.example.com",
@@ -961,5 +963,86 @@ test("local SDK scripts fall back to beachside login session outside CI and warn
     ]);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("GitHub Actions OIDC requires explicit opt-in when cloud option is omitted, and activates with BEACHSIDE_CLOUD=1 or cloud: true", async () => {
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://oidc.github.test/token";
+  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "gh-req-token";
+
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls++;
+
+      return cloudFetch(input, init);
+    },
+    { preconnect: originalFetch.preconnect },
+  );
+
+  try {
+    // Omitted `cloud` with only GitHub Actions OIDC env vars must NOT request an OIDC token or contact Cloud.
+    const implicit = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+    });
+
+    await (await implicit.sandboxes.create(base)).destroy();
+    await implicit.close();
+    expect(fetchCalls).toBe(0);
+    expect(oidcExchanges).toBe(0);
+
+    // Explicit `cloud: false` stays disabled even when BEACHSIDE_CLOUD=1 is set.
+    process.env.BEACHSIDE_CLOUD = "1";
+
+    const forcedOff = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+      cloud: false,
+    });
+
+    await (await forcedOff.sandboxes.create(base)).destroy();
+    await forcedOff.close();
+    expect(fetchCalls).toBe(0);
+    expect(oidcExchanges).toBe(0);
+
+    // Explicit BEACHSIDE_CLOUD=1 opts in to GitHub Actions OIDC even with `cloud` omitted.
+    log = [];
+
+    const envOptIn = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+      tracing: false,
+    });
+
+    await (await envOptIn.sandboxes.create(base)).destroy();
+    await envOptIn.close();
+    expect(oidcExchanges).toBe(1);
+    expect(log[0]).toBe("github-oidc GET https://cloud.beachsidecompute.com");
+
+    // Explicit `cloud: true` opts in without BEACHSIDE_CLOUD.
+    delete process.env.BEACHSIDE_CLOUD;
+    log = [];
+    oidcExchanges = 0;
+
+    const boolOptIn = await Beachside.connect({
+      adapter,
+      config: {},
+      credentials: {},
+      cloud: true,
+      tracing: false,
+    });
+
+    await (await boolOptIn.sandboxes.create(base)).destroy();
+    await boolOptIn.close();
+    expect(oidcExchanges).toBe(1);
+    expect(log[0]).toBe("github-oidc GET https://cloud.beachsidecompute.com");
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

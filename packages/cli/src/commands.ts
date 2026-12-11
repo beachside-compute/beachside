@@ -891,6 +891,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
             ttlSeconds: request.lifetimeSeconds,
             network: request.network ?? profileNetwork(profile),
             explicit: explicitCreateTrace,
+            includeTraceParent: false,
           },
           (traceEnv) => runCreate(traceEnv),
         )
@@ -2210,6 +2211,7 @@ function cacheCapture(
               ttlSeconds: restoreRequest.lifetimeSeconds,
               network: restoreRequest.network ?? profileNetwork(caching.profile),
               explicit: explicitRestoreTrace,
+              includeTraceParent: false,
             },
             runRestore,
           )

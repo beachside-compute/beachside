@@ -1,4 +1,9 @@
-import { StateClient, describeRetry, type GitHubOidcTokenProvider } from "beachside/reporting";
+import {
+  StateClient,
+  describeRetry,
+  isBeachsideCloudEnvEnabled,
+  type GitHubOidcTokenProvider,
+} from "beachside/reporting";
 import {
   readToken,
   reportingOff,
@@ -78,7 +83,12 @@ export async function cloudStateClient(session: Session): Promise<StateClient | 
     auth = await resolveCloudAuth(session, { explicit: false });
   } catch (cause) {
     // Only swallow invalid BEACHSIDE_CLOUD_URL in implicit static mode; surface real OIDC/token errors.
-    if (cause instanceof CliError && cause.code === "USAGE" && !session.ctx.env.BEACHSIDE_ORG)
+    if (
+      cause instanceof CliError &&
+      cause.code === "USAGE" &&
+      !session.ctx.env.BEACHSIDE_ORG &&
+      !isBeachsideCloudEnvEnabled(session.ctx.env)
+    )
       return null;
 
     throw cause;

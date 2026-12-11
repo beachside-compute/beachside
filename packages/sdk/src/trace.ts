@@ -91,7 +91,8 @@ export type TraceEnv = {
   OTEL_EXPORTER_OTLP_HEADERS: string;
   OTEL_EXPORTER_OTLP_PROTOCOL: string;
   OTEL_SERVICE_NAME: string;
-  TRACEPARENT: string;
+  TRACEPARENT?: string;
+  OTEL_RESOURCE_ATTRIBUTES?: string;
 };
 
 function randomNonZeroHex(byteLength: number): string {
@@ -127,17 +128,42 @@ export function generateTraceParent(active?: string): string {
 /** Build the OTLP environment variables placed into a traced sandbox or command. */
 export function buildTraceEnv(
   ingestToken: string,
-  traceparent: string,
+  traceparent?: string,
   endpoint = DEFAULT_OTLP_ENDPOINT,
   serviceName = "beachside-sandbox",
+  sandboxId?: string,
 ): TraceEnv {
-  return {
+  const trimmedSandboxId = sandboxId?.trim();
+
+  const env: TraceEnv = {
     OTEL_EXPORTER_OTLP_ENDPOINT: endpoint,
     OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${ingestToken}`,
     OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
     OTEL_SERVICE_NAME: serviceName,
-    TRACEPARENT: traceparent,
   };
+
+  if (traceparent) env.TRACEPARENT = traceparent;
+
+  if (trimmedSandboxId) env.OTEL_RESOURCE_ATTRIBUTES = `beachside.sandbox.id=${trimmedSandboxId}`;
+
+  return env;
+}
+
+function mergeResourceAttributes(existing: string | undefined, addition: string): string {
+  const additionKey = addition.split("=", 1)[0]?.trim();
+
+  const entries = (existing ?? "")
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+
+  if (entries.length === 0) return addition;
+
+  if (additionKey && entries.some((entry) => entry.split("=", 1)[0]?.trim() === additionKey)) {
+    return entries.join(",");
+  }
+
+  return `${entries.join(",")},${addition}`;
 }
 
 /** True when the caller already supplied BYO OTLP destination or headers in their env. */
@@ -156,7 +182,8 @@ export function hasUserOtelEnv<V>(env: Readonly<Record<string, V>> | undefined):
  * Merge Beachside guest trace env with caller env. When Beachside owns the endpoint it always
  * sets `OTEL_EXPORTER_OTLP_PROTOCOL` to `"http/protobuf"` and clears any per-signal
  * `OTEL_EXPORTER_OTLP_TRACES_*` overrides that would shadow it, while preserving any
- * caller-specified `OTEL_SERVICE_NAME`.
+ * caller-specified `OTEL_SERVICE_NAME` and merging `OTEL_RESOURCE_ATTRIBUTES` without duplicating
+ * `beachside.sandbox.id`.
  */
 export function mergeTraceEnv<V>(
   callerEnv: Readonly<Record<string, V>> | undefined,
@@ -175,17 +202,35 @@ export function mergeTraceEnv<V>(
     Object.assign(merged, traceEnv, callerEnv);
     merged.OTEL_EXPORTER_OTLP_PROTOCOL = traceEnv.OTEL_EXPORTER_OTLP_PROTOCOL;
     delete merged.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL;
+  } else {
+    Object.assign(merged, callerEnv, traceEnv);
+    delete merged.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+    delete merged.OTEL_EXPORTER_OTLP_TRACES_HEADERS;
+    delete merged.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL;
 
-    return merged;
+    if (Object.hasOwn(callerEnv, "OTEL_SERVICE_NAME")) {
+      merged.OTEL_SERVICE_NAME = callerEnv.OTEL_SERVICE_NAME!;
+    }
   }
 
-  Object.assign(merged, callerEnv, traceEnv);
-  delete merged.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
-  delete merged.OTEL_EXPORTER_OTLP_TRACES_HEADERS;
-  delete merged.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL;
+  if (traceEnv.OTEL_RESOURCE_ATTRIBUTES) {
+    if (Object.hasOwn(callerEnv, "OTEL_RESOURCE_ATTRIBUTES")) {
+      const existing = callerEnv.OTEL_RESOURCE_ATTRIBUTES;
 
-  if (Object.hasOwn(callerEnv, "OTEL_SERVICE_NAME")) {
-    merged.OTEL_SERVICE_NAME = callerEnv.OTEL_SERVICE_NAME!;
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Generic caller env values may be strings or structured env descriptors; only string values can be comma-merged.
+      if (typeof existing === "string") {
+        merged.OTEL_RESOURCE_ATTRIBUTES = mergeResourceAttributes(
+          existing,
+          traceEnv.OTEL_RESOURCE_ATTRIBUTES,
+        );
+      } else if (existing === undefined) {
+        merged.OTEL_RESOURCE_ATTRIBUTES = traceEnv.OTEL_RESOURCE_ATTRIBUTES;
+      } else {
+        merged.OTEL_RESOURCE_ATTRIBUTES = existing;
+      }
+    } else {
+      merged.OTEL_RESOURCE_ATTRIBUTES = traceEnv.OTEL_RESOURCE_ATTRIBUTES;
+    }
   }
 
   return merged;

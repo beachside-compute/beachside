@@ -727,6 +727,15 @@ test("GitHub Actions OIDC never auto-sends tokens to custom BEACHSIDE_CLOUD_URL,
   expect(missingOidc.code).not.toBe(0);
   expect(missingOidc.stderr).toContain("BEACHSIDE_ORG");
 
+  // BEACHSIDE_CLOUD=1 in GitHub Actions without id-token: write fails loudly with an actionable hint.
+  const missingOidcInActions = await cli(["ls"], {
+    BEACHSIDE_CLOUD: "1",
+    GITHUB_ACTIONS: "true",
+  });
+
+  expect(missingOidcInActions.code).not.toBe(0);
+  expect(missingOidcInActions.stderr).toContain("id-token: write");
+
   // BEACHSIDE_CLOUD_REPORTING=0 skips OIDC completely.
   seen = [];
   oidcExchangeResult = "ok";
@@ -735,17 +744,18 @@ test("GitHub Actions OIDC never auto-sends tokens to custom BEACHSIDE_CLOUD_URL,
   expect(seen).toEqual([]);
 });
 
-test("GitHub Actions OIDC auto-detects implicitly against default Beachside Cloud URL and populates cloudStateTarget", async () => {
+test("GitHub Actions OIDC requires explicit opt-in (BEACHSIDE_CLOUD=1) against default Beachside Cloud URL and populates cloudStateTarget", async () => {
   await writeConfig({ org: null });
   const realFetch = globalThis.fetch;
 
-  const makeSession = () =>
+  const makeSession = (extraEnv: Record<string, string> = {}) =>
     new Session({
       env: {
         HOME: dir,
         BEACHSIDE_CONFIG: join(dir, "beachside.json"),
         ACTIONS_ID_TOKEN_REQUEST_URL: `${githubOidc.url.origin}/oidc`,
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidcRequestToken,
+        ...extraEnv,
       },
       cwd: dir,
       out: new Output(false, { stdout: () => undefined, stderr: () => undefined }),
@@ -754,8 +764,11 @@ test("GitHub Actions OIDC auto-detects implicitly against default Beachside Clou
       stdin: async function* () {},
     });
 
+  let fetchCalls = 0;
+
   globalThis.fetch = Object.assign(
     (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls++;
       const target = new URL(String(input));
 
       if (target.origin === "https://cloud.beachsidecompute.com")
@@ -767,8 +780,14 @@ test("GitHub Actions OIDC auto-detects implicitly against default Beachside Clou
   );
 
   try {
-    // Trusted workflow activates implicitly against default URL and sets cloudStateTarget.
-    const trusted = makeSession();
+    // Without explicit opt-in, ACTIONS_ID_TOKEN_REQUEST_URL alone does NOT request OIDC or contact Cloud.
+    const implicit = makeSession();
+    expect(await cloudStateClient(implicit)).toBeNull();
+    expect(await cloudStateTarget(implicit)).toBeUndefined();
+    expect(fetchCalls).toBe(0);
+
+    // With BEACHSIDE_CLOUD=1, trusted workflow exchanges OIDC against default URL and sets cloudStateTarget.
+    const trusted = makeSession({ BEACHSIDE_CLOUD: "1" });
     const client = await cloudStateClient(trusted);
     expect(client).not.toBeNull();
     expect(await cloudStateTarget(trusted)).toEqual({
@@ -776,11 +795,10 @@ test("GitHub Actions OIDC auto-detects implicitly against default Beachside Clou
       org: "org_one",
     });
 
-    // Untrusted workflow (403 workflow_not_trusted) silently falls back to null.
+    // Untrusted workflow with explicit BEACHSIDE_CLOUD=1 fails loudly.
     oidcExchangeResult = "not_trusted";
-    const untrusted = makeSession();
-    expect(await cloudStateClient(untrusted)).toBeNull();
-    expect(await cloudStateTarget(untrusted)).toBeUndefined();
+    const untrusted = makeSession({ BEACHSIDE_CLOUD: "1" });
+    await expect(cloudStateClient(untrusted)).rejects.toThrow(/not trusted/);
   } finally {
     globalThis.fetch = realFetch;
   }

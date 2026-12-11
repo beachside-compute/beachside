@@ -888,6 +888,17 @@ function defaultEnv(): Record<string, string | undefined> {
   );
 }
 
+const TRUTHY_ENV_VALUES = new Set(["1", "true", "on", "yes", "y"]);
+
+/** True when `BEACHSIDE_CLOUD` is explicitly enabled in the environment (`1`, `true`, `on`, `yes`, `y`). */
+export function isBeachsideCloudEnvEnabled(
+  env: Record<string, string | undefined> = defaultEnv(),
+): boolean {
+  const raw = env.BEACHSIDE_CLOUD?.trim().toLowerCase();
+
+  return Boolean(raw && TRUTHY_ENV_VALUES.has(raw));
+}
+
 /** True when GitHub Actions OIDC request variables are present in the environment. */
 export function isGitHubActionsOidcAvailable(
   env: Record<string, string | undefined> = defaultEnv(),

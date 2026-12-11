@@ -42,12 +42,12 @@ The CLI sends the session only to the address that issued it, and never prints i
 
 ### GitHub Actions OIDC (no stored secret)
 
-In GitHub Actions jobs with `permissions: { id-token: write }`, the CLI automatically exchanges the job's GitHub OIDC token for a short-lived Beachside Cloud workflow token (`bsw_…`) when the workflow is trusted under **GitHub Actions** on your org's Credentials page:
+In GitHub Actions jobs with `permissions: { id-token: write }`, set `BEACHSIDE_CLOUD: "1"` or `BEACHSIDE_ORG` (or configure `"state": { "kind": "cloud" }` in `beachside.json` / pass `--broker cloud`) to exchange the job's GitHub OIDC token for a short-lived Beachside Cloud workflow token (`bsw_…`) when the workflow is trusted under **GitHub Actions** on your org's Credentials page:
 
 - Sandboxes created by the job appear in your org's fleet with workflow and run provenance.
 - `beachside create --grant <integration>` uses your org's hosted broker, scoped strictly to the integrations approved on that workflow policy.
 - No `BEACHSIDE_TOKEN` secret or `beachside login` session is needed. If your repository is linked to more than one org, set `BEACHSIDE_ORG` to the org slug or id.
-- If the workflow is not trusted by Beachside Cloud (`workflow_not_trusted`), implicit auto-detection silently falls back to local state unless you explicitly set `BEACHSIDE_ORG`, `"state": { "kind": "cloud" }`, or `--broker cloud`. Implicit auto-detection only contacts the default Beachside Cloud origin; custom `BEACHSIDE_CLOUD_URL` hosts require explicit opt-in.
+- **Explicit opt-in only.** `permissions: { id-token: write }` alone never requests a GitHub OIDC token or contacts Beachside Cloud, so workflows that enable `id-token: write` for npm provenance, cosign, or cloud deploys are unaffected unless you opt in. Set `BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`, or `"state": { "kind": "cloud" }` to opt in for fleet state, traces, and grants; `--broker cloud` opts in for credential grants only (in the SDK: `BEACHSIDE_CLOUD=1`, `BEACHSIDE_ORG`, `cloud: true`, or `cloud: { ... }`). When opted in, an untrusted workflow fails loudly so misconfiguration is immediately visible.
 
 ### Static org API token
 
