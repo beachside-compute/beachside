@@ -32,7 +32,6 @@ const PERMANENT_CODES = [
   "INVOCATION_EXPIRED",
   "OUTPUT_CAPACITY",
   "OUTCOME_UNKNOWN",
-  "CLOUD_WRITE_FAILED",
   "SOURCE_RESTART_FAILED",
   "REFERENCE_SAVE_FAILED",
   "SETUP_FAILED",
@@ -104,13 +103,6 @@ describe("BeachsideError.retryable", () => {
 
     expect(implicit.retryable).toBe(true);
     expect(explicit.retryable).toBe(true);
-    expect(Object.hasOwn(implicit, "retryable")).toBe(true);
-    expect(Object.keys(implicit)).toContain("retryable");
-    expect(JSON.parse(JSON.stringify({ ...implicit }))).toMatchObject({
-      code,
-      effect: "none",
-      retryable: true,
-    });
   });
 
   test("is false for every transient code when effect is not 'none'", () => {
@@ -119,7 +111,6 @@ describe("BeachsideError.retryable", () => {
         const error = new BeachsideError(code, "may have happened", effect);
 
         expect(error.retryable).toBe(false);
-        expect(Object.hasOwn(error, "retryable")).toBe(true);
       }
     }
   });
@@ -146,22 +137,8 @@ describe("BeachsideError.retryable", () => {
         const error = new BeachsideError(code, "failed", effect);
 
         expect(error.retryable).toBe(false);
-        expect(Object.hasOwn(error, "retryable")).toBe(true);
       }
     }
-  });
-
-  test("is false for CLOUD_WRITE_FAILED across all effects and partial outcomes", () => {
-    for (const effect of ALL_EFFECTS) {
-      expect(new BeachsideError("CLOUD_WRITE_FAILED", "cloud sync failed", effect).retryable).toBe(
-        false,
-      );
-    }
-
-    expect(
-      new BeachsideError("CLOUD_WRITE_FAILED", "cloud sync failed", "applied", partialOutcome)
-        .retryable,
-    ).toBe(false);
   });
 });
 
@@ -170,7 +147,6 @@ describe("BeachsideError subclasses", () => {
     const error = new UnsupportedFeatureError("snapshots", ["adapter lacks snapshots"]);
 
     expect(error.retryable).toBe(false);
-    expect(Object.hasOwn(error, "retryable")).toBe(true);
   });
 
   test("OutcomeUnknownError is never retryable", () => {

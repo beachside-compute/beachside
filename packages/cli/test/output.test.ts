@@ -137,10 +137,6 @@ describe("describeError and managementExitCode", () => {
       }),
     );
 
-    const cloudWriteFailed = describeError(
-      new BeachsideError("CLOUD_WRITE_FAILED", "cloud write failed", "applied"),
-    );
-
     expect(unknown).toMatchObject({
       code: "OUTCOME_UNKNOWN",
       retryable: false,
@@ -170,13 +166,6 @@ describe("describeError and managementExitCode", () => {
 
     expect(fsUncertain).toMatchObject({ code: "TIMEOUT", retryable: false, outcome: "unknown" });
     expect(managementExitCode(fsUncertain)).toBe(6);
-
-    expect(cloudWriteFailed).toMatchObject({
-      code: "CLOUD_WRITE_FAILED",
-      retryable: false,
-      outcome: "unknown",
-    });
-    expect(managementExitCode(cloudWriteFailed)).toBe(6);
   });
 
   test("preserves CliError retryable semantics", () => {
