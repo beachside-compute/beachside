@@ -22,8 +22,9 @@
     "package:smoke": "bun run build:packages && bun run package:smoke:built",
     "changeset": "changeset",
     "version:packages": "changeset version",
-    "release:version": "bun run version:packages && bun run release:refresh-lock && bun run release:check-manifests",
+    "release:version": "bun run version:packages && bun run release:refresh-lock && bun run release:check-manifests && bun run release:check-deps",
     "release:check-manifests": "bun scripts/release.mjs check",
+    "release:check-deps": "bun scripts/check-release-deps.mjs",
     "release:refresh-lock": "bun scripts/refresh-workspace-lock.mjs",
     "release:fixture": "bun scripts/release-fixture.mjs",
     "release:bootstrap": "bun scripts/npm-bootstrap.mjs",
@@ -34,7 +35,7 @@
     "docs:check:built": "bun run --cwd apps/docs check && bun run --cwd apps/docs build && bun run --cwd apps/docs examples:test",
     "package:smoke:built": "bun packages/sdk-qualification/package-smoke.mjs",
     "build:built": "bun run --cwd apps/docs build",
-    "test:sdk:built": "bun test --parallel --timeout 30000 packages/adapter packages/provider-spi packages/providers packages/sdk packages/sdk-qualification packages/cli ./tools/ ./examples/ ./actions/"
+    "test:sdk:built": "bun test --parallel --timeout 30000 packages/adapter packages/provider-spi packages/providers packages/sdk packages/sdk-qualification packages/cli ./scripts/ ./tools/ ./examples/ ./actions/"
   },
   "devDependencies": {
     "@changesets/changelog-github": "1.0.0",

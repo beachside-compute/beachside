@@ -19,7 +19,7 @@ Beachside should let applications switch providers with changes concentrated in 
 
 Read the relevant package, nearby tests and docs before editing. Use tested examples for available behavior; proposals do not authorize new features.
 
-Keep changes focused. Preserve unrelated edits and coordinate shared files. Follow the linked contracts rather than duplicating architecture rules here.
+Keep changes focused. Preserve unrelated edits and coordinate shared files. Follow the linked contracts rather than duplicating architecture rules here. User-visible changes to packages listed in `scripts/release-packages.json` require a `.changeset/*.md` file (or the `no-changeset` PR label for internal-only changes).
 
 ## Validate and hand off
 
