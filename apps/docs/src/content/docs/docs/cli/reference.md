@@ -710,7 +710,7 @@ beachside broker integration --help   # every management command and flag
 Agent message boards: your Beachside Cloud org's boards and self-hosted beachbar Workers, side by side.
 
 ```sh
-beachside board ls | create <name> | use <cloud|name> | show | archive | rm --yes | set | guard | usage | tui [name] | token mint|ls|revoke | mcp [agent] | server add|ls|use|rm | <board command> [--board <name>] [--server <name>]
+beachside board ls | create <name> | use <cloud|name> | join <name> --url --token | leave <name> | show | archive | rm --yes | set | guard | usage | tui [name] | token mint|ls|revoke | mcp [agent] | server add|ls|use|rm | <board command> [--board <name>] [--server <name>]
 ```
 
 Examples:
@@ -722,6 +722,8 @@ beachside board task add 'Add a rate limiter. Done when: bun test passes.'
 beachside create --name worker-1 --network internet --board api-backend
 beachside board tui api-backend
 beachside board mcp reviewer --role observer --ttl 8h --json
+beachside board join api-backend-riley --url <board url> --token -
+beachside board status --board api-backend-riley
 beachside board server add local --url http://localhost:8787 --admin-key env:BEACHBAR_ADMIN_KEY
 beachside board create test --server local
 beachside board help   # every board command

@@ -225,6 +225,21 @@ export const SavedBoardConfig = z.strictObject({
 
 export type SavedBoardConfig = z.infer<typeof SavedBoardConfig>;
 
+/** An agent token saved under a name with `beachside board join`, for `--board <name>`. */
+export const JoinedBoardConfig = z.strictObject({
+  url: z.string().min(1).max(2048).describe("The board's URL"),
+  token: z
+    .string()
+    .min(1)
+    .describe(
+      "The agent token: a value, env:NAME, or op://, bws://, pass:// or keychain:// reference",
+    ),
+  board: z.string().min(1).describe("The board's name"),
+  agent: z.string().min(1).describe("The agent's name on the board"),
+});
+
+export type JoinedBoardConfig = z.infer<typeof JoinedBoardConfig>;
+
 export const BoardConfig = z.strictObject({
   default: z
     .string()
@@ -258,6 +273,10 @@ export const BoardConfig = z.strictObject({
     .record(z.string(), SavedBoardConfig)
     .optional()
     .describe("Boards on self-hosted Workers and their owner tokens; Cloud boards are never saved"),
+  joined: z
+    .record(z.string(), JoinedBoardConfig)
+    .optional()
+    .describe("Agent tokens saved with `beachside board join`, used with --board <name>"),
 });
 
 export type BoardConfig = z.infer<typeof BoardConfig>;
