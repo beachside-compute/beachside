@@ -2,6 +2,7 @@ import {
   DEFAULT_CLOUD_URL,
   boundedLabels,
   cloudCause,
+  cloudReportingDisabledReason,
   createGitHubOidcTokenProvider,
   isBeachsideCloudEnvEnabled,
   isGitHubActionsOidcAvailable,
@@ -11,6 +12,7 @@ import {
   sandboxUsage,
   StateClient,
   StateClientError,
+  type BuiltInTracer,
   type CloudRetryEvent,
   type GitHubOidcTokenProvider,
   type ObservedSandboxRecord,
@@ -22,6 +24,41 @@ import type { SandboxReference } from "@beachside/adapter";
 import { z } from "zod";
 import type { AdapterSandbox } from "./adapter-direct";
 import { internalMethod } from "./observability";
+
+/** Known Beachside Cloud sandbox metadata supplied by a caller (such as the CLI) to avoid `/fleet` re-scans. */
+export type KnownCloudSandbox = {
+  reference: SandboxReference;
+  /** Beachside Cloud sandbox id (`sbx_…`). */
+  cloudId?: string;
+  /** Client record ref (defaults to `name` or `cloudId`). */
+  ref?: string;
+  /** Sandbox name. */
+  name?: string;
+  /** True when the sandbox was created with user BYO OTel env. */
+  customOtel?: boolean;
+  /** True when tracing was disabled at sandbox creation. */
+  traceDisabled?: boolean;
+  /** Effective network policy of the sandbox. */
+  networkPolicy?: string;
+};
+
+/** Per-sandbox Cloud metadata passed to `sandboxes.get(reference, { cloud })`, or `false` to skip `/fleet` lookup. */
+export type SandboxCloudHint =
+  | false
+  | {
+      /** Beachside Cloud sandbox id (`sbx_…`). */
+      id?: string;
+      /** Client record ref. */
+      ref?: string;
+      /** Sandbox name. */
+      name?: string;
+      /** True when the sandbox was created with user BYO OTel env. */
+      customOtel?: boolean;
+      /** True when tracing was disabled at sandbox creation. */
+      traceDisabled?: boolean;
+      /** Effective network policy of the sandbox. */
+      networkPolicy?: string;
+    };
 
 /**
  * Beachside Cloud sync for SDK sandboxes. On with an org API token (`token`, else
@@ -65,6 +102,36 @@ export type CloudSyncOptions = {
   /** OTLP traces endpoint override; defaults to `BEACHSIDE_TRACES_URL`, then `https://otlp.beachside.sh/v1/traces`. */
   tracesUrl?: string;
   fetch?: typeof fetch;
+  /**
+   * Whether to register and sync sandbox lifecycle records with Beachside Cloud. Defaults to
+   * `true`; set `false` to disable Cloud state sync while keeping Cloud tracing active.
+   */
+  sync?: boolean;
+  /**
+   * Already-resolved Beachside Cloud `StateClient` (covering keychain, vault, OIDC, custom URL,
+   * headers, and fetch). Skips `beachside.json` and `BEACHSIDE_TOKEN` resolution.
+   */
+  client?: StateClient;
+  /**
+   * Process-level `BuiltInTracer` instance shared across SDK clients and host spans.
+   * Lifecycle (flush/dispose) remains owned by the caller.
+   */
+  tracer?: BuiltInTracer;
+  /**
+   * Pre-resolved org default trace setting (`true` / `false`), avoiding redundant
+   * `tokenInfo` / `orgSettings` calls when the caller already loaded org config.
+   */
+  orgTraceDefault?: boolean;
+  /**
+   * Known sandbox metadata so `sandboxes.get` can stamp `beachside.sandbox.id` and trace context
+   * without re-scanning `/fleet`.
+   */
+  knownSandboxes?: readonly KnownCloudSandbox[];
+  /**
+   * Whether the SDK automatically injects guest OTLP env vars on implicit create/restore/exec/process.
+   * Defaults to `true`. Set `false` when the host (such as the CLI) manages guest env itself.
+   */
+  autoGuestTrace?: boolean;
 };
 
 export type CloudPendingEvent = {
@@ -89,8 +156,6 @@ type Pending = {
 
 export type CloudRegistration = { id: string; ref: string; record: ObservedSandboxRecord };
 
-const offValues = ["0", "false", "off", "no", "n"];
-
 function isCI(env: Record<string, string | undefined>): boolean {
   return [
     env.CI,
@@ -105,6 +170,7 @@ function isCI(env: Record<string, string | undefined>): boolean {
 const EnvRefPattern = /^env:([A-Za-z_][A-Za-z0-9_]*)$/;
 
 const StoredCliConfig = z.looseObject({
+  trace: z.boolean().optional(),
   cloud: z
     .looseObject({
       url: z.string().min(1),
@@ -120,6 +186,7 @@ export type CliCloudSession = {
   url: string;
   token: string;
   org: string;
+  trace?: boolean;
 };
 
 const warnedCliSessionRefs = new Set<string>();
@@ -154,7 +221,9 @@ export async function readCliCloudSession(
 
   const cloudOption = option === undefined || option === true ? undefined : option;
 
-  if (offValues.includes(env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "")) return null;
+  if (cloudOption?.client) return null;
+
+  if (cloudReportingDisabledReason(env)) return null;
 
   if (cloudOption?.token || env.BEACHSIDE_TOKEN?.trim()) return null;
 
@@ -296,7 +365,12 @@ export async function readCliCloudSession(
 
   if (!stored.org) return null;
 
-  return { url: storedOrigin, token: resolvedToken, org: stored.org };
+  return {
+    url: storedOrigin,
+    token: resolvedToken,
+    org: stored.org,
+    ...(parsed.data.trace !== undefined && { trace: parsed.data.trace }),
+  };
 }
 
 function environment(): Record<string, string | undefined> {
@@ -374,11 +448,14 @@ type CachedTraceToken = {
 export class CloudSync {
   private readonly pending = new Map<string, Pending>();
   readonly tracked = new Map<string, Tracked>();
+  private readonly knownContexts = new Map<string, SandboxTraceContext>();
   private readonly traceTokens = new Map<string, CachedTraceToken>();
   private readonly lookupMisses = new Map<string, number>();
   private oidcState: "pending" | "active" | "disabled";
   private orgTraceDefault: boolean | undefined;
   private orgTraceFailureUntilMs = 0;
+  readonly syncEnabled: boolean;
+  readonly autoGuestTrace: boolean;
   /** The size and region the connection's config asks for; reported when the sandbox's own are unknown. */
   requested?: Requested;
 
@@ -391,13 +468,56 @@ export class CloudSync {
     readonly cloudUrl?: string,
     readonly tracesUrl?: string,
     private readonly loadTokenTraceDefault?: (signal?: AbortSignal) => Promise<boolean>,
+    options: { syncEnabled?: boolean; autoGuestTrace?: boolean; orgTraceDefault?: boolean } = {},
   ) {
     this.oidcState = oidc && !oidc.explicit ? "pending" : "active";
+    this.syncEnabled = options.syncEnabled !== false;
+    this.autoGuestTrace = options.autoGuestTrace !== false;
+    this.orgTraceDefault = options.orgTraceDefault;
+  }
+
+  /** Seed known sandbox metadata from a caller (e.g. CLI store) to avoid `/fleet` lookups on reopen. */
+  seedKnownSandbox(known: KnownCloudSandbox): void {
+    const key = identity(known.reference);
+
+    if (!key) return;
+
+    const traceContext: SandboxTraceContext | undefined =
+      known.customOtel !== undefined ||
+      known.traceDisabled !== undefined ||
+      known.networkPolicy !== undefined
+        ? {
+            ...(known.customOtel && { customOtel: true }),
+            ...(known.traceDisabled && { traceDisabled: true }),
+            ...(known.networkPolicy && { networkPolicy: known.networkPolicy }),
+          }
+        : undefined;
+
+    if (traceContext) this.knownContexts.set(key, traceContext);
+
+    if (known.cloudId) {
+      this.clearLookupMiss(key);
+      this.tracked.set(key, {
+        sync: this,
+        id: known.cloudId,
+        ref: known.ref ?? known.name ?? known.cloudId,
+        name: known.name ?? known.cloudId,
+        ...(traceContext && { traceContext }),
+      });
+    }
+  }
+
+  /** Known trace context seeded for a sandbox reference, even if it has no Cloud sandbox id. */
+  knownTraceContext(reference: SandboxReference | null): SandboxTraceContext | undefined {
+    const key = identity(reference);
+
+    return key ? this.knownContexts.get(key) : undefined;
   }
 
   /** Drop in-memory tracked sandbox references and cached trace tokens when the owning client closes. */
   clearTracked(): void {
     this.tracked.clear();
+    this.knownContexts.clear();
     this.traceTokens.clear();
     this.lookupMisses.clear();
   }
@@ -867,7 +987,77 @@ export function cloudSync(
   const cloudOption = option === undefined || option === true ? undefined : option;
   const env = environment();
 
-  if (offValues.includes(env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "")) return null;
+  if (cloudReportingDisabledReason(env)) return null;
+
+  const syncModeOptions = {
+    syncEnabled: cloudOption?.sync !== false,
+    autoGuestTrace: cloudOption?.autoGuestTrace !== false,
+    ...(cloudOption?.orgTraceDefault !== undefined && {
+      orgTraceDefault: cloudOption.orgTraceDefault,
+    }),
+  };
+
+  const seedKnown = (sync: CloudSync) => {
+    for (const known of cloudOption?.knownSandboxes ?? []) sync.seedKnownSandbox(known);
+
+    return sync;
+  };
+
+  const configuredTracesUrl = cloudOption?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
+
+  if (cloudOption?.client) {
+    const client = cloudOption.client;
+    const url = cloudOption.url ? cloudOrigin(cloudOption.url) : client.url;
+
+    let orgSettingsPromise: Promise<Awaited<ReturnType<StateClient["orgSettings"]>>> | undefined;
+    let orgSettingsFailure: { cause: unknown; untilMs: number } | undefined;
+
+    const loadOrgSettings = (callSignal?: AbortSignal) => {
+      if (callSignal?.aborted) {
+        return Promise.reject(
+          new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"),
+        );
+      }
+
+      if (!orgSettingsPromise) {
+        if (orgSettingsFailure && Date.now() < orgSettingsFailure.untilMs) {
+          return Promise.reject(orgSettingsFailure.cause);
+        }
+
+        orgSettingsFailure = undefined;
+
+        orgSettingsPromise = client.orgSettings().catch((cause) => {
+          orgSettingsPromise = undefined;
+
+          const interrupted =
+            signal?.aborted || (cause instanceof StateClientError && cause.code === "INTERRUPTED");
+
+          if (!interrupted) {
+            orgSettingsFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
+          }
+
+          throw cause;
+        });
+      }
+
+      return raceSignal(orgSettingsPromise, callSignal);
+    };
+
+    return seedKnown(
+      new CloudSync(
+        client,
+        provider,
+        cloudOption.onPending,
+        undefined,
+        cloudOption.onTraceWarning,
+        url,
+        configuredTracesUrl,
+        async (callSignal) => (await loadOrgSettings(callSignal)).body.trace !== false,
+        syncModeOptions,
+      ),
+    );
+  }
+
   const token = cloudOption?.token ?? env.BEACHSIDE_TOKEN;
 
   const validateRetryOptions = () => {
@@ -888,8 +1078,6 @@ export function cloudSync(
 
     return { retries, timeoutMs };
   };
-
-  const configuredTracesUrl = cloudOption?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
 
   if (token) {
     const { retries, timeoutMs } = validateRetryOptions();
@@ -940,15 +1128,18 @@ export function cloudSync(
       ...(signal && { signal }),
     });
 
-    return new CloudSync(
-      client,
-      provider,
-      cloudOption?.onPending,
-      undefined,
-      cloudOption?.onTraceWarning,
-      url,
-      configuredTracesUrl,
-      async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
+    return seedKnown(
+      new CloudSync(
+        client,
+        provider,
+        cloudOption?.onPending,
+        undefined,
+        cloudOption?.onTraceWarning,
+        url,
+        configuredTracesUrl,
+        async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
+        syncModeOptions,
+      ),
     );
   }
 
@@ -1000,15 +1191,18 @@ export function cloudSync(
       return raceSignal(orgSettingsPromise, callSignal);
     };
 
-    return new CloudSync(
-      client,
-      provider,
-      cloudOption?.onPending,
-      undefined,
-      cloudOption?.onTraceWarning,
-      cliSession.url,
-      configuredTracesUrl,
-      async (callSignal) => (await loadOrgSettings(callSignal)).body.trace !== false,
+    return seedKnown(
+      new CloudSync(
+        client,
+        provider,
+        cloudOption?.onPending,
+        undefined,
+        cloudOption?.onTraceWarning,
+        cliSession.url,
+        configuredTracesUrl,
+        async (callSignal) => (await loadOrgSettings(callSignal)).body.trace !== false,
+        syncModeOptions,
+      ),
     );
   }
 
@@ -1059,14 +1253,18 @@ export function cloudSync(
     ...(signal && { signal }),
   });
 
-  return new CloudSync(
-    client,
-    provider,
-    cloudOption?.onPending,
-    { provider: oidc, explicit },
-    cloudOption?.onTraceWarning,
-    url,
-    configuredTracesUrl,
+  return seedKnown(
+    new CloudSync(
+      client,
+      provider,
+      cloudOption?.onPending,
+      { provider: oidc, explicit },
+      cloudOption?.onTraceWarning,
+      url,
+      configuredTracesUrl,
+      undefined,
+      syncModeOptions,
+    ),
   );
 }
 
@@ -1104,7 +1302,11 @@ export function setSandboxTraceContext(box: AdapterSandbox, context: SandboxTrac
 }
 
 export function getSandboxTraceContext(box: AdapterSandbox): SandboxTraceContext | undefined {
-  return sandboxTraceContexts.get(box) ?? trackedEntry(box)?.traceContext;
+  return (
+    sandboxTraceContexts.get(box) ??
+    trackedEntry(box)?.traceContext ??
+    box.syncClient?.knownTraceContext(box.reference)
+  );
 }
 
 function canonicalReferenceScope(scope: SandboxReference["scope"]) {
@@ -1131,13 +1333,26 @@ export function trackSandbox(
   sync: CloudSync,
   registration: CloudRegistration,
 ): Tracked {
+  return seedTrackedSandbox(box, sync, {
+    id: registration.id,
+    ref: registration.ref,
+    name: registration.record.name,
+  });
+}
+
+/** Seed in-memory tracking for an existing Cloud sandbox without performing a Cloud state write. */
+export function seedTrackedSandbox(
+  box: AdapterSandbox,
+  sync: CloudSync,
+  info: { id: string; ref: string; name: string },
+): Tracked {
   const key = identity(box.reference);
 
   const entry: Tracked = {
     sync,
-    id: registration.id,
-    ref: registration.ref,
-    name: registration.record.name,
+    id: info.id,
+    ref: info.ref,
+    name: info.name,
   };
 
   if (key) {
@@ -1185,7 +1400,7 @@ export async function sandboxLifecycle(
 ): Promise<void> {
   const entry = trackedEntry(box);
 
-  if (!entry) return;
+  if (!entry || !entry.sync.syncEnabled) return;
 
   if (!entry.record) {
     const hydrated = await entry.sync.fetchRecord(entry.ref);
@@ -1240,7 +1455,8 @@ export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
   if (key) sync.tracked.delete(key);
   else trackedHandles.delete(box);
   entry.sync.evictTraceToken(entry.id);
-  await entry.sync.removed(entry.ref, entry.name);
+
+  if (entry.sync.syncEnabled) await entry.sync.removed(entry.ref, entry.name);
 }
 
 /** Register, create, confirm: `failed` when the provider refused, `unknown` when it may exist. */
@@ -1250,7 +1466,7 @@ export async function syncedCreate(
   signal: AbortSignal | undefined,
   create: (registration: CloudRegistration | null) => Promise<AdapterSandbox>,
 ): Promise<AdapterSandbox> {
-  if (!sync) return create(null);
+  if (!sync || !sync.syncEnabled) return create(null);
 
   // An abandoned create leaves no record behind.
   if (signal?.aborted)

@@ -3,17 +3,9 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
-import { DEFAULT_OTLP_ENDPOINT } from "beachside/reporting";
+import { DEFAULT_OTLP_ENDPOINT, disableTraceEnv, resolveTracePolicy } from "beachside/reporting";
 import { z } from "zod";
-import type { LoadedConfig } from "../src/config";
-import type { OrgConfigState } from "../src/org-config";
-import {
-  disableTraceEnv,
-  prepareTraceEnv,
-  resolveTraceSetting,
-  resolveTraceStatus,
-  shouldTrace,
-} from "../src/trace";
+import { prepareTraceEnv, resolveTraceStatus, shouldTrace } from "../src/trace";
 import { Session } from "../src/session";
 import { Output } from "../src/output";
 import { defaultPushDir, scripts } from "../src/transfer";
@@ -41,6 +33,7 @@ let mintStatus = 201;
 let mintHandler: ((callIndex: number, body: MintRequestBody) => Response | null) | null = null;
 let orgTraceDefault: boolean | null = null;
 let mintCalls: { path: string; auth: string | null; body: unknown }[] = [];
+let fleetCalls: string[] = [];
 const stateRecords = new Map<string, { id: string; record: unknown; version: string }>();
 let stateVersion = 0;
 
@@ -105,6 +98,12 @@ beforeAll(async () => {
             createdAt: null,
           },
         });
+
+      if (pathname === "/api/orgs/org_trace/fleet") {
+        fleetCalls.push(request.url);
+
+        return Response.json({ sandboxes: [], total: 0, pageSize: 100, nextCursor: null });
+      }
 
       if (pathname === "/api/orgs/org_trace/traces/tokens" && request.method === "POST") {
         mintCalls.push({ path: pathname, auth, body });
@@ -194,6 +193,7 @@ beforeEach(async () => {
   mintHandler = null;
   orgTraceDefault = null;
   mintCalls = [];
+  fleetCalls = [];
   stateRecords.clear();
 });
 
@@ -276,88 +276,79 @@ async function runCli(
   return { stdout, stderr, exitCode };
 }
 
-test("resolveTraceSetting enforces flag > env > profile > beachside.json > org default (default-on when signed in) > false", () => {
-  const config = (trace?: boolean): LoadedConfig => ({
-    path: "/tmp/beachside.json",
-    dir: "/tmp",
-    exists: true,
-    value: trace === undefined ? {} : { trace },
-  });
-
-  const org = (trace: boolean | null | undefined): OrgConfigState => ({
-    status: "loaded",
-    source: "remote",
-    orgId: "org_1",
-    url: "https://cloud.example.test",
-    fetchedAt: new Date().toISOString(),
-    bundle: {
-      orgId: "org_1",
-      profiles: {},
-      setups: {},
-      env: {},
-      settings: {
-        version: 1,
-        body: { defaultProfile: null, maxSandboxes: null, trace },
-        note: null,
-        createdBy: null,
-        createdAt: null,
-      },
-    },
-  });
-
+test("resolveTracePolicy enforces flag > env > profile > beachside.json > org default (default-on when signed in) > false", () => {
   // Signed-out defaults to false; signed-in with unset org default defaults to true; org false opts out.
-  expect(resolveTraceSetting({ config: config() })).toBe(false);
-  expect(resolveTraceSetting({ config: config(), org: org(null) })).toBe(true);
-  expect(resolveTraceSetting({ config: config(), org: org(false) })).toBe(false);
-  expect(resolveTraceSetting({ config: config(), org: org(true) })).toBe(true);
-  expect(resolveTraceSetting({ config: config(false), org: org(true) })).toBe(false);
-  expect(resolveTraceSetting({ config: config(true), org: org(false) })).toBe(true);
+  expect(resolveTracePolicy({}).enabled).toBe(false);
+  expect(resolveTracePolicy({ signedIn: true, orgDefault: null }).enabled).toBe(true);
+  expect(resolveTracePolicy({ signedIn: true, orgDefault: false }).enabled).toBe(false);
+  expect(resolveTracePolicy({ signedIn: true, orgDefault: true }).enabled).toBe(true);
+  expect(resolveTracePolicy({ signedIn: true, configTrace: false, orgDefault: true }).enabled).toBe(
+    false,
+  );
+  expect(resolveTracePolicy({ signedIn: true, configTrace: true, orgDefault: false }).enabled).toBe(
+    true,
+  );
   expect(
-    resolveTraceSetting({ profile: { trace: false }, config: config(true), org: org(true) }),
+    resolveTracePolicy({
+      signedIn: true,
+      profileTrace: false,
+      configTrace: true,
+      orgDefault: true,
+    }).enabled,
   ).toBe(false);
   expect(
-    resolveTraceSetting({ profile: { trace: true }, config: config(false), org: org(false) }),
+    resolveTracePolicy({
+      signedIn: true,
+      profileTrace: true,
+      configTrace: false,
+      orgDefault: false,
+    }).enabled,
   ).toBe(true);
   expect(
-    resolveTraceSetting({
+    resolveTracePolicy({
+      signedIn: true,
       env: { BEACHSIDE_TRACES: "1" },
-      profile: { trace: false },
-      config: config(false),
-      org: org(false),
-    }),
+      profileTrace: false,
+      configTrace: false,
+      orgDefault: false,
+    }).enabled,
   ).toBe(true);
   expect(
-    resolveTraceSetting({
+    resolveTracePolicy({
+      signedIn: true,
       env: { BEACHSIDE_TRACES: "0" },
-      profile: { trace: true },
-      config: config(true),
-      org: org(true),
-    }),
+      profileTrace: true,
+      configTrace: true,
+      orgDefault: true,
+    }).enabled,
   ).toBe(false);
   expect(
-    resolveTraceSetting({
+    resolveTracePolicy({
+      signedIn: true,
       flag: false,
       env: { BEACHSIDE_TRACES: "1" },
-      profile: { trace: true },
-      config: config(true),
-      org: org(true),
-    }),
+      profileTrace: true,
+      configTrace: true,
+      orgDefault: true,
+    }).enabled,
   ).toBe(false);
   expect(
-    resolveTraceSetting({
+    resolveTracePolicy({
+      signedIn: true,
       flag: false,
-      profile: { trace: true },
-      config: config(true),
-      org: org(true),
-    }),
+      profileTrace: true,
+      configTrace: true,
+      orgDefault: true,
+    }).enabled,
   ).toBe(false);
   expect(
-    resolveTraceSetting({
+    resolveTracePolicy({
+      signedIn: true,
       flag: true,
-      profile: { trace: false },
-      config: config(false),
-      org: org(false),
-    }),
+      profileTrace: false,
+      configTrace: false,
+      orgDefault: false,
+    }).enabled,
   ).toBe(true);
 });
 
@@ -2268,4 +2259,34 @@ test("cp and push trace by default on RecordCache hits when signed in", async ()
   const pushed = await runCli(["push", "cached-cp-box", pushDir], configPath);
   expect({ exitCode: pushed.exitCode, stderr: pushed.stderr }).toMatchObject({ exitCode: 0 });
   expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+});
+
+test("CLI create/exec/rm never write duplicate sdk-<rand> records or re-scan /fleet on reopen", async () => {
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    ["create", "--name", "no-dup-box", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+  // Only the CLI's own sandbox record should exist (no duplicate sdk-<rand> record from SDK CloudSync).
+  const sandboxRecords = [...stateRecords.entries()].filter(([key]) => key.startsWith("sandbox:"));
+  expect(sandboxRecords).toHaveLength(1);
+  expect(z.object({ name: z.string() }).parse(sandboxRecords[0]![1].record).name).toBe(
+    "no-dup-box",
+  );
+
+  fleetCalls = [];
+
+  const executed = await runCli(["exec", "no-dup-box", "--", "sh", "-c", "printf ok"], configPath);
+
+  expect(executed.exitCode).toBe(0);
+  expect(executed.stdout).toBe("ok");
+  expect(fleetCalls).toEqual([]);
+
+  const removed = await runCli(["rm", "no-dup-box"], configPath);
+  expect(removed.exitCode).toBe(0);
+  expect(fleetCalls).toEqual([]);
+  expect([...stateRecords.keys()].filter((key) => key.startsWith("sandbox:"))).toEqual([]);
 });

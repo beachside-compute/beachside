@@ -6,12 +6,9 @@ import {
   TracerProvider,
 } from "@opentelemetry/sdk-trace";
 import * as publicSdk from "./index";
+import * as reportingSdk from "./reporting";
 import { Beachside, Image, diagnosticContext } from "./index";
-import {
-  noteBuiltInRootSandboxId,
-  runWithBuiltInRootSpan,
-  updateBuiltInRootToken,
-} from "./reporting";
+import { StateClient } from "./reporting";
 import {
   BuiltInTracer,
   DEFAULT_OTLP_TRACES_URL,
@@ -1130,28 +1127,20 @@ test("BuiltInTracer invalidates cached resolveToken on HTTP 401 and ignores post
   expect(process.listenerCount("beforeExit")).toBe(beforeDispose);
 });
 
-test("runWithBuiltInRootSpan nests child calls on the same traceId instead of starting a second root", async () => {
+test("BuiltInTracer.runSpan nests child calls on the same traceId instead of starting a second root", async () => {
   const otlp = createOtlpStub();
 
-  await runWithBuiltInRootSpan(
-    {
-      name: "beachside.cli.run",
-      token: "bsi_outer",
-      url: "http://127.0.0.1:4318/v1/traces",
-      fetch: otlp.fetchStub,
-    },
-    async () => {
-      await runWithBuiltInRootSpan(
-        {
-          name: "beachside.cli.create",
-          token: "bsi_inner",
-          url: "http://127.0.0.1:4318/v1/traces",
-          fetch: otlp.fetchStub,
-        },
-        async () => {},
-      );
-    },
-  );
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_outer",
+    fetch: otlp.fetchStub,
+  });
+
+  await tracer.runSpan("beachside.cli.run", {}, async () => {
+    await tracer.runSpan("beachside.cli.create", {}, async () => {});
+  });
+
+  tracer.dispose();
 
   const spans = otlp.allSpans();
   const outer = spans.find((s) => s.name === "beachside.cli.run");
@@ -1521,43 +1510,29 @@ test("external global OTel TracerProvider emits one-time warning when deferring 
   await provider.shutdown();
 });
 
-test("noteBuiltInRootSandboxId stamps root, child, and queued spans, and updateBuiltInRootToken updates export bearer", async () => {
+test("BuiltInTracer.stampSandboxId stamps open root, child, and queued spans, and setToken updates export bearer", async () => {
   const otlp = createOtlpStub();
   const sandboxId = "sbx_00000000000000000042";
 
-  await runWithBuiltInRootSpan(
-    {
-      name: "beachside.cli.run",
-      token: "bsi_initial_unscoped",
-      url: "http://127.0.0.1:4318/v1/traces",
-      serviceName: "beachside-cli",
-      fetch: otlp.fetchStub,
-    },
-    async () => {
-      // An early child span ends before the sandbox id is known.
-      await runWithBuiltInRootSpan(
-        {
-          name: "beachside.cli.early",
-          token: "bsi_initial_unscoped",
-          serviceName: "beachside-cli",
-        },
-        async () => {},
-      );
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_initial_unscoped",
+    serviceName: "beachside-cli",
+    fetch: otlp.fetchStub,
+  });
 
-      // Inside a nested child span, stamp sandbox id and update the root token.
-      await runWithBuiltInRootSpan(
-        {
-          name: "beachside.cli.create",
-          token: "bsi_initial_unscoped",
-          serviceName: "beachside-cli",
-        },
-        async () => {
-          noteBuiltInRootSandboxId(sandboxId);
-          updateBuiltInRootToken("bsi_scoped_sandbox_token");
-        },
-      );
-    },
-  );
+  await tracer.runSpan("beachside.cli.run", {}, async () => {
+    // An early child span ends before the sandbox id is known.
+    await tracer.runSpan("beachside.cli.early", {}, async () => {});
+
+    // Inside a nested child span, stamp sandbox id and update the tracer token.
+    await tracer.runSpan("beachside.cli.create", {}, async () => {
+      tracer.stampSandboxId(sandboxId);
+      tracer.setToken("bsi_scoped_sandbox_token");
+    });
+  });
+
+  tracer.dispose();
 
   expect(otlp.requests.length).toBeGreaterThanOrEqual(1);
   expect(otlp.requests[0]!.headers.get("authorization")).toBe("Bearer bsi_scoped_sandbox_token");
@@ -1575,7 +1550,7 @@ test("noteBuiltInRootSandboxId stamps root, child, and queued spans, and updateB
   expect(attrValue(createSpan!, "beachside.sandbox.id")).toBe(sandboxId);
 });
 
-test("runWithBuiltInRootSpan bounds exit flush instead of stalling for the full export timeout", async () => {
+test("BuiltInTracer.runSpan bounds exit flush instead of stalling for the full export timeout", async () => {
   const stalledFetch: typeof fetch = Object.assign(
     (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
       new Promise((_resolve, reject) => {
@@ -1584,28 +1559,103 @@ test("runWithBuiltInRootSpan bounds exit flush instead of stalling for the full 
     { preconnect: () => {} },
   );
 
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_static",
+    fetch: stalledFetch,
+  });
+
   const started = performance.now();
 
-  await runWithBuiltInRootSpan(
-    {
-      name: "beachside.cli.exec",
-      token: "bsi_static",
-      url: "http://127.0.0.1:4318/v1/traces",
-      fetch: stalledFetch,
-      flushTimeoutMs: 100,
-    },
-    async () => "ok",
-  );
+  await tracer.runSpan("beachside.cli.exec", { flushTimeoutMs: 100 }, async () => "ok");
 
   const elapsedMs = performance.now() - started;
 
+  tracer.dispose();
   expect(elapsedMs).toBeLessThan(1000);
 });
 
-test("CLI root-span helpers live on beachside/reporting, not the main public beachside entry", () => {
+test("BuiltInTracer lives on beachside/reporting, not main entry, and legacy ALS side-channel helpers are removed", () => {
+  expect("BuiltInTracer" in publicSdk).toBe(false);
+  expect("BuiltInTracer" in reportingSdk).toBe(true);
   expect("runWithBuiltInRootSpan" in publicSdk).toBe(false);
   expect("noteBuiltInRootSandboxId" in publicSdk).toBe(false);
   expect("updateBuiltInRootToken" in publicSdk).toBe(false);
+  expect("runWithBuiltInRootSpan" in reportingSdk).toBe(false);
+  expect("noteBuiltInRootSandboxId" in reportingSdk).toBe(false);
+  expect("updateBuiltInRootToken" in reportingSdk).toBe(false);
+});
+
+test("injected process-level BuiltInTracer spans multiple clients without disposing on client.close() and honors requireParentSpan", async () => {
+  const otlp = createOtlpStub();
+
+  const tracer = new BuiltInTracer({
+    url: "http://127.0.0.1:4318/v1/traces",
+    token: "bsi_shared_process_token",
+    serviceName: "beachside-cli",
+    requireParentSpan: true,
+    fetch: otlp.fetchStub,
+  });
+
+  const stateClient = new StateClient({
+    url: "https://cloud.beachsidecompute.com",
+    org: "org_shared",
+    token: () => "bst_unused_when_sync_false",
+    fetch: otlp.fetchStub,
+  });
+
+  const client1 = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      sync: false,
+      client: stateClient,
+      tracer,
+      tracesUrl: "http://127.0.0.1:4318/v1/traces",
+      autoGuestTrace: false,
+    },
+  });
+
+  // Outside a parent span, requireParentSpan: true suppresses SDK span recording.
+  await client1.capabilities();
+  await client1.close();
+  expect(otlp.allSpans()).toHaveLength(0);
+
+  // Closing client1 must NOT dispose the caller-owned process-level tracer.
+  const client2 = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      sync: false,
+      client: stateClient,
+      tracer,
+      tracesUrl: "http://127.0.0.1:4318/v1/traces",
+      autoGuestTrace: false,
+    },
+  });
+
+  await tracer.runSpan(
+    "beachside.cli.multi",
+    { sandboxId: "sbx_00000000000000000099" },
+    async () => {
+      await client2.capabilities();
+    },
+  );
+
+  await client2.close();
+  tracer.dispose();
+
+  const spans = otlp.allSpans();
+  const root = spans.find((s) => s.name === "beachside.cli.multi");
+  const child = spans.find((s) => s.name === "beachside.capabilities");
+
+  expect(root).toBeDefined();
+  expect(child).toBeDefined();
+  expect(child!.traceId).toBe(root!.traceId);
+  expect(child!.parentSpanId).toBe(root!.spanId);
+  expect(attrValue(child!, "beachside.sandbox.id")).toBe("sbx_00000000000000000099");
 });
 
 test("sandboxes.with exposes box.traceId and diagnosticContext() surfaces active and error traceId", async () => {

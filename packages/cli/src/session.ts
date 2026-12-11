@@ -1,4 +1,5 @@
-import type { BeachsideClient, SandboxHandle } from "beachside";
+import type { BeachsideClient, ConnectOptions, SandboxHandle } from "beachside";
+import { BuiltInTracer, resolveTraceEndpoints, type StateClient } from "beachside/reporting";
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
 import { cloudStateTarget } from "./cloud-auth";
 import { cloudStateClient, requireCloudStateClient } from "./cloud-state";
@@ -39,6 +40,16 @@ export type Context = {
   createsConfig?: boolean;
 };
 
+export type ActiveCliTrace = {
+  spanName: string;
+  token: string;
+  baseEndpoint: string;
+  ttlSeconds: number;
+  traceparent: string;
+  sandboxId?: string;
+  tokenSandboxId?: string;
+};
+
 /** Lazily loaded configuration, store and provider connections for one invocation. */
 export class Session {
   readonly usedProviders = new Set<string>();
@@ -46,8 +57,12 @@ export class Session {
   private opened: BeachsideClient<true>[] = [];
   private readonly secrets: SecretReader;
   private stateStore?: Promise<StateStore>;
+  private resolvedCloudClient?: Promise<StateClient | null>;
+  private processTracer?: BuiltInTracer;
   private orgConfigState?: Promise<OrgConfigState>;
   private readonly noted = new Set<string>();
+  /** Active CLI root trace metadata for this invocation (replaces AsyncLocalStorage). */
+  activeTrace?: ActiveCliTrace;
 
   constructor(readonly ctx: Context) {
     this.secrets = new SecretReader(ctx.env, ctx.signal);
@@ -58,6 +73,38 @@ export class Session {
     if (this.noted.has(key)) return;
     this.noted.add(key);
     this.ctx.out.note(message);
+  }
+
+  /** Process-level `BuiltInTracer` shared across CLI root spans and all SDK clients in this invocation. */
+  tracer(tracesUrl: string): BuiltInTracer {
+    this.processTracer ??= new BuiltInTracer({
+      url: tracesUrl,
+      serviceName: "beachside-cli",
+      requireParentSpan: true,
+    });
+
+    return this.processTracer;
+  }
+
+  /** Stamp `beachside.sandbox.id` onto active/queued spans on this session's shared tracer. */
+  noteTraceSandboxId(sandboxId: string | undefined): void {
+    if (!sandboxId) return;
+
+    if (this.activeTrace && !this.activeTrace.sandboxId) {
+      this.activeTrace.sandboxId = sandboxId;
+    }
+
+    this.processTracer?.stampSandboxId(sandboxId);
+  }
+
+  /** Resolved Beachside Cloud `StateClient` for this invocation, cached once resolved. */
+  cloudClient(): Promise<StateClient | null> {
+    this.resolvedCloudClient ??= cloudStateClient(this).catch((cause: unknown) => {
+      this.resolvedCloudClient = undefined;
+      throw cause;
+    });
+
+    return this.resolvedCloudClient;
   }
 
   /** Org config loaded once per invocation (from cache, Beachside Cloud, or `--offline` pull). */
@@ -96,7 +143,7 @@ export class Session {
     if (loaded.value.state?.kind === "cloud")
       return new CloudStateStore(await requireCloudStateClient(this), await this.recordCache());
 
-    const client = await cloudStateClient(this);
+    const client = await this.cloudClient();
 
     return client
       ? new CloudStateStore(client, await this.recordCache())
@@ -235,10 +282,42 @@ export class Session {
     return resolved;
   }
 
+  private async connectOptions(): Promise<ConnectOptions> {
+    const { flags, env } = this.ctx;
+
+    if (flags.stateDir || env.BEACHSIDE_STATE_DIR || flags.offline) return { cloud: false };
+
+    const loaded = await this.config();
+
+    if (loaded.value.state?.kind === "fs") return { cloud: false };
+
+    const client = await this.cloudClient().catch(() => null);
+
+    if (!client) return { cloud: false };
+
+    const endpoints = resolveTraceEndpoints({
+      tracesUrl: env.BEACHSIDE_TRACES_URL,
+      cloudUrl: client.url,
+    });
+
+    const tracer = endpoints ? this.tracer(endpoints.tracesUrl) : undefined;
+
+    return {
+      cloud: {
+        sync: false,
+        client,
+        ...(tracer && { tracer }),
+        ...(endpoints && { tracesUrl: endpoints.tracesUrl }),
+        autoGuestTrace: false,
+      },
+    };
+  }
+
   async connect(profile: ResolvedProfile): Promise<BeachsideClient<true>> {
     const official = descriptor(profile.provider);
     this.usedProviders.add(official?.module === profile.module ? official.id : "custom");
-    const client = await connect(profile, this.ctx.cwd, this.ctx.env, this.secrets);
+    const options = await this.connectOptions();
+    const client = await connect(profile, this.ctx.cwd, this.ctx.env, this.secrets, options);
     this.opened.push(client);
 
     return client;
@@ -258,10 +337,26 @@ export class Session {
     const connected =
       client ?? (await this.connect(await this.profileNamed(record.profile, record.provider)));
 
-    return connected.sandboxes.get(record.reference, { signal: this.ctx.signal });
+    return connected.sandboxes.get(record.reference, {
+      signal: this.ctx.signal,
+      cloud: record.cloudId
+        ? {
+            id: record.cloudId,
+            ref: record.id ?? record.name,
+            name: record.name,
+            ...(record.customOtel && { customOtel: true }),
+          }
+        : false,
+    });
   }
 
   async close(): Promise<void> {
     await Promise.allSettled(this.opened.splice(0).map((client) => client.close()));
+
+    if (this.processTracer) {
+      await this.processTracer.flushBounded(500);
+      this.processTracer.dispose();
+      this.processTracer = undefined;
+    }
   }
 }

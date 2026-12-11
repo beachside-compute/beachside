@@ -4,20 +4,33 @@ import { clampTraceTtlSeconds } from "./trace";
 export {
   DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
+  applyGuestTraceEnv,
   buildTraceEnv,
   clampTraceTtlSeconds,
+  cloudReportingDisabledReason,
+  disableTraceEnv,
+  formatTraceStatus,
+  formatTraceUrl,
   generateTraceParent,
   hasUserOtelEnv,
   mergeTraceEnv,
+  parseTraceEnvValue,
   resolveTraceEndpoints,
+  resolveTracePolicy,
   restrictedNetworkWarning,
   type TraceEnv,
+  type TracePolicyDecision,
+  type TracePolicyInput,
+  type TracePolicySource,
+  type TraceStatus,
 } from "./trace";
 
 export {
-  noteBuiltInRootSandboxId,
-  runWithBuiltInRootSpan,
-  updateBuiltInRootToken,
+  BuiltInTracer,
+  DEFAULT_OTLP_TRACES_URL,
+  type BuiltInSpanRunOptions,
+  type BuiltInTracerOptions,
+  type ResolvedBuiltInToken,
 } from "./builtin-tracer";
 
 /** Maximum serialized byte length Beachside Cloud accepts for a state record payload (64 KiB). */
@@ -635,6 +648,11 @@ export class StateClient {
 
   constructor(private readonly options: StateClientOptions) {
     this.policy = { ...DEFAULT_RETRY_POLICY, ...options.retry };
+  }
+
+  /** The Beachside Cloud origin this client talks to. */
+  get url(): string {
+    return this.options.url;
   }
 
   /** The org's id; a failed lookup is asked again by the next call. */

@@ -1,16 +1,26 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { defineAdapter, sandboxReference } from "@beachside/adapter";
 import { Beachside, Image } from "./index";
 import { BuiltInTracer } from "./builtin-tracer";
+import { readCliCloudSession } from "./cloud-sync";
+import { StateClient } from "./reporting";
 import {
   DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
+  applyGuestTraceEnv,
   buildTraceEnv,
   clampTraceTtlSeconds,
+  disableTraceEnv,
+  formatTraceStatus,
+  formatTraceUrl,
   generateTraceParent,
   mergeTraceEnv,
   resolveTraceEndpoints,
+  resolveTracePolicy,
   restrictedNetworkWarning,
 } from "./trace";
 
@@ -100,6 +110,9 @@ function makeAdapter(
             }),
             state: "running" as const,
           };
+        },
+        async destroy() {
+          return { computeStopped: true, retainedResources: [] };
         },
         async reopen(reference) {
           return {
@@ -1434,5 +1447,352 @@ test("snapshot.restore skips resolveTraceEnv when restore env is unsupported", a
     } finally {
       await client.close();
     }
+  }
+});
+
+test("resolveTracePolicy enforces unified precedence and status formatting for SDK and CLI", () => {
+  // Local state store beats everything.
+  expect(
+    resolveTracePolicy({
+      localState: true,
+      flag: true,
+      env: { BEACHSIDE_TRACES: "1" },
+      signedIn: true,
+    }),
+  ).toMatchObject({ enabled: false, source: "local_state", reason: "local state store" });
+
+  // Reporting off beats flag and env.
+  expect(
+    resolveTracePolicy({
+      env: { BEACHSIDE_CLOUD_REPORTING: "0", BEACHSIDE_TRACES: "1" },
+      flag: true,
+      signedIn: true,
+    }),
+  ).toMatchObject({
+    enabled: false,
+    source: "reporting_off",
+    reason: "BEACHSIDE_CLOUD_REPORTING=0",
+  });
+
+  expect(
+    resolveTracePolicy({
+      configReporting: false,
+      flag: true,
+      signedIn: true,
+    }),
+  ).toMatchObject({ enabled: false, source: "reporting_off", reason: "cloud.reporting=false" });
+
+  // flag > env > profile > config > orgDefault > signed_out.
+  expect(
+    resolveTracePolicy({
+      flag: false,
+      env: { BEACHSIDE_TRACES: "1" },
+      profileTrace: true,
+      configTrace: true,
+      orgDefault: true,
+      signedIn: true,
+    }),
+  ).toMatchObject({ enabled: false, explicit: false, source: "flag", reason: "--no-trace" });
+
+  expect(
+    resolveTracePolicy({
+      env: { BEACHSIDE_TRACES: "1" },
+      profileTrace: false,
+      configTrace: false,
+      orgDefault: false,
+      signedIn: true,
+    }),
+  ).toMatchObject({ enabled: true, explicit: true, source: "env", reason: "BEACHSIDE_TRACES" });
+
+  expect(
+    resolveTracePolicy({
+      profileTrace: false,
+      profileName: "dev",
+      configTrace: true,
+      orgDefault: true,
+      signedIn: true,
+    }),
+  ).toMatchObject({ enabled: false, source: "profile", reason: "profile dev" });
+
+  expect(
+    resolveTracePolicy({
+      configTrace: false,
+      orgDefault: true,
+      signedIn: true,
+    }),
+  ).toMatchObject({ enabled: false, source: "config", reason: "beachside.json" });
+
+  expect(
+    resolveTracePolicy({
+      orgDefault: null,
+      signedIn: true,
+      userOtelEnv: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo.example" },
+    }),
+  ).toMatchObject({
+    enabled: true,
+    explicit: false,
+    source: "org_default",
+    customOtelBackoff: true,
+    endpoint: `${DEFAULT_OTLP_ENDPOINT}/v1/traces`,
+    host: "otlp.beachside.sh",
+  });
+
+  // Explicit tracing does not back off for BYO OTel env.
+  expect(
+    resolveTracePolicy({
+      flag: true,
+      signedIn: true,
+      userOtelEnv: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo.example" },
+    }),
+  ).toMatchObject({ enabled: true, explicit: true, customOtelBackoff: false });
+
+  expect(formatTraceUrl("https://cloud.beachsidecompute.com/", "my-org", "abc123")).toBe(
+    "https://cloud.beachsidecompute.com/my-org/operations/traces/abc123",
+  );
+
+  expect(
+    formatTraceStatus(
+      {
+        enabled: true,
+        source: "org_default",
+        reason: "org default",
+        endpoint: `${DEFAULT_OTLP_ENDPOINT}/v1/traces`,
+        host: "otlp.beachside.sh",
+        reachable: true,
+      },
+      "doctor",
+    ),
+  ).toBe("traces       on (org default) · otlp.beachside.sh (reachable)");
+
+  expect(disableTraceEnv({ KEEP: "1", OTEL_EXPORTER_OTLP_ENDPOINT: "https://old" })).toEqual({
+    KEEP: "1",
+    OTEL_SDK_DISABLED: "true",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_HEADERS: "",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
+    TRACEPARENT: "",
+  });
+
+  const traceEnv = buildTraceEnv(ingestToken, undefined, DEFAULT_OTLP_ENDPOINT);
+
+  expect(
+    applyGuestTraceEnv({ OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo" }, traceEnv, {
+      explicit: false,
+    }),
+  ).toEqual({ OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo" });
+
+  expect(
+    applyGuestTraceEnv({ FOO: "bar" }, traceEnv, { explicit: false, sandboxHasCustomOtel: true }),
+  ).toEqual({ FOO: "bar" });
+});
+
+test("cloud: { sync: false } decouples Cloud state sync from Cloud tracing", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+  const statePaths: string[] = [];
+
+  const wrappedFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+
+      if (url.pathname.includes("/state/"))
+        statePaths.push(`${init?.method ?? "GET"} ${url.pathname}`);
+
+      return cloud.fetch(input, init);
+    },
+    { preconnect: () => {} },
+  );
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      sync: false,
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: wrappedFetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const box = await client.sandboxes.create({});
+    await box.exec(["echo", "hi"]);
+    await box.destroy();
+
+    // Cloud state sync is OFF: no register/settle/delete writes to /state/.
+    expect(statePaths).toEqual([]);
+    // Cloud tracing is ON: guest OTLP env was minted and injected.
+    expect(captured.createEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(captured.createEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
+      `Authorization=Bearer ${ingestToken}`,
+    );
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(cloud.getMintCount()).toBeGreaterThanOrEqual(1);
+  } finally {
+    await client.close();
+  }
+});
+
+test("cloud: { sync: false, client } uses injected StateClient and knownSandboxes / sandboxes.get({ cloud }) skip /fleet", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const stateClient = new StateClient({
+    url: DEFAULT_CLOUD_URL,
+    org: "org_test",
+    token: () => orgToken,
+    fetch: cloud.fetch,
+    retry: { attempts: 1 },
+  });
+
+  const knownRef = sandboxReference(
+    "fake",
+    { authority: { kind: "account", id: "one" }, partition: { region: "us-1" } },
+    "box-known-1",
+    { operation: "op_test", submission: "sub_test" },
+  );
+
+  const hintedRef = sandboxReference(
+    "fake",
+    { authority: { kind: "account", id: "one" }, partition: { region: "us-1" } },
+    "box-hinted-2",
+    { operation: "op_test", submission: "sub_test" },
+  );
+
+  const skippedRef = sandboxReference(
+    "fake",
+    { authority: { kind: "account", id: "one" }, partition: { region: "us-1" } },
+    "box-orphan-3",
+    { operation: "op_test", submission: "sub_test" },
+  );
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      sync: false,
+      client: stateClient,
+      orgTraceDefault: true,
+      knownSandboxes: [
+        {
+          reference: knownRef,
+          cloudId: "sbx_00000000000000000101",
+          name: "known-box",
+          customOtel: true,
+        },
+      ],
+    },
+  });
+
+  try {
+    // 1. Pre-seeded via knownSandboxes: no /fleet scan, customOtel suppresses implicit exec trace env.
+    const box1 = await client.sandboxes.get(knownRef);
+    await box1.exec(["echo", "hello"]);
+    expect(cloud.fleetQueries).toEqual([]);
+    expect(captured.execEnv).toBeUndefined();
+
+    // 2. Per-call cloud hint on sandboxes.get: no /fleet scan, mints with known sandboxId.
+    const box2 = await client.sandboxes.get(hintedRef, {
+      cloud: { id: "sbx_00000000000000000202", name: "hinted-box" },
+    });
+
+    await box2.exec(["echo", "world"]);
+    expect(cloud.fleetQueries).toEqual([]);
+    expect(cloud.mintBodies.some((body) => body.sandboxId === "sbx_00000000000000000202")).toBe(
+      true,
+    );
+
+    // 3. Explicit cloud: false on sandboxes.get: skips /fleet scan for untracked sandbox.
+    await client.sandboxes.get(skippedRef, { cloud: false });
+    expect(cloud.fleetQueries).toEqual([]);
+  } finally {
+    await client.close();
+  }
+});
+
+test("readCliCloudSession reads top-level trace from beachside.json so SDK honors config trace: false", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "beachside-sdk-cli-config-"));
+  const configPath = join(tempDir, "beachside.json");
+
+  try {
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        trace: false,
+        cloud: {
+          url: DEFAULT_CLOUD_URL,
+          token: orgToken,
+          org: "org_test",
+        },
+      }),
+    );
+
+    const session = await readCliCloudSession(undefined, {
+      BEACHSIDE_CONFIG: configPath,
+      HOME: tempDir,
+    });
+
+    expect(session).toEqual({
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      org: "org_test",
+      trace: false,
+    });
+
+    // When beachside.json has trace: false, SDK connect using that CLI session does not auto-trace.
+    const prevConfig = process.env.BEACHSIDE_CONFIG;
+    const prevToken = process.env.BEACHSIDE_TOKEN;
+    const prevTraces = process.env.BEACHSIDE_TRACES;
+    const prevCi = process.env.CI;
+    const prevGha = process.env.GITHUB_ACTIONS;
+
+    try {
+      process.env.BEACHSIDE_CONFIG = configPath;
+      delete process.env.BEACHSIDE_TOKEN;
+      delete process.env.BEACHSIDE_TRACES;
+      delete process.env.CI;
+      delete process.env.GITHUB_ACTIONS;
+
+      const captured: Captured = {};
+      const cloud = fakeCloud();
+
+      const client = await Beachside.connect({
+        adapter: makeAdapter(captured),
+        config: {},
+        credentials: {},
+        cloud: { fetch: cloud.fetch, retries: 0 },
+      });
+
+      try {
+        const box = await client.sandboxes.create({});
+        await box.exec(["echo", "untraced"]);
+        expect(captured.createEnv).toBeUndefined();
+        expect(captured.execEnv).toBeUndefined();
+        expect(cloud.getMintCount()).toBe(0);
+      } finally {
+        await client.close();
+      }
+    } finally {
+      if (prevConfig === undefined) delete process.env.BEACHSIDE_CONFIG;
+      else process.env.BEACHSIDE_CONFIG = prevConfig;
+
+      if (prevToken === undefined) delete process.env.BEACHSIDE_TOKEN;
+      else process.env.BEACHSIDE_TOKEN = prevToken;
+
+      if (prevTraces === undefined) delete process.env.BEACHSIDE_TRACES;
+      else process.env.BEACHSIDE_TRACES = prevTraces;
+
+      if (prevCi === undefined) delete process.env.CI;
+      else process.env.CI = prevCi;
+
+      if (prevGha === undefined) delete process.env.GITHUB_ACTIONS;
+      else process.env.GITHUB_ACTIONS = prevGha;
+    }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
   }
 });

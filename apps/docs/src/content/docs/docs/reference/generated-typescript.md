@@ -68,6 +68,7 @@ Import from `beachside`.
 | `ImageHandle`                      | type      |
 | `ImageInfo`                        | re-export |
 | `ImageInput`                       | type      |
+| `KnownCloudSandbox`                | type      |
 | `MountCapabilities`                | type      |
 | `MountSpec`                        | re-export |
 | `NetworkPolicy`                    | type      |
@@ -114,8 +115,10 @@ Import from `beachside`.
 | `ResumeResult`                     | type      |
 | `RunSetupOptions`                  | type      |
 | `SandboxCleanupError`              | re-export |
+| `SandboxCloudHint`                 | type      |
 | `SandboxCredentialRevocationError` | re-export |
 | `SandboxCredentials`               | type      |
+| `SandboxGetOptions`                | type      |
 | `SandboxGrantStatus`               | type      |
 | `SandboxHandle`                    | type      |
 | `SandboxInfo`                      | type      |

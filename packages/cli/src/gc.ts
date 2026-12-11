@@ -128,7 +128,18 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
         let retainedResources: string[] = [];
 
         try {
-          const box = await client.sandboxes.get(reference, { signal: session.ctx.signal });
+          const box = await client.sandboxes.get(reference, {
+            signal: session.ctx.signal,
+            cloud: entry?.record.cloudId
+              ? {
+                  id: entry.record.cloudId,
+                  ref: entry.record.id ?? entry.record.name,
+                  name: entry.record.name,
+                  ...(entry.record.customOtel && { customOtel: true }),
+                }
+              : false,
+          });
+
           retainedResources = (await box.destroy({ signal: session.ctx.signal })).retainedResources;
         } catch (cause) {
           if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;

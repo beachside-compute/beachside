@@ -33,6 +33,7 @@ export type {
   DirectConnectOptions,
   ConnectOptions,
   CloseOptions,
+  SandboxGetOptions,
   AdapterCapabilities,
   RecoveredOperation,
   AdvancedOperationResult,
@@ -44,7 +45,12 @@ export type {
 
 export const Beachside = { connect: connectDirect };
 
-export type { CloudSyncOptions, CloudPendingEvent } from "./cloud-sync";
+export type {
+  CloudSyncOptions,
+  CloudPendingEvent,
+  KnownCloudSandbox,
+  SandboxCloudHint,
+} from "./cloud-sync";
 
 export type { CloudRetryEvent } from "./reporting";
 
