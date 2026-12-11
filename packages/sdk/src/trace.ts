@@ -373,7 +373,11 @@ export function applyGuestTraceEnv<V>(
 
 /** Build a clickable Beachside Cloud trace URL when cloud URL and org slug are known. */
 export function formatTraceUrl(cloudUrl: string, orgSlug: string, traceId: string): string {
-  return `${cloudUrl.replace(/\/+$/, "")}/${encodeURIComponent(orgSlug)}/operations/traces/${traceId}`;
+  let base = cloudUrl;
+
+  while (base.endsWith("/")) base = base.slice(0, -1);
+
+  return `${base}/${encodeURIComponent(orgSlug)}/operations/traces/${traceId}`;
 }
 
 export type TracePolicySource =
