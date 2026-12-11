@@ -181,15 +181,22 @@ function notesSince() {
 
 async function main() {
   const today = new Date().toISOString().slice(0, 10);
-  const notes = notesSince();
+  // Another repository can bring its own notes, prompt and output file, as cloud's what's new does.
+  const notesFile = process.env.CHANGELOG_NOTES?.trim();
+  const notes = notesFile ? (await readFile(notesFile, "utf8")).trim() : notesSince();
+  const path = process.env.CHANGELOG_ENTRY?.trim() || `${ENTRY_DIR}/${today}.md`;
 
-  if (!notes.split("\n").some((line) => !line.startsWith("+++"))) {
-    console.log("No package was released since the last entry.");
+  if (!notes.split("\n").some((line) => line.trim() && !line.startsWith("+++"))) {
+    console.log("Nothing new since the last entry.");
 
     return;
   }
 
-  const prompt = await readFile(new URL("PROMPT.md", import.meta.url), "utf8");
+  const prompt = await readFile(
+    process.env.CHANGELOG_PROMPT?.trim() || new URL("PROMPT.md", import.meta.url),
+    "utf8",
+  );
+
   const gateway = selectGateway(process.env);
   const issuerKey = process.env.BEACHSIDE_BROKER_ISSUER_KEY?.trim();
 
@@ -246,10 +253,9 @@ async function main() {
       return;
     }
 
-    if (!ENTRY_FRONTMATTER.test(drafted.entry))
+    if (path.endsWith(".md") && !ENTRY_FRONTMATTER.test(drafted.entry))
       throw new Error("Pi's entry lacks a title or description.");
 
-    const path = `${ENTRY_DIR}/${today}.md`;
     const eof = `EOF_${randomUUID()}`;
 
     await writeFile(path, drafted.entry);
