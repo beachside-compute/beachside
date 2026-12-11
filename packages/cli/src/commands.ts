@@ -27,8 +27,10 @@ import {
 } from "beachside";
 import {
   RecordRef,
+  applyGuestTraceEnv,
+  disableTraceEnv,
+  formatTraceStatus,
   hasUserOtelEnv,
-  noteBuiltInRootSandboxId,
   sandboxUsage,
   type TraceEnv,
 } from "beachside/reporting";
@@ -151,10 +153,7 @@ import {
 } from "./board";
 import { parseDuration, parsePairs, parseSize } from "./units";
 import {
-  activePreparedTraceEnv,
-  applyGuestTraceEnv,
-  disableTraceEnv,
-  formatTraceStatus,
+  activeTraceEnv,
   isExplicitTrace,
   resolveTraceStatus,
   shouldTrace,
@@ -695,7 +694,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       try {
         const box = await session.reopen(current.record, client);
 
-        noteBuiltInRootSandboxId(current.record.cloudId);
+        session.noteTraceSandboxId(current.record.cloudId);
 
         return { client, box, ...current, existing: true };
       } catch (cause) {
@@ -754,7 +753,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     request.ifNotExists,
   );
 
-  noteBuiltInRootSandboxId(claimed.record.cloudId);
+  session.noteTraceSandboxId(claimed.record.cloudId);
 
   let client: BeachsideClient<true>;
   const input = createInput(request);
@@ -3788,13 +3787,13 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
         if (setupFailure)
           throw keep ? setupFailure : setupFailed(setupFailure.message, created.record.name, false);
 
-        const activeTraceEnv = activePreparedTraceEnv() ?? traceEnv;
+        const activeEnv = activeTraceEnv(session) ?? traceEnv;
 
         const mergedRunEnv =
           runTraceFlag === false
             ? disableTraceEnv(input.env)
-            : activeTraceEnv
-              ? applyGuestTraceEnv(input.env, activeTraceEnv, {
+            : activeEnv
+              ? applyGuestTraceEnv(input.env, activeEnv, {
                   explicit: explicitRunTrace,
                   sandboxHasCustomOtel: created.record.customOtel,
                 })

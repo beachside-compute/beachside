@@ -10,7 +10,7 @@ import {
   type Json,
   type RuntimeSession,
 } from "@beachside/adapter";
-import { Beachside, type BeachsideClient } from "beachside";
+import { Beachside, type BeachsideClient, type ConnectOptions } from "beachside";
 import { z } from "zod";
 import {
   configHome,
@@ -702,12 +702,12 @@ export async function connect(
   cwd: string,
   env: Env,
   secrets: SecretReader,
+  options?: ConnectOptions,
 ): Promise<BeachsideClient<true>> {
   const adapter = await loadAdapter(profile, cwd, env, secrets);
 
   try {
-    // The CLI syncs its own records with Beachside Cloud; the SDK's sync stays off.
-    return await Beachside.connect(adapter, { cloud: false });
+    return await Beachside.connect(adapter, options ?? { cloud: false });
   } catch (cause) {
     // Connecting changes nothing, so a refused key is a plain rejection with a fix, not "unknown".
     const auth = cause instanceof CliError ? null : AuthFailure.safeParse(cause);

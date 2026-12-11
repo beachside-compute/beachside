@@ -76,18 +76,22 @@ import {
   RequestedConfig,
   resolveTrackedSandbox,
   sandboxLifecycle,
+  seedTrackedSandbox,
   setSandboxTraceContext,
   syncedCreate,
   trackedSandboxRef,
   untrackSandbox,
   type CloudSync,
   type CloudSyncOptions,
+  type SandboxCloudHint,
 } from "./cloud-sync";
 import {
   buildTraceEnv,
+  disableTraceEnv,
   generateTraceParent,
   hasUserOtelEnv,
   mergeTraceEnv,
+  parseTraceEnvValue,
   resolveTraceEndpoints,
   restrictedNetworkWarning,
   type TraceEnv,
@@ -416,18 +420,6 @@ function sshTargetMatches(target: SshTarget, supports: SshCapabilities): boolean
     (!supports.hostKeys || !!target.hostKeys) &&
     (!supports.expires || !!target.expiresAt)
   );
-}
-
-function disableGuestTraceEnv(existing: Record<string, string> | undefined) {
-  return {
-    ...existing,
-    OTEL_SDK_DISABLED: "true",
-    OTEL_EXPORTER_OTLP_ENDPOINT: "",
-    OTEL_EXPORTER_OTLP_HEADERS: "",
-    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
-    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
-    TRACEPARENT: "",
-  };
 }
 
 /**
@@ -1297,7 +1289,7 @@ export class AdapterSandbox {
           return handle;
         });
 
-      if (input.trace === false) return launch(disableGuestTraceEnv(input.env));
+      if (input.trace === false) return launch(disableTraceEnv(input.env));
 
       if (input.trace !== true && this.shouldSkipImplicitCommandTrace(input.env))
         return launch(input.env);
@@ -1377,7 +1369,7 @@ export class AdapterSandbox {
         });
       };
 
-      if (input.trace === false) return launch(disableGuestTraceEnv(input.env));
+      if (input.trace === false) return launch(disableTraceEnv(input.env));
 
       if (input.trace !== true && this.shouldSkipImplicitCommandTrace(input.env))
         return launch(input.env);
@@ -2050,7 +2042,7 @@ export class AdapterSandbox {
     traceOption: boolean | undefined,
     signal?: AbortSignal,
   ): Promise<Record<string, string> | undefined> {
-    if (traceOption === false) return disableGuestTraceEnv(env);
+    if (traceOption === false) return disableTraceEnv(env);
 
     const explicit = traceOption === true;
 
@@ -2927,7 +2919,7 @@ export class AdapterDirectClient {
       callback: (sandbox: SandboxHandle<true>) => T | Promise<T>,
       options?: SandboxScopeOptions,
     ) => Promise<T>;
-    get: (reference: SandboxReference, options?: WaitOptions) => Promise<SandboxHandle<true>>;
+    get: (reference: SandboxReference, options?: SandboxGetOptions) => Promise<SandboxHandle<true>>;
     /** List a bounded page of sandboxes; listed references reopen with `get`. */
     list: (input?: SandboxListInput) => Promise<SandboxList>;
     checkCreate: (input?: CreateInput) => Promise<Support<CreatePlan>>;
@@ -3377,7 +3369,9 @@ export class AdapterDirectClient {
   }
   /** Whether default-on Beachside Cloud tracing should automatically inject guest trace env. */
   shouldAutoTraceGuest(): boolean {
-    return Boolean(this.cloudSync && this.telemetry.usesBuiltInTracer);
+    return Boolean(
+      this.cloudSync && this.cloudSync.autoGuestTrace && this.telemetry.usesBuiltInTracer,
+    );
   }
   /** Mint an ingest token and build trace env vars, warning and falling back untraced on failure. */
   async resolveTraceEnv(
@@ -3755,7 +3749,7 @@ export class AdapterDirectClient {
   }
   private async reopenSandbox(
     reference: SandboxReference,
-    options: WaitOptions,
+    options: SandboxGetOptions,
   ): Promise<SandboxHandle<true>> {
     this.ensureOpen();
 
@@ -3805,7 +3799,29 @@ export class AdapterDirectClient {
 
     const box = new AdapterSandbox(this, reference.nativeId, reference);
 
-    if (this.cloudSync && !trackedSandboxRef(box)) {
+    if (options.cloud === false) {
+      // Caller explicitly indicated no Cloud lookup is needed.
+    } else if (options.cloud) {
+      if (this.cloudSync && options.cloud.id) {
+        seedTrackedSandbox(box, this.cloudSync, {
+          id: options.cloud.id,
+          ref: options.cloud.ref ?? options.cloud.name ?? options.cloud.id,
+          name: options.cloud.name ?? options.cloud.id,
+        });
+      }
+
+      if (
+        options.cloud.customOtel !== undefined ||
+        options.cloud.traceDisabled !== undefined ||
+        options.cloud.networkPolicy !== undefined
+      ) {
+        setSandboxTraceContext(box, {
+          ...(options.cloud.customOtel && { customOtel: true }),
+          ...(options.cloud.traceDisabled && { traceDisabled: true }),
+          ...(options.cloud.networkPolicy && { networkPolicy: options.cloud.networkPolicy }),
+        });
+      }
+    } else if (this.cloudSync && !trackedSandboxRef(box)) {
       await resolveTrackedSandbox(box, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
     }
 
@@ -4420,6 +4436,15 @@ export class AdapterDirectClient {
   }
 }
 
+/** Options for `client.sandboxes.get(reference, options)`. */
+export type SandboxGetOptions = WaitOptions & {
+  /**
+   * Known Beachside Cloud sandbox metadata (or `false` to skip `/fleet` lookup when the caller
+   * already knows the sandbox is not Cloud-tracked).
+   */
+  cloud?: SandboxCloudHint;
+};
+
 /** Default storage requirement for new compute cleanup submissions. */
 export type ConnectOptions = ObservabilityOptions &
   ConnectionWaitOptions & {
@@ -4517,6 +4542,13 @@ export async function connectDirect<
 
   const onTraceWarning = cloudOption?.onTraceWarning;
 
+  const injectedTracer =
+    connectOptions.cloud !== false &&
+    connectOptions.tracing !== false &&
+    !(connectOptions.tracing && connectOptions.tracing.tracerProvider)
+      ? cloudOption?.tracer
+      : undefined;
+
   const builtInTracerConfig =
     connectOptions.cloud === false
       ? false
@@ -4525,33 +4557,38 @@ export async function connectDirect<
           ...(sync?.cloudUrl && !cloudOption?.url && { url: sync.cloudUrl }),
         };
 
-  const builtInTracer = resolveBuiltInTracer(
-    builtInTracerConfig,
-    connectOptions.tracing,
-    sync
-      ? (opts) =>
-          sync
-            .mintTraceToken({ ttlSeconds: 3600, ...(opts?.refresh && { refresh: true }) })
-            .then((minted) =>
-              minted ? { token: minted.token, expiresAt: minted.expiresAt } : undefined,
-            )
-      : undefined,
-    {
-      ...(sync && { isEnabled: () => sync.isOrgTracingEnabled() }),
-      ...(onTraceWarning && { onWarning: onTraceWarning }),
-    },
-  );
+  const builtInTracer =
+    injectedTracer ??
+    resolveBuiltInTracer(
+      builtInTracerConfig,
+      connectOptions.tracing,
+      sync
+        ? (opts) =>
+            sync
+              .mintTraceToken({ ttlSeconds: 3600, ...(opts?.refresh && { refresh: true }) })
+              .then((minted) =>
+                minted ? { token: minted.token, expiresAt: minted.expiresAt } : undefined,
+              )
+        : undefined,
+      {
+        ...(sync && { isEnabled: () => sync.isOrgTracingEnabled() }),
+        ...(onTraceWarning && { onWarning: onTraceWarning }),
+        ...(cliSession?.trace !== undefined && { configTrace: cliSession.trace }),
+      },
+    );
+
+  const ownsBuiltInTracer = builtInTracer !== null && !injectedTracer;
 
   // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
-  const envTraces =
-    (
-      globalThis as { process?: { env?: Record<string, string | undefined> } }
-    ).process?.env?.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "";
+  const envTraces = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+    .process?.env?.BEACHSIDE_TRACES;
 
   const explicitCloudTraces =
     connectOptions.cloud !== false &&
     ((cloudOption?.trace ?? cloudOption?.traces) === true ||
-      ["1", "true", "on", "yes", "y"].includes(envTraces));
+      ((cloudOption?.trace ?? cloudOption?.traces) === undefined &&
+        (parseTraceEnvValue(envTraces) === true ||
+          (parseTraceEnvValue(envTraces) === undefined && cliSession?.trace === true))));
 
   const telemetry = new Telemetry(
     connectOptions,
@@ -4560,6 +4597,7 @@ export async function connectDirect<
     builtInTracer,
     onTraceWarning,
     explicitCloudTraces,
+    ownsBuiltInTracer,
   );
 
   if (builtInTracer) telemetry.noteExternalOtelWarning();
@@ -4634,7 +4672,7 @@ export async function connectDirect<
       { omitRootOnSuccess: true },
     );
   } catch (error) {
-    builtInTracer?.dispose();
+    if (ownsBuiltInTracer) builtInTracer?.dispose();
     throw error;
   } finally {
     budget.dispose();

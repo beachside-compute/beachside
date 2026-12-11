@@ -11,7 +11,12 @@ import {
   UnsupportedFeatureError,
   WaitAbortedError,
 } from "../dist/index.js";
-import { GitHubOidcTokenProvider, StateClient, StateClientError } from "../dist/reporting.js";
+import {
+  BuiltInTracer,
+  GitHubOidcTokenProvider,
+  StateClient,
+  StateClientError,
+} from "../dist/reporting.js";
 
 const reference = {
   version: 2 as const,
@@ -38,6 +43,7 @@ test("published constructors keep their public names", () => {
   expect(StateClientError.name).toBe("StateClientError");
   expect(StateClient.name).toBe("StateClient");
   expect(GitHubOidcTokenProvider.name).toBe("GitHubOidcTokenProvider");
+  expect(BuiltInTracer.name).toBe("BuiltInTracer");
 
   const aborted = new WaitAbortedError(reference, "stopped");
 

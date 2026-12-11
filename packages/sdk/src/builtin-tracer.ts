@@ -18,7 +18,7 @@ import {
   type TimeInput,
 } from "@opentelemetry/api";
 import packageMetadata from "../package.json";
-import { DEFAULT_CLOUD_URL, resolveTraceEndpoints } from "./trace";
+import { resolveTracePolicy } from "./trace";
 import { BeachsideError } from "./resource";
 
 export const DEFAULT_OTLP_TRACES_URL = "https://otlp.beachside.sh/v1/traces";
@@ -30,9 +30,6 @@ const MAX_QUEUE_SIZE = 2048;
 const DEFAULT_BATCH_SIZE = 100;
 const DEFAULT_FLUSH_INTERVAL_MS = 5000;
 const DEFAULT_EXPORT_TIMEOUT_MS = 5000;
-
-const onValues = ["1", "true", "on", "yes", "y"];
-const offValues = ["0", "false", "off", "no", "n"];
 
 export type OtlpAnyValue =
   | { stringValue: string }
@@ -107,10 +104,23 @@ export interface BuiltInTracerOptions {
   enabledFailureTtlMs?: number;
   onWarning?: (message: string) => void;
   serviceName?: string;
+  /**
+   * When `true`, SDK operations using this tracer only record spans while a parent span is already
+   * active on the tracer (e.g. a CLI command root span started via `tracer.runSpan(...)`).
+   */
+  requireParentSpan?: boolean;
   fetch?: typeof fetch;
   batchSize?: number;
   flushIntervalMs?: number;
   timeoutMs?: number;
+}
+
+export interface BuiltInSpanRunOptions {
+  kind?: SpanKind;
+  attributes?: Attributes;
+  sandboxId?: string;
+  token?: string;
+  flushTimeoutMs?: number;
 }
 
 export interface BuiltInTracesConfig {
@@ -125,155 +135,10 @@ export interface BuiltInTracesConfig {
 }
 
 const builtInContextStorage = new AsyncLocalStorage<Context>();
-const builtInTracerStorage = new AsyncLocalStorage<BuiltInTracer>();
-const builtInRootSpanStorage = new AsyncLocalStorage<Span>();
 
 /** Active context for the built-in tracer, isolated from OTel globals. */
 export function activeBuiltInContext(): Context | undefined {
   return builtInContextStorage.getStore();
-}
-
-/** Active built-in tracer for a scoped CLI root trace, isolated from OTel globals. */
-export function activeBuiltInTracer(): BuiltInTracer | undefined {
-  return builtInTracerStorage.getStore();
-}
-
-/**
- * Stamp `beachside.sandbox.id` onto the active built-in span, the root span, and any
- * queued/future spans on the active built-in tracer (e.g. after `claimName` obtains a
- * Beachside Cloud sandbox id inside a unified `run` or `create` trace).
- */
-export function noteBuiltInRootSandboxId(sandboxId: string | undefined): void {
-  if (!sandboxId || !/^sbx_[0-9a-zA-Z_-]{16,32}$/.test(sandboxId)) return;
-
-  const ctx = activeBuiltInContext();
-  const activeSpan = ctx ? trace.getSpan(ctx) : undefined;
-
-  if (activeSpan && activeSpan.isRecording()) {
-    activeSpan.setAttribute("beachside.sandbox.id", sandboxId);
-  }
-
-  const rootSpan = builtInRootSpanStorage.getStore();
-
-  if (rootSpan && rootSpan !== activeSpan && rootSpan.isRecording()) {
-    rootSpan.setAttribute("beachside.sandbox.id", sandboxId);
-  }
-
-  activeBuiltInTracer()?.stampSandboxId(sandboxId);
-}
-
-/**
- * Update the bearer token used by the active built-in root tracer (e.g. after re-minting
- * a sandbox-scoped or longer-TTL token once the sandbox id is known).
- */
-export function updateBuiltInRootToken(token: string | undefined): void {
-  if (!token) return;
-  activeBuiltInTracer()?.setToken(token);
-}
-
-/**
- * Run an operation inside a root span recorded by a scoped `BuiltInTracer`, sharing both the
- * tracer and its span context via `AsyncLocalStorage` so nested SDK operations and guest
- * `TRACEPARENT` propagation join the same trace. Flushes bounded before returning.
- */
-export async function runWithBuiltInRootSpan<T>(
-  options: {
-    name: string;
-    token: string;
-    url?: string;
-    serviceName?: string;
-    sandboxId?: string;
-    fetch?: typeof fetch;
-    flushTimeoutMs?: number;
-  },
-  fn: (traceparent: string) => Promise<T>,
-): Promise<T> {
-  const safeSandboxId =
-    options.sandboxId && /^sbx_[0-9a-zA-Z_-]{16,32}$/.test(options.sandboxId)
-      ? options.sandboxId
-      : undefined;
-
-  const spanAttributes = {
-    "beachside.operation.name": options.name,
-    ...(safeSandboxId && { "beachside.sandbox.id": safeSandboxId }),
-  };
-
-  const existingTracer = activeBuiltInTracer();
-  const existingCtx = activeBuiltInContext();
-
-  if (existingTracer && existingCtx) {
-    if (safeSandboxId) noteBuiltInRootSandboxId(safeSandboxId);
-
-    const child = existingTracer.startSpan(
-      options.name,
-      {
-        kind: SpanKind.CLIENT,
-        attributes: spanAttributes,
-      },
-      existingCtx,
-    );
-
-    const sc = child.spanContext();
-    const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
-    const childCtx = trace.setSpan(existingCtx, child);
-
-    try {
-      const result = await builtInContextStorage.run(childCtx, () => fn(traceparent));
-
-      child.setStatus({ code: SpanStatusCode.OK });
-
-      return result;
-    } catch (cause) {
-      child.setStatus({
-        code: SpanStatusCode.ERROR,
-        message: cause instanceof Error ? cause.name : "Error",
-      });
-      throw cause;
-    } finally {
-      child.end();
-    }
-  }
-
-  const env = readProcessEnv();
-  const envTracesUrl = env.BEACHSIDE_TRACES_URL?.trim() || undefined;
-  const url = options.url ?? envTracesUrl ?? DEFAULT_OTLP_TRACES_URL;
-
-  const tracer = new BuiltInTracer({
-    url,
-    token: options.token,
-    ...(safeSandboxId && { defaultSandboxId: safeSandboxId }),
-    ...(options.serviceName && { serviceName: options.serviceName }),
-    ...(options.fetch && { fetch: options.fetch }),
-  });
-
-  const span = tracer.startSpan(options.name, {
-    kind: SpanKind.CLIENT,
-    attributes: spanAttributes,
-  });
-
-  const sc = span.spanContext();
-  const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
-  const ctx = trace.setSpan(ROOT_CONTEXT, span);
-
-  try {
-    const result = await builtInTracerStorage.run(tracer, () =>
-      builtInRootSpanStorage.run(span, () => builtInContextStorage.run(ctx, () => fn(traceparent))),
-    );
-
-    span.setStatus({ code: SpanStatusCode.OK });
-
-    return result;
-  } catch (cause) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: cause instanceof Error ? cause.name : "Error",
-    });
-    throw cause;
-  } finally {
-    span.end();
-    await tracer.flushBounded(options.flushTimeoutMs ?? 500);
-    tracer.dispose();
-  }
 }
 
 /** Run `fn` with `ctx` active in the built-in tracer's private async context. */
@@ -454,6 +319,7 @@ class BuiltInSpan implements Span {
     options: SpanOptions,
     parentSpanContext: SpanContext | undefined,
     private readonly onEnd: (span: OtlpSpan) => void,
+    private readonly onFinish?: (span: BuiltInSpan) => void,
   ) {
     this.name = name;
     this.kind = otlpSpanKind(options.kind);
@@ -473,6 +339,10 @@ class BuiltInSpan implements Span {
     if (options.attributes) this.setAttributes(options.attributes);
 
     if (options.links) this.addLinks(options.links);
+  }
+
+  hasAttribute(key: string): boolean {
+    return this.attributes.has(key);
   }
 
   spanContext(): SpanContext {
@@ -625,12 +495,15 @@ class BuiltInSpan implements Span {
       status: this.status,
     };
 
+    this.onFinish?.(this);
     this.onEnd(record);
   }
 
   /** Mark the span ended without enqueuing it for export. */
   discard(): void {
+    if (this.ended) return;
     this.ended = true;
+    this.onFinish?.(this);
   }
 
   isRecording(): boolean {
@@ -706,6 +579,7 @@ function untrackPendingTracer(tracer: BuiltInTracer): void {
 export class BuiltInTracer {
   private readonly url: string;
   private readonly serviceName: string;
+  readonly requireParentSpan: boolean;
   private token: string | undefined;
   private tokenExpiresAtMs: number | undefined;
   private defaultSandboxId: string | undefined;
@@ -724,6 +598,7 @@ export class BuiltInTracer {
   private readonly batchSize: number;
   private readonly flushIntervalMs: number;
   private readonly timeoutMs: number;
+  private readonly activeSpans = new Set<BuiltInSpan>();
   private readonly queue: OtlpSpan[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private inFlight: Promise<void> | undefined;
@@ -734,6 +609,7 @@ export class BuiltInTracer {
   constructor(options: BuiltInTracerOptions) {
     this.url = tracesEndpoint(options.url ?? DEFAULT_OTLP_TRACES_URL);
     this.serviceName = options.serviceName ?? "beachside";
+    this.requireParentSpan = options.requireParentSpan ?? false;
     this.token = options.token;
     this.defaultSandboxId = options.defaultSandboxId;
     this.resolveTokenFn = options.resolveToken;
@@ -757,16 +633,32 @@ export class BuiltInTracer {
     }
   }
 
+  /** Whether an SDK span should be recorded on this tracer in the given or active parent context. */
+  shouldRecordSpan(parent?: Context): boolean {
+    if (!this.requireParentSpan) return true;
+
+    const ctx = parent ?? activeBuiltInContext();
+    const sc = ctx ? trace.getSpanContext(ctx) : undefined;
+
+    return Boolean(sc && trace.isSpanContextValid(sc));
+  }
+
   /** Update the bearer token used for subsequent OTLP exports. */
   setToken(token: string): void {
     this.token = token;
     this.tokenExpiresAtMs = undefined;
   }
 
-  /** Stamp `beachside.sandbox.id` onto all queued spans missing it and future spans on this tracer. */
+  /** Stamp `beachside.sandbox.id` onto all open spans, queued spans missing it, and future spans on this tracer. */
   stampSandboxId(sandboxId: string): void {
     if (!/^sbx_[0-9a-zA-Z_-]{16,32}$/.test(sandboxId)) return;
     this.defaultSandboxId = sandboxId;
+
+    for (const span of this.activeSpans) {
+      if (span.isRecording() && !span.hasAttribute("beachside.sandbox.id")) {
+        span.setAttribute("beachside.sandbox.id", sandboxId);
+      }
+    }
 
     for (const span of this.queue) {
       if (!span.attributes.some((attr) => attr.key === "beachside.sandbox.id")) {
@@ -774,6 +666,72 @@ export class BuiltInTracer {
           key: "beachside.sandbox.id",
           value: { stringValue: sandboxId },
         });
+      }
+    }
+  }
+
+  /**
+   * Run `fn` inside a span on this tracer, propagating its context to nested SDK calls and guest
+   * `TRACEPARENT`. When called outside an active span, flushes bounded before returning and
+   * restores `defaultSandboxId` so a shared process-level tracer can run sequential root traces.
+   */
+  async runSpan<T>(
+    name: string,
+    options: BuiltInSpanRunOptions,
+    fn: (span: Span, traceparent: string) => Promise<T>,
+  ): Promise<T> {
+    const safeSandboxId =
+      options.sandboxId && /^sbx_[0-9a-zA-Z_-]{16,32}$/.test(options.sandboxId)
+        ? options.sandboxId
+        : undefined;
+
+    if (options.token) this.setToken(options.token);
+
+    const parentCtx = activeBuiltInContext();
+    const parentSc = parentCtx ? trace.getSpanContext(parentCtx) : undefined;
+    const isNested = Boolean(parentSc && trace.isSpanContextValid(parentSc));
+
+    const prevDefaultSandboxId = this.defaultSandboxId;
+
+    if (safeSandboxId) {
+      if (isNested) this.stampSandboxId(safeSandboxId);
+      else this.defaultSandboxId = safeSandboxId;
+    }
+
+    const span = this.startSpan(
+      name,
+      {
+        kind: options.kind ?? SpanKind.CLIENT,
+        attributes: {
+          "beachside.operation.name": name,
+          ...(safeSandboxId && { "beachside.sandbox.id": safeSandboxId }),
+          ...options.attributes,
+        },
+      },
+      parentCtx ?? ROOT_CONTEXT,
+    );
+
+    const sc = span.spanContext();
+    const traceparent = `00-${sc.traceId}-${sc.spanId}-${sc.traceFlags & 1 ? "01" : "00"}`;
+    const childCtx = trace.setSpan(parentCtx ?? ROOT_CONTEXT, span);
+
+    try {
+      const result = await withBuiltInContext(childCtx, () => fn(span, traceparent));
+      span.setStatus({ code: SpanStatusCode.OK });
+
+      return result;
+    } catch (cause) {
+      span.setStatus({
+        code: SpanStatusCode.ERROR,
+        message: cause instanceof Error ? cause.name : "Error",
+      });
+      throw cause;
+    } finally {
+      span.end();
+
+      if (!isNested) {
+        await this.flushBounded(options.flushTimeoutMs ?? 500);
+        this.defaultSandboxId = prevDefaultSandboxId;
       }
     }
   }
@@ -789,9 +747,21 @@ export class BuiltInTracer {
   startSpan(name: string, options: SpanOptions = {}, parent?: Context): Span {
     const parentSpanContext = parent ? trace.getSpanContext(parent) : undefined;
 
-    return new BuiltInSpan(name, options, parentSpanContext, (span) => {
-      this.enqueue(span);
-    });
+    const span = new BuiltInSpan(
+      name,
+      options,
+      parentSpanContext,
+      (record) => {
+        this.enqueue(record);
+      },
+      (finished) => {
+        this.activeSpans.delete(finished);
+      },
+    );
+
+    this.activeSpans.add(span);
+
+    return span;
   }
 
   /** Build an OTLP/HTTP JSON ExportTraceServiceRequest payload for the given spans. */
@@ -1091,78 +1061,60 @@ export function resolveBuiltInTracer(
   cloud: false | BuiltInTracesConfig | undefined,
   tracing: false | { tracerProvider?: unknown } | undefined,
   resolveToken?: (options?: { refresh?: boolean }) => Promise<ResolvedBuiltInToken | undefined>,
-  options?: { isEnabled?: () => Promise<boolean>; onWarning?: (message: string) => void },
+  options?: {
+    isEnabled?: () => Promise<boolean>;
+    onWarning?: (message: string) => void;
+    configTrace?: boolean;
+  },
 ): BuiltInTracer | null {
   if (cloud === false || tracing === false || (tracing && tracing.tracerProvider)) return null;
 
   const config = cloud;
-  const traceOption = config?.trace ?? config?.traces;
-
-  if (traceOption === false) return null;
-
   const env = readProcessEnv();
-  const envTraces = env.BEACHSIDE_TRACES?.trim().toLowerCase() ?? "";
-  const explicitOn = traceOption === true || onValues.includes(envTraces);
-  const explicitOff = traceOption !== true && offValues.includes(envTraces);
-
-  if (explicitOff) return null;
-
-  const reportingOff = offValues.includes(
-    env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "",
-  );
-
-  if (reportingOff) return null;
-
   const token = config?.token ?? env.BEACHSIDE_TOKEN;
 
   if (!token && !resolveToken) return null;
 
   const warn = options?.onWarning ?? config?.onTraceWarning;
-
   const configTracesUrl = config?.tracesUrl?.trim() || undefined;
-  const envTracesUrl = env.BEACHSIDE_TRACES_URL?.trim() || undefined;
 
-  let resolvedUrl = DEFAULT_OTLP_TRACES_URL;
+  const policy = resolveTracePolicy({
+    flag: config?.trace ?? config?.traces,
+    flagReason: "cloud.trace",
+    env,
+    configTrace: options?.configTrace,
+    signedIn: true,
+    cloudUrl: config?.url,
+    tracesUrl: configTracesUrl,
+  });
 
-  if (configTracesUrl) {
-    resolvedUrl = tracesEndpoint(configTracesUrl);
-  } else if (envTracesUrl) {
-    const parsed = resolveTraceEndpoints({ tracesUrl: envTracesUrl });
-
-    if (!parsed) {
-      try {
-        warn?.(
-          `Invalid BEACHSIDE_TRACES_URL (${envTracesUrl}); running untraced (use https, or http for localhost).`,
-        );
-      } catch {
-        // Warning callback must not fail connect.
+  if (!policy.enabled || !policy.endpoint) {
+    if (policy.source === "missing_traces_url") {
+      if (configTracesUrl) {
+        // Explicit programmatic cloud.tracesUrl fails fast with INVALID_ARGUMENT.
+        tracesEndpoint(configTracesUrl);
       }
 
-      return null;
-    }
+      const envTracesUrl = env.BEACHSIDE_TRACES_URL?.trim() || undefined;
 
-    resolvedUrl = parsed.tracesUrl;
-  } else {
-    // Never send a self-hosted or local dev control plane's token to hosted otlp.beachside.sh implicitly.
-    const configuredCloudUrl = config?.url ?? (env.BEACHSIDE_CLOUD_URL || undefined);
-
-    if (configuredCloudUrl) {
-      let origin: string;
-
-      try {
-        origin = new URL(configuredCloudUrl).origin;
-      } catch {
-        return null;
+      if (envTracesUrl) {
+        try {
+          warn?.(
+            `Invalid BEACHSIDE_TRACES_URL (${envTracesUrl}); running untraced (use https, or http for localhost).`,
+          );
+        } catch {
+          // Warning callback must not fail connect.
+        }
       }
-
-      if (origin !== new URL(DEFAULT_CLOUD_URL).origin) return null;
     }
+
+    return null;
   }
 
   return new BuiltInTracer({
-    url: resolvedUrl,
+    url: policy.endpoint,
     ...(resolveToken ? { resolveToken } : { token }),
-    ...(!explicitOn && options?.isEnabled && { isEnabled: options.isEnabled }),
+    ...(!policy.explicit && options?.isEnabled && { isEnabled: options.isEnabled }),
     ...(warn && { onWarning: warn }),
     ...(config?.fetch && { fetch: config.fetch }),
   });

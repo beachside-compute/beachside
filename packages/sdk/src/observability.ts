@@ -24,7 +24,6 @@ import {
 import {
   type BuiltInTracer,
   activeBuiltInContext,
-  activeBuiltInTracer,
   discardBuiltInSpan,
   withBuiltInContext,
 } from "./builtin-tracer";
@@ -423,6 +422,7 @@ export class Telemetry {
     private readonly builtInTracer: BuiltInTracer | null = null,
     private readonly onTraceWarning?: (message: string) => void,
     private readonly explicitCloudTraces = false,
+    private readonly ownsBuiltInTracer = builtInTracer !== null,
   ) {
     this.options = { tracing: options.tracing, metrics: options.metrics };
   }
@@ -468,13 +468,15 @@ export class Telemetry {
     return (
       this.enabled &&
       this.builtInTracer !== null &&
+      this.builtInTracer.shouldRecordSpan() &&
       !(this.options.tracing && this.options.tracing.tracerProvider) &&
       !hasRegisteredGlobalTracerProvider()
     );
   }
   /** Wait briefly for queued built-in spans to flush without stalling close. */
   async flush(maxWaitMs = 500): Promise<void> {
-    if (this.builtInTracer) await this.builtInTracer.flushBounded(maxWaitMs);
+    if (this.builtInTracer && this.ownsBuiltInTracer)
+      await this.builtInTracer.flushBounded(maxWaitMs);
   }
   /** Flush all queued built-in spans until complete (bounded by each export request's timeout). */
   async flushAll(): Promise<void> {
@@ -482,7 +484,7 @@ export class Telemetry {
   }
   /** Flush and release any built-in tracer resources owned by this client. */
   dispose(): void {
-    if (this.builtInTracer) attempt(() => this.builtInTracer!.dispose());
+    if (this.builtInTracer && this.ownsBuiltInTracer) attempt(() => this.builtInTracer!.dispose());
   }
   private currentCall(): CallState | undefined {
     // SAFETY: This private context key is set only by this Telemetry instance with a CallState.
@@ -663,11 +665,12 @@ export class Telemetry {
 
     const provider = this.options.tracing && this.options.tracing.tracerProvider;
 
-    const effectiveBuiltIn = this.builtInTracer ?? activeBuiltInTracer() ?? null;
+    const effectiveBuiltIn = this.builtInTracer;
 
     const useBuiltIn =
       this.enabled &&
       effectiveBuiltIn !== null &&
+      effectiveBuiltIn.shouldRecordSpan(options.parent) &&
       !provider &&
       (builtInEnclosing !== undefined ||
         (otelEnclosing === undefined &&

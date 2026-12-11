@@ -29,7 +29,8 @@ import {
 } from "./secrets";
 import type { Session } from "./session";
 import { FsStateStore } from "./store";
-import { formatTraceStatus, resolveTraceStatus } from "./trace";
+import { formatTraceStatus } from "beachside/reporting";
+import { resolveTraceStatus } from "./trace";
 
 export const orgActions = ["ls", "use"] as const;
 

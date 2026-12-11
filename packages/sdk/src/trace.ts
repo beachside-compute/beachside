@@ -6,6 +6,38 @@ export const DEFAULT_CLOUD_URL = "https://cloud.beachsidecompute.com";
 /** Hosted OTLP/HTTP base endpoint for Beachside Traces. */
 export const DEFAULT_OTLP_ENDPOINT = "https://otlp.beachside.sh";
 
+const TRACES_ON_VALUES = new Set(["1", "true", "on", "yes", "y"]);
+const TRACES_OFF_VALUES = new Set(["0", "false", "off", "no", "n"]);
+
+/** Parse a boolean Beachside trace/reporting env value (`1/true/on/yes/y` or `0/false/off/no/n`). */
+export function parseTraceEnvValue(value: string | undefined): boolean | undefined {
+  const normalized = value?.trim().toLowerCase();
+
+  if (!normalized) return undefined;
+
+  if (TRACES_ON_VALUES.has(normalized)) return true;
+
+  if (TRACES_OFF_VALUES.has(normalized)) return false;
+
+  return undefined;
+}
+
+/**
+ * Human-readable reason Beachside Cloud reporting is disabled (`BEACHSIDE_CLOUD_REPORTING=0` or
+ * `cloud.reporting=false` when `BEACHSIDE_TOKEN` is unset), or `null` when reporting is allowed.
+ */
+export function cloudReportingDisabledReason(
+  env?: Readonly<Record<string, string | undefined>>,
+  configReporting?: boolean,
+): string | null {
+  if (parseTraceEnvValue(env?.BEACHSIDE_CLOUD_REPORTING) === false)
+    return "BEACHSIDE_CLOUD_REPORTING=0";
+
+  if (!env?.BEACHSIDE_TOKEN?.trim() && configReporting === false) return "cloud.reporting=false";
+
+  return null;
+}
+
 function isLoopbackHost(hostname: string): boolean {
   return (
     hostname === "localhost" ||
@@ -300,4 +332,342 @@ export function restrictedNetworkWarning(
   if (options?.allowlist?.length && allowlistMatchesHost(options.allowlist, host)) return undefined;
 
   return `Tracing is enabled with restricted network (${networkPolicy}); agent spans will be lost unless ${host} is allowed.`;
+}
+
+/**
+ * Environment overrides that suppress OpenTelemetry trace export for a single command when
+ * tracing is explicitly disabled (`trace: false` / `--no-trace`) on a sandbox whose sandbox-wide
+ * env already carries OTLP variables.
+ */
+export function disableTraceEnv(existing: Record<string, string> | undefined) {
+  return {
+    ...existing,
+    OTEL_SDK_DISABLED: "true",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_HEADERS: "",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
+    TRACEPARENT: "",
+  };
+}
+
+/**
+ * Merge guest OTLP trace env with user-supplied env.
+ * Implicit (default-on) tracing backs off whenever the user already configured BYO OTLP env
+ * (on this call or at sandbox creation). Explicit tracing overrides endpoint/headers/traceparent
+ * while preserving caller-supplied `OTEL_SERVICE_NAME`.
+ */
+export function applyGuestTraceEnv<V>(
+  env: Readonly<Record<string, V>> | undefined,
+  traceEnv: TraceEnv | null,
+  options: { explicit: boolean; sandboxHasCustomOtel?: boolean },
+): Record<string, V | string> | undefined {
+  if (!traceEnv) return env ? { ...env } : undefined;
+
+  if (!options.explicit && (options.sandboxHasCustomOtel || hasUserOtelEnv(env))) {
+    return env ? { ...env } : undefined;
+  }
+
+  return mergeTraceEnv(env, traceEnv, options.explicit);
+}
+
+/** Build a clickable Beachside Cloud trace URL when cloud URL and org slug are known. */
+export function formatTraceUrl(cloudUrl: string, orgSlug: string, traceId: string): string {
+  let base = cloudUrl;
+
+  while (base.endsWith("/")) base = base.slice(0, -1);
+
+  return `${base}/${encodeURIComponent(orgSlug)}/operations/traces/${traceId}`;
+}
+
+export type TracePolicySource =
+  | "flag"
+  | "env"
+  | "profile"
+  | "config"
+  | "org_default"
+  | "local_state"
+  | "reporting_off"
+  | "signed_out"
+  | "missing_traces_url";
+
+export type TraceStatus = {
+  enabled: boolean;
+  source: TracePolicySource;
+  reason: string;
+  endpoint: string | null;
+  host: string | null;
+  reachable?: boolean;
+  reachabilityError?: string;
+};
+
+export type TracePolicyInput<V = string | undefined> = {
+  /** Explicit flag/option override (`--trace`/`--no-trace` or `cloud.trace`). */
+  flag?: boolean;
+  /** Human-readable reason for `flag` (defaults to `--trace` / `--no-trace`). */
+  flagReason?: string;
+  /** Process environment (`BEACHSIDE_TRACES`, `BEACHSIDE_CLOUD_REPORTING`, `BEACHSIDE_TRACES_URL`, `BEACHSIDE_CLOUD_URL`, `BEACHSIDE_TOKEN`). */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** CLI profile-level `trace` override. */
+  profileTrace?: boolean;
+  /** Optional profile name used in status reason text. */
+  profileName?: string;
+  /** `beachside.json` top-level `trace` override. */
+  configTrace?: boolean;
+  /** `beachside.json` `cloud.reporting` setting. */
+  configReporting?: boolean;
+  /** Explicit reporting-off override (in addition to `BEACHSIDE_CLOUD_REPORTING=0` and `configReporting: false`). */
+  reportingOff?: boolean;
+  /** True when local filesystem state store (`--state-dir`, `BEACHSIDE_STATE_DIR`, or `state.kind === "fs"`) is active. */
+  localState?: boolean;
+  /** Whether Beachside Cloud auth is available. */
+  signedIn?: boolean;
+  /** Custom reason when `signedIn === false` (e.g. `"signed in to a different cloud URL"`). */
+  signedOutReason?: string;
+  /** Whether an active org is selected; `false` disables tracing with `"no active org"`. */
+  hasActiveOrg?: boolean;
+  /**
+   * Org default trace setting (`body.trace` / `tokenInfo.traceDefault`).
+   * `true` or `null` means org default-on; `false` means org opted out;
+   * `"unavailable"` means org config could not be loaded.
+   */
+  orgDefault?: boolean | null | "unavailable";
+  /** Control-plane URL override (falls back to `env.BEACHSIDE_CLOUD_URL`). */
+  cloudUrl?: string;
+  /** OTLP traces URL override (falls back to `env.BEACHSIDE_TRACES_URL`). */
+  tracesUrl?: string;
+  /** Optional network policy for restricted-network warning checks. */
+  networkPolicy?: string;
+  /** Optional egress allowlist for restricted-network warning checks. */
+  networkAllowlist?: readonly string[];
+  /** Optional caller env for checking BYO OTel env (`hasUserOtelEnv`). */
+  userOtelEnv?: Readonly<Record<string, V>>;
+  /** True when the sandbox was created with user BYO OTel env. */
+  sandboxHasCustomOtel?: boolean;
+};
+
+export type TracePolicyDecision = TraceStatus & {
+  /** True when tracing was explicitly turned on locally (flag, env, profile, or config). */
+  explicit: boolean;
+  /** Base OTLP endpoint (without `/v1/traces`) when enabled and endpoints resolved. */
+  baseEndpoint: string | null;
+  /** Warning when `networkPolicy` restricts access to the target OTLP host. */
+  networkWarning?: string;
+  /** True when implicit guest tracing should back off because the caller or sandbox uses BYO OTel env. */
+  customOtelBackoff: boolean;
+};
+
+/**
+ * Single authoritative trace-policy and status resolver shared by SDK runtime, CLI runtime, and
+ * `whoami`/`doctor`.
+ *
+ * Precedence:
+ * local state store > reporting off > flag (`--trace`/`--no-trace`/`cloud.trace`) >
+ * `BEACHSIDE_TRACES` env > profile `trace` > `beachside.json` `trace` >
+ * org default (default-on when signed in) > off.
+ */
+export function resolveTracePolicy<V = string | undefined>(
+  input: TracePolicyInput<V>,
+): TracePolicyDecision {
+  if (input.localState) {
+    return {
+      enabled: false,
+      explicit: false,
+      source: "local_state",
+      reason: "local state store",
+      endpoint: null,
+      baseEndpoint: null,
+      host: null,
+      customOtelBackoff: false,
+    };
+  }
+
+  const reportingDisabled =
+    cloudReportingDisabledReason(input.env, input.configReporting) ??
+    (input.reportingOff ? "BEACHSIDE_CLOUD_REPORTING=0" : null);
+
+  if (reportingDisabled) {
+    return {
+      enabled: false,
+      explicit: false,
+      source: "reporting_off",
+      reason: reportingDisabled,
+      endpoint: null,
+      baseEndpoint: null,
+      host: null,
+      customOtelBackoff: false,
+    };
+  }
+
+  const fromEnv = parseTraceEnvValue(input.env?.BEACHSIDE_TRACES);
+
+  let localEnabled: boolean | undefined;
+  let source: TracePolicySource | undefined;
+  let reason: string | undefined;
+
+  if (input.flag !== undefined) {
+    localEnabled = input.flag;
+    source = "flag";
+    reason = input.flagReason ?? (input.flag ? "--trace" : "--no-trace");
+  } else if (fromEnv !== undefined) {
+    localEnabled = fromEnv;
+    source = "env";
+    reason = fromEnv
+      ? "BEACHSIDE_TRACES"
+      : `BEACHSIDE_TRACES=${input.env?.BEACHSIDE_TRACES?.trim() ?? "0"}`;
+  } else if (input.profileTrace !== undefined) {
+    localEnabled = input.profileTrace;
+    source = "profile";
+    reason = input.profileName ? `profile ${input.profileName}` : "profile";
+  } else if (input.configTrace !== undefined) {
+    localEnabled = input.configTrace;
+    source = "config";
+    reason = "beachside.json";
+  }
+
+  if (localEnabled === false && source && reason) {
+    return {
+      enabled: false,
+      explicit: false,
+      source,
+      reason,
+      endpoint: null,
+      baseEndpoint: null,
+      host: null,
+      customOtelBackoff: false,
+    };
+  }
+
+  const explicit = localEnabled === true;
+
+  if (input.signedIn === false) {
+    return {
+      enabled: false,
+      explicit,
+      source: "signed_out",
+      reason: input.signedOutReason ?? "signed out",
+      endpoint: null,
+      baseEndpoint: null,
+      host: null,
+      customOtelBackoff: false,
+    };
+  }
+
+  if (input.hasActiveOrg === false) {
+    return {
+      enabled: false,
+      explicit,
+      source: "signed_out",
+      reason: "no active org",
+      endpoint: null,
+      baseEndpoint: null,
+      host: null,
+      customOtelBackoff: false,
+    };
+  }
+
+  if (localEnabled === undefined) {
+    if (input.orgDefault === "unavailable") {
+      return {
+        enabled: false,
+        explicit: false,
+        source: "org_default",
+        reason: "org config unavailable",
+        endpoint: null,
+        baseEndpoint: null,
+        host: null,
+        customOtelBackoff: false,
+      };
+    }
+
+    if (input.orgDefault === false) {
+      return {
+        enabled: false,
+        explicit: false,
+        source: "org_default",
+        reason: "org Defaults",
+        endpoint: null,
+        baseEndpoint: null,
+        host: null,
+        customOtelBackoff: false,
+      };
+    }
+
+    if (input.orgDefault === undefined && input.signedIn !== true) {
+      return {
+        enabled: false,
+        explicit: false,
+        source: "signed_out",
+        reason: input.signedOutReason ?? "signed out",
+        endpoint: null,
+        baseEndpoint: null,
+        host: null,
+        customOtelBackoff: false,
+      };
+    }
+
+    source = "org_default";
+    reason = "org default";
+  }
+
+  const tracesUrl = input.tracesUrl ?? input.env?.BEACHSIDE_TRACES_URL;
+  const cloudUrl = input.cloudUrl ?? input.env?.BEACHSIDE_CLOUD_URL;
+  const endpoints = resolveTraceEndpoints({ tracesUrl, cloudUrl });
+
+  if (!endpoints) {
+    const hasTracesUrl = Boolean(tracesUrl?.trim());
+
+    return {
+      enabled: false,
+      explicit,
+      source: "missing_traces_url",
+      reason: hasTracesUrl
+        ? "invalid BEACHSIDE_TRACES_URL"
+        : "set BEACHSIDE_TRACES_URL for custom cloud URL",
+      endpoint: null,
+      baseEndpoint: null,
+      host: null,
+      customOtelBackoff: false,
+    };
+  }
+
+  const networkWarning = restrictedNetworkWarning(input.networkPolicy, {
+    allowlist: input.networkAllowlist,
+    tracesUrl: endpoints.baseEndpoint,
+  });
+
+  const customOtelBackoff =
+    !explicit && Boolean(input.sandboxHasCustomOtel || hasUserOtelEnv(input.userOtelEnv));
+
+  const host = new URL(endpoints.baseEndpoint).host;
+
+  return {
+    enabled: true,
+    explicit,
+    source: source ?? "org_default",
+    reason: reason ?? "org default",
+    endpoint: endpoints.tracesUrl,
+    baseEndpoint: endpoints.baseEndpoint,
+    host,
+    ...(networkWarning && { networkWarning }),
+    customOtelBackoff,
+  };
+}
+
+/** Format a single human-readable tracing status line for `whoami` or `doctor`. */
+export function formatTraceStatus(status: TraceStatus, style: "whoami" | "doctor"): string {
+  const prefix = style === "whoami" ? "traces: " : "traces       ";
+
+  if (!status.enabled) return `${prefix}off (${status.reason})`;
+
+  const hostPart = status.host ? ` · ${status.host}` : "";
+
+  const reachabilityPart =
+    status.reachable === true
+      ? " (reachable)"
+      : status.reachable === false
+        ? ` (unreachable: ${status.reachabilityError ?? "network error"})`
+        : "";
+
+  return `${prefix}on (${status.reason})${hostPart}${reachabilityPart}`;
 }
