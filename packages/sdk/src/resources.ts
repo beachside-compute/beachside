@@ -392,35 +392,37 @@ export class AdapterSnapshot {
           explicitTrace || (traceOption !== false && this.client.shouldAutoTraceGuest());
 
         if (wantTrace && (explicitTrace || !hasUserOtelEnv(restoreRest.env))) {
-          const networkPolicy = resolveNetworkPolicy(
-            restoreRest.network,
-            restoreRest.networkPolicy,
-            this.client.session.defaultNetworkPolicy ?? "internet",
-            this.client.session.networkPolicyAliases,
-          );
+          if (!this.client.session.snapshotRestore?.options?.env) {
+            if (explicitTrace) {
+              this.client.cloudSync?.warnTrace(
+                "Tracing env skipped on restore: this provider does not support restore-time env; pass trace: true on exec() instead.",
+              );
+            }
+          } else {
+            const networkPolicy = resolveNetworkPolicy(
+              restoreRest.network,
+              restoreRest.networkPolicy,
+              this.client.session.defaultNetworkPolicy ?? "internet",
+              this.client.session.networkPolicyAliases,
+            );
 
-          const traceEnv = await this.client.resolveTraceEnv(
-            {
-              sandboxId: registration?.id,
-              ttlSeconds:
-                restoreRest.lifecycle?.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
-              networkPolicy,
-              explicit: explicitTrace,
-              includeTraceParent: false,
-            },
-            options.signal,
-          );
+            const traceEnv = await this.client.resolveTraceEnv(
+              {
+                sandboxId: registration?.id,
+                ttlSeconds:
+                  restoreRest.lifecycle?.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
+                networkPolicy,
+                explicit: explicitTrace,
+                includeTraceParent: false,
+              },
+              options.signal,
+            );
 
-          if (traceEnv) {
-            if (this.client.session.snapshotRestore?.options?.env) {
+            if (traceEnv) {
               restoreRequest = {
                 ...restoreRest,
                 env: mergeTraceEnv(restoreRest.env, traceEnv, explicitTrace),
               };
-            } else if (explicitTrace) {
-              this.client.cloudSync?.warnTrace(
-                "Tracing env skipped on restore: this provider does not support restore-time env; pass trace: true on exec() instead.",
-              );
             }
           }
         }
