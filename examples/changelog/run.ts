@@ -186,8 +186,8 @@ async function main() {
   const notes = notesFile ? (await readFile(notesFile, "utf8")).trim() : notesSince();
   const path = process.env.CHANGELOG_ENTRY?.trim() || `${ENTRY_DIR}/${today}.md`;
 
-  if (!notes.split("\n").some((line) => !line.startsWith("+++"))) {
-    console.log("No package was released since the last entry.");
+  if (!notes.split("\n").some((line) => line.trim() && !line.startsWith("+++"))) {
+    console.log("Nothing new since the last entry.");
 
     return;
   }
