@@ -39,6 +39,35 @@ function createOtlpStub() {
   const fetchStub: typeof fetch = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const request = input instanceof Request ? input : new Request(input, init);
+
+      if (!request.url.includes("/v1/traces")) {
+        const pathname = new URL(request.url).pathname;
+
+        if (pathname === "/api/token") {
+          return Response.json({
+            org: { id: "org_stub", slug: "stub-org", name: "Stub Org" },
+            role: "developer",
+            name: "stub",
+          });
+        }
+
+        if (pathname.includes("/traces/tokens") && request.method.toUpperCase() === "POST") {
+          return Response.json(
+            {
+              id: "trc_stub_1",
+              token: "bsi_stub_ingest_token",
+              sandboxId: null,
+              expiresAt: "2030-01-01T00:00:00.000Z",
+            },
+            { status: 201 },
+          );
+        }
+
+        if (request.method.toUpperCase() === "DELETE") return new Response(null, { status: 204 });
+
+        return Response.json({ id: "sbx_00000000000000000001", version: "v1" }, { status: 201 });
+      }
+
       const rawBody = await request.text();
       // SAFETY: The stub only receives OTLP/HTTP JSON payloads produced by BuiltInTracer.
       const payload = JSON.parse(rawBody) as OtlpExportTraceServiceRequest;
@@ -122,8 +151,6 @@ afterEach(() => {
 test("OTLP JSON matches spec for create and all four phases (prepare, submit, wait, observe)", async () => {
   const otlp = createOtlpStub();
   const fixture = fixtureAdapter();
-  // Disable cloud fleet sync so the stub fetch only sees OTLP trace POSTs.
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
 
   const client = await Beachside.connect({
     ...fixture,
@@ -181,7 +208,7 @@ test("OTLP JSON matches spec for create and all four phases (prepare, submit, wa
     expect(req.url).toBe(DEFAULT_OTLP_TRACES_URL);
     expect(req.method).toBe("POST");
     expect(req.headers.get("content-type")).toBe("application/json");
-    expect(req.headers.get("authorization")).toBe("Bearer bst_test_org_token");
+    expect(req.headers.get("authorization")).toBe("Bearer bsi_stub_ingest_token");
   }
 
   // Verify OTLP resource and scope envelope.
@@ -242,7 +269,6 @@ test("OTLP JSON matches spec for create and all four phases (prepare, submit, wa
 test("a registered global provider suppresses the built-in tracer regardless of registration order", async () => {
   const otlp = createOtlpStub();
   const fixture = fixtureAdapter();
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
 
   // Connect BEFORE registering any global OpenTelemetry provider.
   const client = await Beachside.connect({
@@ -294,7 +320,6 @@ test("a registered global provider suppresses the built-in tracer regardless of 
 test("a global provider registered before connect suppresses all built-in spans including connect", async () => {
   const otlp = createOtlpStub();
   const fixture = fixtureAdapter();
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
 
   const exporter = new InMemorySpanExporter();
 
@@ -331,7 +356,6 @@ test("a global provider registered before connect suppresses all built-in spans 
 test("no forbidden fields (command, path, output, credentials) appear in OTLP JSON", async () => {
   const otlp = createOtlpStub();
   const fixture = fixtureAdapter();
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
 
   const client = await Beachside.connect({
     ...fixture,
@@ -376,15 +400,19 @@ test("no forbidden fields (command, path, output, credentials) appear in OTLP JS
 });
 
 test("an unreachable or failing OTLP endpoint never fails or slows an operation", async () => {
+  const cloudStub = createOtlpStub();
+
   const failingFetch: typeof fetch = Object.assign(
-    async (): Promise<Response> => {
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : String(input);
+
+      if (!url.includes("/v1/traces")) return cloudStub.fetchStub(input, init);
       throw new Error("connect ECONNREFUSED 127.0.0.1:4318");
     },
     { preconnect: () => {} },
   );
 
   const fixture = fixtureAdapter();
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
 
   const client = await Beachside.connect({
     ...fixture,
@@ -406,8 +434,12 @@ test("an unreachable or failing OTLP endpoint never fails or slows an operation"
   const releasers: Array<() => void> = [];
 
   const hangingFetch: typeof fetch = Object.assign(
-    (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
-      new Promise((resolve, reject) => {
+    (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = input instanceof Request ? input.url : String(input);
+
+      if (!url.includes("/v1/traces")) return cloudStub.fetchStub(input, init);
+
+      return new Promise((resolve, reject) => {
         const onAbort = () => reject(new Error("aborted"));
 
         init?.signal?.addEventListener("abort", onAbort, { once: true });
@@ -416,7 +448,8 @@ test("an unreachable or failing OTLP endpoint never fails or slows an operation"
           init?.signal?.removeEventListener("abort", onAbort);
           resolve(new Response("{}", { status: 200 }));
         });
-      }),
+      });
+    },
     { preconnect: () => {} },
   );
 
@@ -549,7 +582,7 @@ test("BuiltInTracer flushes pending spans on clean beforeExit", async () => {
 });
 
 test("tracesUrl enforces https/loopback, overrides default endpoint, and never leaks self-hosted tokens", async () => {
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
+  const stub = createOtlpStub();
 
   // Explicit programmatic cloud.tracesUrl fails fast on plaintext non-loopback HTTP and malformed URLs.
   await expect(
@@ -590,6 +623,7 @@ test("tracesUrl enforces https/loopback, overrides default endpoint, and never l
     cloud: {
       traces: true,
       token: "bst_test_org_token",
+      fetch: stub.fetchStub,
       onTraceWarning: (message) => urlWarnings.push(message),
     },
   });
@@ -607,6 +641,7 @@ test("tracesUrl enforces https/loopback, overrides default endpoint, and never l
     cloud: {
       traces: true,
       token: "bst_test_org_token",
+      fetch: stub.fetchStub,
       onTraceWarning: (message) => urlWarnings.push(message),
     },
   });
@@ -672,7 +707,6 @@ test("tracesUrl enforces https/loopback, overrides default endpoint, and never l
 
 test("opening many clients does not accumulate process beforeExit listeners", async () => {
   const otlp = createOtlpStub();
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
   const baseline = process.listenerCount("beforeExit");
 
   const clients = await Promise.all(
@@ -841,7 +875,6 @@ test("sandboxes.with joins create, exec, and cleanup destroy into one trace with
 });
 
 test("BuiltInTracer omits standalone successful connect/close roots but exports errors", async () => {
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
   const otlp = createOtlpStub();
 
   // Standalone successful connect + close emits no root spans.
@@ -888,7 +921,6 @@ test("BuiltInTracer omits standalone successful connect/close roots but exports 
 });
 
 test("processes.start instruments handle.wait as beachside.process.wait under the active trace", async () => {
-  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
   const otlp = createOtlpStub();
   const base = fixtureAdapter().adapter;
 
@@ -1749,4 +1781,42 @@ test("cloud.trace is the primary switch and takes precedence over deprecated clo
 
   // Deprecated alias still works when cloud.trace is omitted.
   expect(resolveBuiltInTracer({ token: "bst_t", traces: false }, undefined)).toBeNull();
+});
+
+test("BEACHSIDE_CLOUD_REPORTING=0 disables built-in tracer even when BEACHSIDE_TRACES=1 or cloud.trace=true", async () => {
+  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
+  process.env.BEACHSIDE_TRACES = "1";
+
+  expect(resolveBuiltInTracer({ token: "bst_org_secret", trace: true }, undefined)).toBeNull();
+  expect(resolveBuiltInTracer({ token: "bst_org_secret", traces: true }, undefined)).toBeNull();
+  expect(resolveBuiltInTracer({ token: "bst_org_secret" }, undefined)).toBeNull();
+
+  const seenRequests: string[] = [];
+
+  const spyFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL): Promise<Response> => {
+      seenRequests.push(input instanceof Request ? input.url : String(input));
+
+      return new Response("{}", { status: 200 });
+    },
+    { preconnect: () => {} },
+  );
+
+  const client = await Beachside.connect({
+    ...fixtureAdapter(),
+    config: {},
+    credentials: {},
+    cloud: {
+      trace: true,
+      token: "bst_org_secret",
+      fetch: spyFetch,
+    },
+  });
+
+  const box = await client.sandboxes.create({ environment: Image.prepared("alpine") });
+  await box.destroy();
+  await client.close();
+
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(seenRequests).toHaveLength(0);
 });

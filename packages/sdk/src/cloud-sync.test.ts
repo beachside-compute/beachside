@@ -12,7 +12,7 @@ import {
 } from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, type CloudPendingEvent } from "./index";
 import { cloudSync, readCliCloudSession } from "./cloud-sync";
-import { fleetStatus, sandboxUsage, type CloudRetryEvent } from "./reporting";
+import { StateClient, fleetStatus, sandboxUsage, type CloudRetryEvent } from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
 
@@ -1130,4 +1130,90 @@ test("CloudSync lookupByReference matches scope.partition regardless of JSON key
   const found = await sync.lookupByReference(reorderedRef);
   expect(found?.id).toBe("sbx_00000000000000000099");
   expect(found?.ref).toBe("sbx_client_order_1");
+});
+
+test("StateClient.fleet and CloudSync.lookupByReference accept references with receipt, history, >512-char partition, and extra fields", async () => {
+  const longPartitionValue = "p".repeat(1024);
+
+  const clientRef: SandboxReference = {
+    version: 1,
+    kind: "sandbox",
+    provider: "fake",
+    scope: {
+      authority: { kind: "account", id: "acc_cli" },
+      partition: { context: longPartitionValue },
+    },
+    nativeId: "sbx-native-cli-1",
+    ownership: "verified-created",
+  };
+
+  const serverRef = {
+    ...clientRef,
+    receipt: "rcpt_legacy_payload_v1",
+    history: [{ event: "created", at: "2026-01-01T00:00:00.000Z" }],
+    futureServerField: "preserved",
+  };
+
+  const fakeFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL): Promise<Response> => {
+      const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+
+      if (pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_cli", slug: "cli-org", name: "CLI Org" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (pathname === "/api/orgs/org_cli/fleet") {
+        return Response.json({
+          sandboxes: [
+            {
+              id: "sbx_00000000000000000123",
+              ref: "cli-box",
+              name: "cli-box",
+              provider: "fake",
+              status: "running",
+              user: { id: "usr_1", name: "dev" },
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              lastSeenAt: null,
+              archivedAt: null,
+              reference: serverRef,
+            },
+          ],
+          total: 1,
+          pageSize: 100,
+        });
+      }
+
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const stateClient = new StateClient({
+    url: "https://cloud.beachsidecompute.com",
+    org: "org_cli",
+    token: () => "bst_test",
+    fetch: fakeFetch,
+  });
+
+  const fleet = await stateClient.fleet({ limit: 100 });
+  expect(fleet.sandboxes).toHaveLength(1);
+  expect(fleet.sandboxes[0]!.reference?.receipt).toBe("rcpt_legacy_payload_v1");
+  expect(fleet.sandboxes[0]!.reference?.history).toEqual([
+    { event: "created", at: "2026-01-01T00:00:00.000Z" },
+  ]);
+  expect(fleet.sandboxes[0]!.reference?.scope.partition.context).toBe(longPartitionValue);
+
+  const sync = cloudSync(
+    { url: "https://cloud.beachsidecompute.com", token: "bst_test", fetch: fakeFetch, retries: 0 },
+    "fake",
+  )!;
+
+  const found = await sync.lookupByReference(clientRef);
+  expect(found?.id).toBe("sbx_00000000000000000123");
+  expect(found?.ref).toBe("cli-box");
 });

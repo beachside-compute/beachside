@@ -155,12 +155,25 @@ export function applyGuestTraceEnv<V>(
 }
 
 function warnLocalStateTracingSkipped(session: Session, flag: boolean | undefined): void {
-  if (flag === true || envTraceSetting(session.ctx.env) === true) {
+  if (flag === true || (flag !== false && envTraceSetting(session.ctx.env) === true)) {
     session.noteOnce(
       "local_state_trace_skipped",
       "warning: tracing skipped — the local state store disables Beachside Cloud tracing; running untraced",
     );
   }
+}
+
+async function cloudReportingDisabledReason(session: Session): Promise<string | null> {
+  const { env } = session.ctx;
+
+  if (reportingOff(env)) return "BEACHSIDE_CLOUD_REPORTING=0";
+
+  const loaded = await session.config();
+
+  if (!env.BEACHSIDE_TOKEN?.trim() && loaded.value.cloud?.reporting === false)
+    return "cloud.reporting=false";
+
+  return null;
 }
 
 export type TraceStatus = {
@@ -434,6 +447,19 @@ export async function shouldTrace(
     return false;
   }
 
+  const reportingDisabled = await cloudReportingDisabledReason(session);
+
+  if (reportingDisabled) {
+    if (flag === true || (flag !== false && envTraceSetting(session.ctx.env) === true)) {
+      session.noteOnce(
+        "cloud_reporting_trace_skipped",
+        `warning: tracing skipped — Beachside Cloud reporting is disabled (${reportingDisabled}); running untraced`,
+      );
+    }
+
+    return false;
+  }
+
   if (flag !== undefined) return flag;
 
   const fromEnv = envTraceSetting(session.ctx.env);
@@ -478,6 +504,20 @@ export async function prepareTraceEnv(
   const explicit = options.explicit ?? true;
   const remint = options.remint ?? false;
 
+  const reportingDisabled = await cloudReportingDisabledReason(session);
+
+  if (reportingDisabled) {
+    if (explicit) {
+      out.note(
+        remint
+          ? `warning: could not re-mint sandbox-scoped trace ingest token — Beachside Cloud reporting is disabled (${reportingDisabled}); continuing with unscoped token`
+          : `warning: tracing skipped — Beachside Cloud reporting is disabled (${reportingDisabled}); running untraced`,
+      );
+    }
+
+    return null;
+  }
+
   const endpoints = resolveTraceEndpoints({
     tracesUrl: session.ctx.env.BEACHSIDE_TRACES_URL,
     cloudUrl: session.ctx.env.BEACHSIDE_CLOUD_URL,
@@ -485,10 +525,16 @@ export async function prepareTraceEnv(
 
   if (!endpoints) {
     if (explicit) {
+      const invalidTracesUrl = session.ctx.env.BEACHSIDE_TRACES_URL?.trim();
+
       out.note(
-        remint
-          ? "warning: could not re-mint sandbox-scoped trace ingest token — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; continuing with unscoped token"
-          : "warning: tracing skipped — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; running untraced",
+        invalidTracesUrl
+          ? remint
+            ? `warning: could not re-mint sandbox-scoped trace ingest token — invalid BEACHSIDE_TRACES_URL (${invalidTracesUrl}); continuing with unscoped token`
+            : `warning: tracing skipped — invalid BEACHSIDE_TRACES_URL (${invalidTracesUrl}); use https (or http for localhost); running untraced`
+          : remint
+            ? "warning: could not re-mint sandbox-scoped trace ingest token — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; continuing with unscoped token"
+            : "warning: tracing skipped — set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL; running untraced",
       );
     }
 

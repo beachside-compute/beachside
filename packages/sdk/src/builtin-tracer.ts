@@ -1111,7 +1111,7 @@ export function resolveBuiltInTracer(
     env.BEACHSIDE_CLOUD_REPORTING?.trim().toLowerCase() ?? "",
   );
 
-  if (!explicitOn && reportingOff) return null;
+  if (reportingOff) return null;
 
   const token = config?.token ?? env.BEACHSIDE_TOKEN;
 
