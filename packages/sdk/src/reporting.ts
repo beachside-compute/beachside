@@ -20,62 +20,144 @@ export {
   updateBuiltInRootToken,
 } from "./builtin-tracer";
 
+/** Maximum serialized byte length Beachside Cloud accepts for a state record payload (64 KiB). */
+export const MAX_STATE_RECORD_BYTES = 64 * 1024;
+
+const ObservedSandboxScopeProjection = z.object({
+  authority: z.object({
+    kind: z.string().min(1).max(64),
+    id: z.string().min(1).max(512),
+  }),
+  partition: z
+    .record(z.string().min(1).max(64), z.string().max(2048))
+    .refine((partition) => Object.keys(partition).length <= 32),
+});
+
+const ObservedSandboxReferenceProjection = z
+  .object({
+    version: z.literal(1),
+    kind: z.literal("sandbox"),
+    provider: z.string().min(1).max(128),
+    scope: ObservedSandboxScopeProjection,
+    nativeId: z.string().min(1).max(512),
+    generation: z.string().min(1).max(512).optional(),
+    ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+  })
+  .nullable();
+
+const ObservedSandboxResourcesProjection = z.object({
+  vcpus: z.number().positive().max(4096),
+  memoryMiB: z
+    .number()
+    .int()
+    .positive()
+    .max(64 * 1024 * 1024),
+});
+
 /**
  * What the SDK sends to Beachside Cloud about a sandbox it created: a slice of the
  * CLI's sandbox record. It carries the provider's reference and labels, never keys, tokens,
- * commands or output.
+ * commands or output. Strict on write to match Beachside Cloud's authoritative schema.
  */
-export const ObservedSandboxRecord = z.strictObject({
+export const ObservedSandboxRecord = z
+  .strictObject({
+    format: z.literal(1),
+    kind: z.literal("sandbox"),
+    name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
+    /**
+     * `failed` means the provider refused the create after the record was registered; `suspended`
+     * means it sleeps after a confirmed suspend, and a resume sets `created` again.
+     */
+    status: z.enum(["creating", "created", "suspended", "failed", "unknown"]),
+    provider: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+    createdAt: z.iso.datetime({ offset: true }),
+    labels: z
+      .record(z.string().min(1).max(128), z.string().max(512))
+      .refine((labels) => Object.keys(labels).length <= 64),
+    image: z.string().min(1).max(512).optional(),
+    reference: z
+      .strictObject({
+        version: z.literal(1),
+        kind: z.literal("sandbox"),
+        provider: z.string().min(1).max(128),
+        scope: z.strictObject({
+          authority: z.strictObject({
+            kind: z.string().min(1).max(64),
+            id: z.string().min(1).max(512),
+          }),
+          partition: z
+            .record(z.string().min(1).max(64), z.string().max(2048))
+            .refine((partition) => Object.keys(partition).length <= 32),
+        }),
+        nativeId: z.string().min(1).max(512),
+        generation: z.string().min(1).max(512).optional(),
+        ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+      })
+      .nullable(),
+    adopted: z.literal(true).optional(),
+    /** The sandbox's size: observed when the adapter reads it, else as requested; absent if neither. */
+    resources: z
+      .strictObject({
+        vcpus: z.number().positive().max(4096),
+        memoryMiB: z
+          .number()
+          .int()
+          .positive()
+          .max(64 * 1024 * 1024),
+      })
+      .optional(),
+    /** The provider's own label for the sandbox's region, when known. */
+    region: z.string().min(1).max(128).optional(),
+  })
+  .refine(
+    (record) => new TextEncoder().encode(JSON.stringify(record)).length <= MAX_STATE_RECORD_BYTES,
+    "Record payload exceeds the 64 KiB limit.",
+  );
+
+export type ObservedSandboxRecord = z.infer<typeof ObservedSandboxRecord>;
+
+/**
+ * Tolerant reader for sandbox records returned by Beachside Cloud (`StateClient.get` and CLI
+ * projection): ignores unknown fields added by newer Cloud, CLI, or SDK versions while keeping
+ * the core `ObservedSandboxRecord` fields intact.
+ */
+export const ObservedSandboxRecordRead = z.object({
   format: z.literal(1),
   kind: z.literal("sandbox"),
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-  /**
-   * `failed` means the provider refused the create after the record was registered; `suspended`
-   * means it sleeps after a confirmed suspend, and a resume sets `created` again.
-   */
   status: z.enum(["creating", "created", "suspended", "failed", "unknown"]),
-  provider: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
+  provider: z.string().min(1).max(64),
   createdAt: z.iso.datetime({ offset: true }),
-  labels: z
-    .record(z.string().min(1).max(128), z.string().max(512))
-    .refine((labels) => Object.keys(labels).length <= 64),
-  image: z.string().min(1).max(512).optional(),
+  labels: z.record(z.string(), z.string()),
+  image: z.string().min(1).optional(),
   reference: z
-    .strictObject({
+    .object({
       version: z.literal(1),
       kind: z.literal("sandbox"),
-      provider: z.string().min(1).max(128),
-      scope: z.strictObject({
-        authority: z.strictObject({
-          kind: z.string().min(1).max(64),
-          id: z.string().min(1).max(512),
+      provider: z.string().min(1),
+      scope: z.object({
+        authority: z.object({
+          kind: z.string().min(1),
+          id: z.string().min(1),
         }),
-        partition: z
-          .record(z.string().min(1).max(64), z.string().max(2048))
-          .refine((partition) => Object.keys(partition).length <= 32),
+        partition: z.record(z.string(), z.string()),
       }),
-      nativeId: z.string().min(1).max(512),
-      generation: z.string().min(1).max(512).optional(),
+      nativeId: z.string().min(1),
+      generation: z.string().min(1).optional(),
       ownership: z.enum(["borrowed", "verified-created", "unknown"]),
     })
     .nullable(),
   adopted: z.literal(true).optional(),
-  /** The sandbox's size: observed when the adapter reads it, else as requested; absent if neither. */
   resources: z
-    .strictObject({
-      vcpus: z.number().positive().max(4096),
-      memoryMiB: z
-        .number()
-        .int()
-        .positive()
-        .max(64 * 1024 * 1024),
+    .object({
+      vcpus: z.number().positive(),
+      memoryMiB: z.number().int().positive(),
     })
     .optional(),
-  /** The provider's own label for the sandbox's region, when known. */
-  region: z.string().min(1).max(128).optional(),
+  region: z.string().min(1).optional(),
 });
 
-export type ObservedSandboxRecord = z.infer<typeof ObservedSandboxRecord>;
+export type ObservedSandboxRecordRead = z.infer<typeof ObservedSandboxRecordRead>;
 
 export const STATE_RECORD_KINDS = ["sandbox", "image", "snapshot"] as const;
 
@@ -134,7 +216,7 @@ export function observedReference(
     ownership: reference.ownership,
   };
 
-  return ObservedSandboxRecord.shape.reference.safeParse(projected).data ?? null;
+  return ObservedSandboxReferenceProjection.safeParse(projected).data ?? null;
 }
 
 export type SandboxUsage = Pick<ObservedSandboxRecord, "resources" | "region">;
@@ -155,8 +237,8 @@ export function sandboxUsage(input: {
   const observed = input.observed?.status === "known" ? input.observed.value : undefined;
 
   const resources =
-    fields.resources.safeParse(observed).data ??
-    fields.resources.safeParse(
+    ObservedSandboxResourcesProjection.safeParse(observed).data ??
+    ObservedSandboxResourcesProjection.safeParse(
       input.requested && {
         vcpus: input.requested.vcpus,
         memoryMiB: input.requested.memoryMiB,
@@ -692,7 +774,7 @@ export class StateClient {
     kind: "sandbox",
     ref: string,
     options?: CallOptions,
-  ): Promise<{ id: string; record: ObservedSandboxRecord; version: string } | null> {
+  ): Promise<{ id: string; record: ObservedSandboxRecordRead; version: string } | null> {
     return this.call(
       (signal) => this.recordPath(kind, ref, signal),
       { allow404: true },
@@ -704,7 +786,11 @@ export class StateClient {
         }
 
         return z
-          .object({ id: z.string().min(1), record: ObservedSandboxRecord, version: z.string() })
+          .object({
+            id: z.string().min(1),
+            record: ObservedSandboxRecordRead,
+            version: z.string(),
+          })
           .parse(await response.json());
       },
       options,
@@ -976,7 +1062,7 @@ const GitHubOidcExchangeResponse = z.object({
   token: z.string().min(1),
   expiresAt: z.iso.datetime({ offset: true }),
   org: z.object({ id: z.string().min(1), slug: z.string(), name: z.string() }),
-  role: z.literal("developer"),
+  role: z.string().min(1),
   integrations: z.array(z.string()),
   workflow: z.object({
     repository: z.string(),

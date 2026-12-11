@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { link, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { ResourceScope } from "@beachside/adapter";
 import { ResourceReference, type RecoveryReference } from "beachside";
-import { ObservedSandboxRecord } from "beachside/reporting";
+import { ObservedSandboxRecordRead, type ObservedSandboxRecord } from "beachside/reporting";
 import { z } from "zod";
 import { AddonRecord } from "./addons";
 import { SetupRecord } from "./setups";
@@ -33,7 +34,26 @@ export function sandboxId(record: Pick<SandboxRecord, "id" | "provider" | "name"
   );
 }
 
-export const SandboxGrantRecord = z.strictObject({
+/**
+ * Tolerant readers for persisted ResourceScope / ResourceReference objects: built from the
+ * canonical adapter shapes so future adapter fields are inherited automatically, while unknown
+ * fields from newer Cloud/CLI versions are stripped so strict adapter validation on `open()` and
+ * `Image.prepared()` still succeeds.
+ */
+const StoredResourceScope = z.object({
+  ...ResourceScope.shape,
+  authority: z.object(ResourceScope.shape.authority.shape),
+});
+
+function storedResourceReference<K extends "sandbox" | "image" | "snapshot">(kind: K) {
+  return z.object({
+    ...ResourceReference.shape,
+    kind: z.literal(kind),
+    scope: StoredResourceScope,
+  });
+}
+
+const sandboxGrantFields = {
   /** The broker's name in beachside.json; absent when it came from BEACHSIDE_BROKER_URL. */
   broker: z.string().min(1).optional(),
   /** The broker origin, so `rm` revokes at the broker that issued it. */
@@ -43,11 +63,13 @@ export const SandboxGrantRecord = z.strictObject({
   /** Variable names the grant set in the sandbox environment. */
   env: z.array(z.string().min(1)),
   expiresAt: z.iso.datetime({ offset: true }),
-});
+};
 
-export type SandboxGrantRecord = z.infer<typeof SandboxGrantRecord>;
+export const SandboxGrantRecord = z.looseObject(sandboxGrantFields);
 
-export const SandboxBoardRecord = z.strictObject({
+export type SandboxGrantRecord = z.infer<z.ZodObject<typeof sandboxGrantFields>>;
+
+const sandboxBoardFields = {
   /** The board's name in the beachbar config, so `rm` revokes on the board that issued it. */
   board: z.string().min(1),
   url: z.string().min(1),
@@ -55,48 +77,75 @@ export const SandboxBoardRecord = z.strictObject({
   agent: z.string().min(1),
   role: z.string().min(1),
   expiresAt: z.iso.datetime({ offset: true }).nullable(),
-});
+};
 
-export type SandboxBoardRecord = z.infer<typeof SandboxBoardRecord>;
+export const SandboxBoardRecord = z.looseObject(sandboxBoardFields);
 
-const SandboxConfigPin = z.discriminatedUnion("source", [
-  z.strictObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("org"),
-    version: z.number().int().positive(),
-  }),
-  z.strictObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("local"),
-  }),
+export type SandboxBoardRecord = z.infer<z.ZodObject<typeof sandboxBoardFields>>;
+
+const orgPinFields = {
+  name: z.string().min(1).max(128),
+  source: z.literal("org"),
+  version: z.number().int().positive(),
+};
+
+const localPinFields = {
+  name: z.string().min(1).max(128),
+  source: z.literal("local"),
+};
+
+const projectPinFields = {
+  name: z.string().min(1).max(128),
+  source: z.literal("project"),
+};
+
+const StrictSandboxConfigPin = z.discriminatedUnion("source", [
+  z.strictObject(orgPinFields),
+  z.strictObject(localPinFields),
 ]);
 
-const SandboxSetupPin = z.discriminatedUnion("source", [
-  z.strictObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("org"),
-    version: z.number().int().positive(),
-  }),
-  z.strictObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("local"),
-  }),
-  z.strictObject({
-    name: z.string().min(1).max(128),
-    source: z.literal("project"),
-  }),
+const StrictSandboxSetupPin = z.discriminatedUnion("source", [
+  z.strictObject(orgPinFields),
+  z.strictObject(localPinFields),
+  z.strictObject(projectPinFields),
 ]);
 
-/** Pinned profile, setup, and env-set versions used when the sandbox was created. */
+/** Strict pinned profile, setup, and env-set schema (matches Beachside Cloud's write contract). */
 export const SandboxConfigRecord = z.strictObject({
-  profile: SandboxConfigPin.optional(),
-  setups: z.array(SandboxSetupPin).max(64).optional(),
-  envSets: z.array(SandboxConfigPin).max(64).optional(),
+  profile: StrictSandboxConfigPin.optional(),
+  setups: z.array(StrictSandboxSetupPin).max(64).optional(),
+  envSets: z.array(StrictSandboxConfigPin).max(64).optional(),
 });
+
+export type SandboxConfigPin = z.infer<typeof StrictSandboxConfigPin>;
+
+export type SandboxSetupPin = z.infer<typeof StrictSandboxSetupPin>;
 
 export type SandboxConfigRecord = z.infer<typeof SandboxConfigRecord>;
 
-export const SandboxRecord = z.strictObject({
+const StoredSandboxConfigPin = z.discriminatedUnion("source", [
+  z.looseObject(orgPinFields),
+  z.looseObject(localPinFields),
+]);
+
+const StoredSandboxSetupPin = z.discriminatedUnion("source", [
+  z.looseObject(orgPinFields),
+  z.looseObject(localPinFields),
+  z.looseObject(projectPinFields),
+]);
+
+/** Tolerant persisted config pin schema: ignores/preserves extra fields on all pin variants. */
+const StoredSandboxConfigRecord = z.looseObject({
+  profile: StoredSandboxConfigPin.optional(),
+  setups: z.array(StoredSandboxSetupPin).max(64).optional(),
+  envSets: z.array(StoredSandboxConfigPin).max(64).optional(),
+});
+
+const StoredSandboxResources = z
+  .looseObject(ObservedSandboxRecordRead.shape.resources.unwrap().shape)
+  .optional();
+
+const sandboxRecordFields = {
   format: z.literal(1),
   kind: z.literal("sandbox"),
   /** Set once when the record is first written; absent on records from older CLIs. */
@@ -120,7 +169,7 @@ export const SandboxRecord = z.strictObject({
   createdAt: z.iso.datetime({ offset: true }),
   labels: z.record(z.string(), z.string()),
   image: z.string().optional(),
-  reference: ResourceReference.extend({ kind: z.literal("sandbox") }).nullable(),
+  reference: storedResourceReference("sandbox").nullable(),
   /**
    * Set by `beachside adopt`: the record came from a provider listing, not a create by this CLI, so
    * `rm` refuses it without --force and `rm --all` skips it. Absent on created records.
@@ -141,7 +190,7 @@ export const SandboxRecord = z.strictObject({
   /** Env-set secrets and how each reaches the sandbox; names only, never values. */
   secrets: z
     .array(
-      z.strictObject({
+      z.looseObject({
         env: z.string().min(1).max(256),
         /** `plain`: the value is in the sandbox env; `provider`: the provider brokers it. */
         delivery: z.enum(["plain", "provider"]),
@@ -153,24 +202,50 @@ export const SandboxRecord = z.strictObject({
   /** The beachbar token `create --board` put in the sandbox env; never the token itself. */
   board: SandboxBoardRecord.optional(),
   /** Size and region, for Beachside Cloud's cost estimates; absent when neither is known. */
-  resources: ObservedSandboxRecord.shape.resources,
-  region: ObservedSandboxRecord.shape.region,
+  resources: StoredSandboxResources,
+  region: ObservedSandboxRecordRead.shape.region,
   /** Pinned config sources and versions used to create this sandbox. */
-  config: SandboxConfigRecord.optional(),
+  config: StoredSandboxConfigRecord.optional(),
   /** True when the sandbox was created with user-supplied `OTEL_EXPORTER_OTLP_*` env. */
   customOtel: z.literal(true).optional(),
-});
+};
 
-export type SandboxRecord = z.infer<typeof SandboxRecord>;
+/**
+ * Persisted sandbox record (local FsStateStore and Beachside Cloud StateStore). Uses
+ * `z.looseObject` so unknown fields written by newer CLI or Cloud versions survive reads and
+ * read-modify-write updates without failing with `STORE_INVALID`.
+ */
+export const SandboxRecord = z.looseObject(sandboxRecordFields);
 
-export const RetainedResource = z.strictObject({
+export type SandboxRecord = Omit<
+  z.infer<z.ZodObject<typeof sandboxRecordFields>>,
+  "addons" | "setup" | "grant" | "board" | "config" | "resources" | "secrets"
+> & {
+  addons?: AddonRecord[];
+  setup?: SetupRecord;
+  grant?: SandboxGrantRecord;
+  board?: SandboxBoardRecord;
+  config?: SandboxConfigRecord;
+  resources?: ObservedSandboxRecord["resources"];
+  secrets?: Array<{
+    env: string;
+    delivery: "plain" | "provider";
+    hosts?: string[];
+  }>;
+};
+
+const retainedResourceFields = {
   kind: z.string().min(1),
   id: z.string().min(1),
   ownership: z.enum(["verified", "unknown"]),
   cleanup: z.enum(["manual", "provider_expiry", "none_known"]),
-});
+};
 
-export const ImageRecord = z.strictObject({
+export const RetainedResource = z.looseObject(retainedResourceFields);
+
+export type RetainedResource = z.infer<z.ZodObject<typeof retainedResourceFields>>;
+
+const imageRecordFields = {
   format: z.literal(1),
   kind: z.literal("image"),
   name: RecordName,
@@ -186,27 +261,40 @@ export const ImageRecord = z.strictObject({
   source: z.string().min(1),
   /** The SDK's prepared image, bound to the provider account and scope that built it. */
   prepared: z
-    .strictObject({
+    .looseObject({
       kind: z.literal("prepared"),
       value: z.string().min(1),
       provider: z.string().min(1),
-      scope: ResourceReference.shape.scope,
+      scope: StoredResourceScope,
     })
     .nullable(),
   /** Provider-side artifacts the build left behind. `beachside image rm` deletes the built image. */
   retainedResources: z.array(RetainedResource),
   /** The SDK's scoped image reference for the build; absent on records from older CLIs. */
-  reference: ResourceReference.extend({ kind: z.literal("image") }).optional(),
+  reference: storedResourceReference("image").optional(),
   recovery: z
     .custom<RecoveryReference>(
       (value) => z.record(z.string(), z.unknown()).safeParse(value).success,
     )
     .optional(),
-});
+};
 
-export type ImageRecord = z.infer<typeof ImageRecord>;
+export const ImageRecord = z.looseObject(imageRecordFields);
 
-export const SnapshotRecord = z.strictObject({
+export type ImageRecord = Omit<
+  z.infer<z.ZodObject<typeof imageRecordFields>>,
+  "prepared" | "retainedResources"
+> & {
+  prepared: {
+    kind: "prepared";
+    value: string;
+    provider: string;
+    scope: z.infer<typeof StoredResourceScope>;
+  } | null;
+  retainedResources: RetainedResource[];
+};
+
+const snapshotRecordFields = {
   format: z.literal(1),
   kind: z.literal("snapshot"),
   name: RecordName,
@@ -222,7 +310,7 @@ export const SnapshotRecord = z.strictObject({
   sandbox: z.string().min(1),
   /** What the capture keeps: `filesystem` or `filesystem+memory`. */
   preserve: z.string().min(1).nullable(),
-  reference: ResourceReference.extend({ kind: z.literal("snapshot") }).nullable(),
+  reference: storedResourceReference("snapshot").nullable(),
   recovery: z
     .custom<RecoveryReference>(
       (value) => z.record(z.string(), z.unknown()).safeParse(value).success,
@@ -230,7 +318,7 @@ export const SnapshotRecord = z.strictObject({
     .optional(),
   /** Set on setup caches: the snapshot belongs to the cache, never to a sandbox. */
   cache: z
-    .strictObject({
+    .looseObject({
       key: z.string().regex(/^[0-9a-f]{32}$/),
       /** The named setups or paths it caches, for `setup cache ls` and `setup cache rm`. */
       setup: z.string().min(1),
@@ -242,9 +330,20 @@ export const SnapshotRecord = z.strictObject({
       claimedAt: z.iso.datetime({ offset: true }).optional(),
     })
     .optional(),
-});
+};
 
-export type SnapshotRecord = z.infer<typeof SnapshotRecord>;
+export const SnapshotRecord = z.looseObject(snapshotRecordFields);
+
+export type SnapshotRecord = Omit<z.infer<z.ZodObject<typeof snapshotRecordFields>>, "cache"> & {
+  cache?: {
+    key: string;
+    setup: string;
+    builtAt: string;
+    buildSeconds: number | null;
+    maxAgeSeconds: number;
+    claimedAt?: string;
+  };
+};
 
 export type Records = { sandbox: SandboxRecord; image: ImageRecord; snapshot: SnapshotRecord };
 
