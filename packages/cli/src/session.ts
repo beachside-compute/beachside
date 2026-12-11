@@ -342,7 +342,7 @@ export class Session {
       cloud: record.cloudId
         ? {
             id: record.cloudId,
-            ref: record.id ?? record.name,
+            ref: record.name,
             name: record.name,
             ...(record.customOtel && { customOtel: true }),
           }

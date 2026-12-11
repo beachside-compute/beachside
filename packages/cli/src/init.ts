@@ -34,7 +34,7 @@ import {
   storeInKeychain,
 } from "./secrets";
 import type { Session } from "./session";
-import { newSandboxId, RecordName, type SandboxRecord, type StateStore } from "./store";
+import { RecordName, type SandboxRecord, type StateStore } from "./store";
 import { shellQuote } from "./transfer";
 import { parsePairs } from "./units";
 
@@ -418,7 +418,6 @@ async function claimTrySandbox(
     const record: SandboxRecord = {
       format: 1,
       kind: "sandbox",
-      id: newSandboxId(),
       name,
       status: "creating",
       profile: draft.name,
@@ -429,9 +428,7 @@ async function claimTrySandbox(
     };
 
     try {
-      const { version } = await store.create("sandbox", name, record);
-
-      return { record, version };
+      return await store.create("sandbox", name, record);
     } catch (cause) {
       if (!(cause instanceof CliError) || cause.code !== "CONFLICT" || attempt >= 8) throw cause;
     }

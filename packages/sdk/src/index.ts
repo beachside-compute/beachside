@@ -45,12 +45,7 @@ export type {
 
 export const Beachside = { connect: connectDirect };
 
-export type {
-  CloudSyncOptions,
-  CloudPendingEvent,
-  KnownCloudSandbox,
-  SandboxCloudHint,
-} from "./cloud-sync";
+export type { CloudSyncOptions, KnownCloudSandbox, SandboxCloudHint } from "./cloud-sync";
 
 export type { CloudRetryEvent } from "./reporting";
 

@@ -1,5 +1,7 @@
 import {
   DEFAULT_CLOUD_URL,
+  ObservedSandboxRecord,
+  RecordName,
   boundedLabels,
   cloudCause,
   cloudReportingDisabledReason,
@@ -15,11 +17,10 @@ import {
   type BuiltInTracer,
   type CloudRetryEvent,
   type GitHubOidcTokenProvider,
-  type ObservedSandboxRecord,
   type SandboxUsage,
   type StateRecordPayload,
 } from "./reporting";
-import { BeachsideError } from "./resource";
+import { BeachsideError, validateSandboxName, type RecoveryReference } from "./resource";
 import type { SandboxReference } from "@beachside/adapter";
 import { z } from "zod";
 import type { AdapterSandbox } from "./adapter-direct";
@@ -86,8 +87,6 @@ export type CloudSyncOptions = {
   timeoutMs?: number;
   /** Called before each retry. The SDK never prints. */
   onRetry?: (event: CloudRetryEvent) => void;
-  /** Called when an update could not be delivered and is kept to resend with the next cloud call. */
-  onPending?: (event: CloudPendingEvent) => void;
   /** Called when `trace: true` cannot mint an ingest token or runs on a restricted network. */
   onTraceWarning?: (message: string) => void;
   /**
@@ -134,27 +133,33 @@ export type CloudSyncOptions = {
   autoGuestTrace?: boolean;
 };
 
-export type CloudPendingEvent = {
-  ref: string;
-  name: string;
-  op: "put" | "delete";
-  /** The status the cloud should show once the update arrives; absent for a delete. */
-  status?: ObservedSandboxRecord["status"];
-  cause: StateClientError;
-  /** Updates this connection holds, this one included. */
-  pending: number;
-};
-
 type StoredSandboxRecord = StateRecordPayload & { status: ObservedSandboxRecord["status"] };
 
-type Pending = {
-  name: string;
-  op: "put" | "delete";
-  record?: StoredSandboxRecord;
+export type CloudRegistration = {
+  id: string;
+  ref: string;
+  record: ObservedSandboxRecord;
+  version: string;
+};
+
+export type CloudPrecheckResult = {
+  entry: Tracked;
+  present: boolean;
+  record?: StateRecordPayload;
   version?: string;
 };
 
-export type CloudRegistration = { id: string; ref: string; record: ObservedSandboxRecord };
+type SyncedCreateAction = "create" | "fork" | "restore";
+
+type LifecyclePrecheckAction = "destroy" | "suspend" | "resume";
+
+type CloudWriteAction = SyncedCreateAction | LifecyclePrecheckAction;
+
+const CREATE_ACTION_VERB: Record<SyncedCreateAction, string> = {
+  create: "created",
+  fork: "forked",
+  restore: "restored",
+};
 
 function isCI(env: Record<string, string | undefined>): boolean {
   return [
@@ -409,8 +414,6 @@ function random(length: number): string {
   return Array.from(bytes, (byte) => alphabet[byte % 32]).join("");
 }
 
-const RecordName = /^[a-z0-9][a-z0-9-]{0,62}$/;
-
 const ProviderName = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 type OidcMode = { provider: GitHubOidcTokenProvider; explicit: boolean };
@@ -444,9 +447,8 @@ type CachedTraceToken = {
   expiresAtMs: number;
 };
 
-/** Register-first creates, confirms and deletes after destroy, with updates kept in memory. */
+/** Authoritative register-first creates, CAS lifecycle updates, and pre-checked deletes. */
 export class CloudSync {
-  private readonly pending = new Map<string, Pending>();
   readonly tracked = new Map<string, Tracked>();
   private readonly knownContexts = new Map<string, SandboxTraceContext>();
   private readonly traceTokens = new Map<string, CachedTraceToken>();
@@ -461,8 +463,7 @@ export class CloudSync {
 
   constructor(
     private readonly client: StateClient,
-    private readonly provider: string,
-    private readonly onPending?: (event: CloudPendingEvent) => void,
+    readonly provider: string,
     private readonly oidc?: OidcMode,
     private readonly onTraceWarning?: (message: string) => void,
     readonly cloudUrl?: string,
@@ -754,20 +755,25 @@ export class CloudSync {
     return minted;
   }
 
-  /** Held updates, by ref; resent with this connection's next cloud call. */
-  pendingUpdates(): ReadonlyMap<string, Readonly<Pending>> {
-    return this.pending;
-  }
-
   /**
-   * Registers a `creating` record before anything happens at the provider. A cloud that cannot
-   * be reached or refuses fails the create with effect `none`. Returns `null` when implicit
-   * GitHub Actions OIDC auto-detection finds that the workflow is not trusted by Beachside Cloud.
+   * Registers a `creating` record at `:ref = name` before anything happens at the provider. A
+   * cloud that cannot be reached or refuses fails the create with effect `none`. Returns `null`
+   * when implicit GitHub Actions OIDC auto-detection finds that the workflow is not trusted.
    */
   async register(
-    labels: Record<string, string> = {},
+    input: { name?: string; labels?: Record<string, string> } = {},
     signal?: AbortSignal,
   ): Promise<CloudRegistration | null> {
+    const labels = input.labels ?? {};
+    const labelName = labels["beachside.name"];
+
+    const explicitName =
+      input.name !== undefined
+        ? validateSandboxName(input.name)
+        : labelName && RecordName.safeParse(labelName).success
+          ? labelName
+          : undefined;
+
     if (this.oidcState === "disabled") return null;
 
     if (this.oidc && this.oidcState === "pending") {
@@ -781,148 +787,167 @@ export class CloudSync {
           return null;
         }
 
-        throw registrationError(cause, true);
+        throw cloudPrecheckError(cause, "register", explicitName, true);
       }
     }
 
-    const ref = `sbx_${random(26)}`;
-    const named = labels["beachside.name"];
+    const provider = ProviderName.test(this.provider) ? this.provider : "custom";
+    const bounded = boundedLabels(labels);
 
-    const record: ObservedSandboxRecord = {
-      format: 1,
-      kind: "sandbox",
-      name: named && RecordName.test(named) ? named : `sdk-${random(8)}`,
-      status: "creating",
-      provider: ProviderName.test(this.provider) ? this.provider : "custom",
-      createdAt: new Date().toISOString(),
-      labels: boundedLabels(labels),
-      reference: null,
-    };
+    for (let attempt = 0; ; attempt++) {
+      const name = explicitName ?? `sdk-${random(8)}`;
 
-    const [registered] = await Promise.allSettled([
-      this.client.register(ref, record, signal ? { signal } : undefined),
-      this.resend(),
-    ]);
+      const record: ObservedSandboxRecord = {
+        format: 1,
+        kind: "sandbox",
+        name,
+        status: "creating",
+        provider,
+        createdAt: new Date().toISOString(),
+        labels: bounded,
+        reference: null,
+      };
 
-    if (registered.status === "rejected")
-      throw registrationError(registered.reason, Boolean(this.oidc));
+      try {
+        const registered = await this.client.register(
+          name,
+          record,
+          signal ? { signal } : undefined,
+        );
 
-    return { id: registered.value.id, ref, record };
+        return { id: registered.id, ref: name, record, version: registered.version };
+      } catch (cause) {
+        if (
+          !explicitName &&
+          cause instanceof StateClientError &&
+          cause.code === "CONFLICT" &&
+          attempt < 8
+        )
+          continue;
+
+        throw cloudPrecheckError(cause, "register", name, Boolean(this.oidc));
+      }
+    }
   }
 
-  /** Sends the create's outcome; one that cannot be delivered is held and reported. */
+  /**
+   * Pre-checks Beachside Cloud before a provider mutation (`destroy`, `suspend`, `resume`) so
+   * outages or refusals fail with `effect: "none"` before touching the provider, and returns the
+   * current record and CAS version for the post-provider update.
+   */
+  async precheck(
+    entry: Tracked,
+    action: LifecyclePrecheckAction,
+    signal?: AbortSignal,
+  ): Promise<CloudPrecheckResult | undefined> {
+    if (this.oidcState === "disabled") return undefined;
+
+    if (this.oidc && this.oidcState === "pending") {
+      try {
+        const exchanged = await this.oidc.provider.exchange(signal);
+        this.oidcState = "active";
+        this.orgTraceDefault = exchanged.traceDefault !== false;
+      } catch (cause) {
+        if (isGitHubOidcNotTrustedError(cause)) {
+          this.oidcState = "disabled";
+
+          return undefined;
+        }
+
+        throw cloudPrecheckError(cause, action, entry.name, true);
+      }
+    }
+
+    let found: Awaited<ReturnType<StateClient["getRecord"]>>;
+
+    try {
+      found = await this.client.getRecord("sandbox", entry.ref, signal ? { signal } : undefined);
+    } catch (cause) {
+      throw cloudPrecheckError(cause, action, entry.name, Boolean(this.oidc));
+    }
+
+    if (!found) {
+      if (action === "destroy") return { entry, present: false };
+
+      throw new BeachsideError(
+        "NOT_FOUND",
+        `Sandbox ${entry.name} was not found in Beachside Cloud`,
+        "none",
+      );
+    }
+
+    if (found.id !== entry.id) {
+      if (action === "destroy") return { entry, present: false };
+
+      throw new BeachsideError(
+        "CONFLICT",
+        `Sandbox name ${entry.name} now belongs to a different Beachside Cloud sandbox`,
+        "none",
+      );
+    }
+
+    entry.record = found.record;
+    entry.version = found.version;
+
+    return { entry, present: true, record: found.record, version: found.version };
+  }
+
+  /** Authoritatively settles a registered `creating` record via versioned CAS (`If-Match`). */
   async settle(
     registration: CloudRegistration,
     status: "created" | "failed" | "unknown",
     reference: SandboxReference | null = null,
     usage: SandboxUsage = {},
-  ): Promise<ObservedSandboxRecord> {
-    const record: ObservedSandboxRecord = {
+  ): Promise<{ record: ObservedSandboxRecord; version: string }> {
+    const record: ObservedSandboxRecord = ObservedSandboxRecord.parse({
       ...registration.record,
       ...usage,
       status,
       reference: observedReference(reference),
-    };
+    });
 
-    await this.deliver(registration.ref, { name: record.name, op: "put", record });
+    const updated = await this.client.updateRecord(
+      "sandbox",
+      registration.ref,
+      record,
+      registration.version,
+    );
 
-    return record;
+    return { record: updated.record, version: updated.version };
   }
 
-  /** Best-effort read of a sandbox's stored record and CAS version for lifecycle updates on reopened handles. */
-  async fetchRecord(
-    ref: string,
-  ): Promise<{ record: StateRecordPayload; version: string } | undefined> {
-    if (this.oidcState === "disabled") return undefined;
-
-    try {
-      const found = await this.client.getRecord("sandbox", ref, oneTry);
-
-      return found ? { record: found.record, version: found.version } : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  /** Sends a confirmed suspend (`suspended`) or resume (`created`), so the cloud stops or starts counting. */
+  /** Authoritatively sends a confirmed suspend (`suspended`) or resume (`created`) via CAS. */
   async changed(
     ref: string,
     record: StoredSandboxRecord,
-    version?: string,
-  ): Promise<string | undefined> {
-    return this.deliver(ref, {
-      name: record.name,
-      op: "put",
-      record,
-      ...(version && { version }),
-    });
+    version: string,
+  ): Promise<{ record: StoredSandboxRecord; version: string }> {
+    const updated = await this.client.updateRecord("sandbox", ref, record, version);
+
+    return { record: updated.record, version: updated.version };
   }
 
-  /** Deletes the record after the provider confirmed the destroy. */
-  async removed(ref: string, name: string): Promise<void> {
-    await this.deliver(ref, { name, op: "delete" });
-  }
-
-  private async send(ref: string, update: Pending, quiet = false): Promise<string | undefined> {
-    if (update.op === "delete") {
-      await this.client.remove("sandbox", ref, undefined, quiet ? oneTry : undefined);
-
-      return undefined;
-    }
-
-    const written = await this.client.putRecord(
-      "sandbox",
-      ref,
-      update.record!,
-      update.version ? { version: update.version } : {},
-      quiet ? oneTry : undefined,
-    );
-
-    return written.version;
-  }
-
-  private async deliver(ref: string, update: Pending): Promise<string | undefined> {
-    const [sent] = await Promise.allSettled([this.send(ref, update), this.resend(ref)]);
-
-    if (sent.status === "fulfilled") {
-      this.pending.delete(ref);
-
-      return sent.value;
-    }
-
-    const cause = asCloudError(sent.reason);
-    const held = this.pending.get(ref);
-    // A delete supersedes a put; otherwise the latest update wins.
-    this.pending.set(ref, held?.op === "delete" ? held : update);
-
+  /** Authoritatively deletes the sandbox record after the provider confirmed the destroy. */
+  async removed(entry: Tracked, version?: string): Promise<void> {
     try {
-      this.onPending?.({
-        ref,
-        name: update.name,
-        op: update.op,
-        ...(update.record && { status: update.record.status }),
-        cause,
-        pending: this.pending.size,
-      });
-    } catch {
-      // A failing callback must not fail the sandbox operation it reports on.
+      await this.client.remove("sandbox", entry.ref, version);
+    } catch (cause) {
+      // A concurrent metadata edit on the same sandbox bumps its version; re-verify identity and
+      // retry once so a teammate's edit never leaves a destroyed sandbox stuck, while a replacement
+      // created under the same name stays untouched.
+      if (version && cause instanceof StateClientError && cause.code === "CONFLICT") {
+        const current = await this.client.getRecord("sandbox", entry.ref);
+
+        if (!current || current.id !== entry.id) return;
+        await this.client.remove("sandbox", entry.ref, current.version);
+
+        return;
+      }
+
+      throw cause;
     }
-  }
-
-  /** One quiet attempt for each held update, apart from `skip`, which is being sent now. */
-  private async resend(skip?: string): Promise<void> {
-    await Promise.allSettled(
-      [...this.pending].map(async ([ref, update]) => {
-        if (ref === skip) return;
-        await this.send(ref, update, true);
-
-        if (this.pending.get(ref) === update) this.pending.delete(ref);
-      }),
-    );
   }
 }
-
-const oneTry = { retry: { attempts: 1 }, quiet: true };
 
 function asCloudError(cause: unknown): StateClientError {
   return cause instanceof StateClientError
@@ -930,7 +955,12 @@ function asCloudError(cause: unknown): StateClientError {
     : new StateClientError("REFUSED", cause instanceof Error ? cause.message : String(cause));
 }
 
-function registrationError(cause: unknown, usingOidc = false): BeachsideError {
+function cloudPrecheckError(
+  cause: unknown,
+  action: "register" | LifecyclePrecheckAction,
+  name: string | undefined,
+  usingOidc = false,
+): BeachsideError {
   const error = asCloudError(cause);
 
   if (error.code === "INTERRUPTED")
@@ -940,12 +970,14 @@ function registrationError(cause: unknown, usingOidc = false): BeachsideError {
     return new BeachsideError(
       "CONFLICT",
       "Multiple Beachside Cloud orgs match this repository; set BEACHSIDE_ORG or `cloud.org` to choose one",
+      "none",
     );
 
   if (usingOidc && error.errorCode === "workflow_not_trusted")
     return new BeachsideError(
       "FORBIDDEN",
       "This GitHub Actions workflow is not trusted by Beachside Cloud; add it on the Credentials page, set BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`",
+      "none",
     );
 
   if (usingOidc && error.code === "NOT_FOUND")
@@ -954,6 +986,16 @@ function registrationError(cause: unknown, usingOidc = false): BeachsideError {
       error.detail
         ? `Beachside Cloud org or OIDC endpoint not found (${error.detail}); check BEACHSIDE_ORG, \`cloud.org\`, and BEACHSIDE_CLOUD_URL`
         : "Beachside Cloud org or OIDC endpoint not found (404); check BEACHSIDE_ORG, `cloud.org`, and BEACHSIDE_CLOUD_URL",
+      "none",
+    );
+
+  if (error.code === "CONFLICT")
+    return new BeachsideError(
+      "CONFLICT",
+      action === "register" && name
+        ? `Sandbox name ${name} is already in use in Beachside Cloud`
+        : `Beachside Cloud rejected ${action}${name ? ` for ${name}` : ""} due to a conflict (${cloudCause(error)})`,
+      "none",
     );
 
   if (error.code === "UNAUTHENTICATED")
@@ -962,18 +1004,72 @@ function registrationError(cause: unknown, usingOidc = false): BeachsideError {
       usingOidc
         ? "Beachside Cloud refused GitHub Actions OIDC authentication; check `permissions: { id-token: write }`, set BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`"
         : "Beachside Cloud refused the token; check BEACHSIDE_TOKEN, or turn Beachside Cloud sync off with `cloud: false`",
+      "none",
+    );
+
+  if (error.code === "FORBIDDEN")
+    return new BeachsideError(
+      "FORBIDDEN",
+      `Beachside Cloud refused ${action === "register" ? "the sandbox" : action}${name ? ` (${name})` : ""} (${cloudCause(error)})`,
+      "none",
+    );
+
+  if (error.code === "NOT_FOUND")
+    return new BeachsideError(
+      "NOT_FOUND",
+      `Beachside Cloud could not find the org or sandbox (${cloudCause(error)})`,
+      "none",
     );
 
   if (error.retryable)
     return new BeachsideError(
       "UNAVAILABLE",
       `Beachside Cloud is unreachable (${cloudCause(error)}); try again later, or turn Beachside Cloud sync off with \`cloud: false\``,
+      "none",
+    );
+
+  if (error.errorCode === "sandbox_limit")
+    return new BeachsideError(
+      "FORBIDDEN",
+      error.detail ?? "Org sandbox limit reached (limits.maxSandboxes)",
+      "none",
     );
 
   return new BeachsideError(
-    error.code === "FORBIDDEN" ? "FORBIDDEN" : "UNAVAILABLE",
-    `Beachside Cloud refused the sandbox (${cloudCause(error)})`,
+    "OPERATION_FAILED",
+    `Beachside Cloud refused ${action === "register" ? "the sandbox" : action}${name ? ` (${name})` : ""} (${cloudCause(error)})`,
+    "none",
   );
+}
+
+function cloudWriteFailedError(
+  action: CloudWriteAction,
+  name: string,
+  cloudId: string,
+  provider: string,
+  box: AdapterSandbox,
+  cause: unknown,
+  operationReference?: RecoveryReference,
+): BeachsideError {
+  const error = asCloudError(cause);
+  const reason = cloudCause(error);
+
+  const message =
+    action === "destroy"
+      ? `Sandbox ${name} (${cloudId}) was destroyed on ${provider} (${box.id}), but Beachside Cloud could not delete its record (${reason}); do not blindly retry destroy — run \`beachside rm --force ${name}\` or archive ${cloudId} in Beachside Cloud`
+      : action === "suspend" || action === "resume"
+        ? `Sandbox ${name} (${cloudId}) was ${action === "suspend" ? "suspended" : "resumed"} on ${provider} (${box.id}), but Beachside Cloud could not record the status change (${reason}); do not blindly retry — inspect and reconcile the Cloud record`
+        : `Sandbox ${name} (${cloudId}) was ${CREATE_ACTION_VERB[action]} on ${provider} (${box.id}), but Beachside Cloud could not record it (${reason}); do not blindly retry ${action} — reconcile the Cloud record or clean up using the sandbox reference`;
+
+  const reference: RecoveryReference | undefined = operationReference
+    ? Object.freeze({
+        ...operationReference,
+        sandboxId: box.id,
+        ...(box.reference && { sandboxReference: box.reference }),
+      })
+    : undefined;
+
+  return new BeachsideError("CLOUD_WRITE_FAILED", message, "applied", undefined, reference);
 }
 
 /** The connection's sync, or null when it is off or no static token, CLI login session, or opted-in GitHub Actions OIDC is available. */
@@ -1047,7 +1143,6 @@ export function cloudSync(
       new CloudSync(
         client,
         provider,
-        cloudOption.onPending,
         undefined,
         cloudOption.onTraceWarning,
         url,
@@ -1132,7 +1227,6 @@ export function cloudSync(
       new CloudSync(
         client,
         provider,
-        cloudOption?.onPending,
         undefined,
         cloudOption?.onTraceWarning,
         url,
@@ -1195,7 +1289,6 @@ export function cloudSync(
       new CloudSync(
         client,
         provider,
-        cloudOption?.onPending,
         undefined,
         cloudOption?.onTraceWarning,
         cliSession.url,
@@ -1257,7 +1350,6 @@ export function cloudSync(
     new CloudSync(
       client,
       provider,
-      cloudOption?.onPending,
       { provider: oidc, explicit },
       cloudOption?.onTraceWarning,
       url,
@@ -1337,6 +1429,8 @@ export function trackSandbox(
     id: registration.id,
     ref: registration.ref,
     name: registration.record.name,
+    record: registration.record,
+    version: registration.version,
   });
 }
 
@@ -1344,7 +1438,13 @@ export function trackSandbox(
 export function seedTrackedSandbox(
   box: AdapterSandbox,
   sync: CloudSync,
-  info: { id: string; ref: string; name: string },
+  info: {
+    id: string;
+    ref: string;
+    name: string;
+    record?: StateRecordPayload;
+    version?: string;
+  },
 ): Tracked {
   const key = identity(box.reference);
 
@@ -1353,6 +1453,8 @@ export function seedTrackedSandbox(
     id: info.id,
     ref: info.ref,
     name: info.name,
+    ...(info.record !== undefined && { record: info.record }),
+    ...(info.version !== undefined && { version: info.version }),
   };
 
   if (key) {
@@ -1393,35 +1495,67 @@ export async function resolveTrackedSandbox(
   return sync.lookupByReference(box.reference, signal);
 }
 
-/** After a confirmed suspend or resume: report it, if the sandbox's record is tracked here. */
+/**
+ * Pre-checks Beachside Cloud before a provider mutation (`destroy`, `suspend`, `resume`) so an
+ * unreachable or refusing Cloud fails with `effect: "none"` before touching the provider.
+ */
+export async function precheckSandboxCloud(
+  box: AdapterSandbox,
+  action: LifecyclePrecheckAction,
+  signal?: AbortSignal,
+): Promise<CloudPrecheckResult | undefined> {
+  const entry = trackedEntry(box);
+
+  if (!entry || !entry.sync.syncEnabled) return undefined;
+
+  return entry.sync.precheck(entry, action, signal);
+}
+
+/** After a confirmed suspend or resume: authoritatively update Beachside Cloud via CAS. */
 export async function sandboxLifecycle(
   box: AdapterSandbox,
   status: "suspended" | "created",
+  precheck?: CloudPrecheckResult,
+  operationReference?: RecoveryReference,
 ): Promise<void> {
-  const entry = trackedEntry(box);
+  const entry = precheck?.entry ?? trackedEntry(box);
 
   if (!entry || !entry.sync.syncEnabled) return;
 
-  if (!entry.record) {
-    const hydrated = await entry.sync.fetchRecord(entry.ref);
+  const baseRecord = precheck?.record ?? entry.record;
+  const version = precheck?.version ?? entry.version;
 
-    if (!hydrated) return;
-    entry.record = hydrated.record;
-    entry.version = hydrated.version;
-  }
+  if (!baseRecord || !version) return;
 
-  if (entry.record.status === status) return;
+  const nextReference = observedReference(box.reference);
+
+  if (
+    baseRecord.status === status &&
+    JSON.stringify(baseRecord.reference ?? null) === JSON.stringify(nextReference)
+  )
+    return;
 
   const nextRecord: StoredSandboxRecord = {
-    ...entry.record,
+    ...baseRecord,
     status,
-    reference: observedReference(box.reference),
+    reference: nextReference,
   };
 
-  entry.record = nextRecord;
-  const nextVersion = await entry.sync.changed(entry.ref, nextRecord, entry.version);
-
-  if (nextVersion !== undefined) entry.version = nextVersion;
+  try {
+    const updated = await entry.sync.changed(entry.ref, nextRecord, version);
+    entry.record = updated.record;
+    entry.version = updated.version;
+  } catch (cause) {
+    throw cloudWriteFailedError(
+      status === "suspended" ? "suspend" : "resume",
+      entry.name,
+      entry.id,
+      entry.sync.provider,
+      box,
+      cause,
+      operationReference,
+    );
+  }
 }
 
 /** The sandbox's size and region, read best-effort: a failed or slow inspect falls back to the requested size. */
@@ -1442,13 +1576,17 @@ async function observeUsage(
   });
 }
 
-/** After a confirmed destroy: delete the sandbox's record, if one was made here. */
-export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
+/** After a confirmed destroy: authoritatively delete the sandbox's Cloud record. */
+export async function untrackSandbox(
+  box: AdapterSandbox,
+  precheck?: CloudPrecheckResult,
+  operationReference?: RecoveryReference,
+): Promise<void> {
   const sync = box.syncClient;
 
   if (!sync) return;
   const key = identity(box.reference);
-  const entry = key ? sync.tracked.get(key) : trackedHandles.get(box);
+  const entry = precheck?.entry ?? (key ? sync.tracked.get(key) : trackedHandles.get(box));
 
   if (!entry) return;
 
@@ -1456,38 +1594,79 @@ export async function untrackSandbox(box: AdapterSandbox): Promise<void> {
   else trackedHandles.delete(box);
   entry.sync.evictTraceToken(entry.id);
 
-  if (entry.sync.syncEnabled) await entry.sync.removed(entry.ref, entry.name);
+  if (!entry.sync.syncEnabled || precheck?.present === false) return;
+
+  try {
+    await entry.sync.removed(entry, precheck?.version ?? entry.version);
+  } catch (cause) {
+    throw cloudWriteFailedError(
+      "destroy",
+      entry.name,
+      entry.id,
+      entry.sync.provider,
+      box,
+      cause,
+      operationReference,
+    );
+  }
 }
 
-/** Register, create, confirm: `failed` when the provider refused, `unknown` when it may exist. */
+export type SyncedCreateOutcome = {
+  box: AdapterSandbox;
+  operationReference?: RecoveryReference;
+};
+
+/** Register, create, confirm via CAS: `failed` when the provider refused, `unknown` when it may exist. */
 export async function syncedCreate(
   sync: CloudSync | null | undefined,
-  request: { labels?: Record<string, string>; region?: string } | undefined,
+  request: { name?: string; labels?: Record<string, string>; region?: string } | undefined,
   signal: AbortSignal | undefined,
-  create: (registration: CloudRegistration | null) => Promise<AdapterSandbox>,
+  create: (registration: CloudRegistration | null) => Promise<SyncedCreateOutcome>,
+  action: SyncedCreateAction = "create",
 ): Promise<AdapterSandbox> {
-  if (!sync || !sync.syncEnabled) return create(null);
+  if (request?.name !== undefined) validateSandboxName(request.name);
+
+  if (!sync || !sync.syncEnabled) return (await create(null)).box;
 
   // An abandoned create leaves no record behind.
   if (signal?.aborted)
     throw new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
-  const registration = await sync.register(request?.labels, signal);
 
-  if (!registration) return create(null);
-  let box: AdapterSandbox;
+  const registration = await sync.register(
+    { name: request?.name, labels: request?.labels },
+    signal,
+  );
+
+  if (!registration) return (await create(null)).box;
+  let outcome: SyncedCreateOutcome;
 
   try {
-    box = await create(registration);
+    outcome = await create(registration);
   } catch (error) {
     const refused = error instanceof BeachsideError && error.effect === "none";
-    await sync.settle(registration, refused ? "failed" : "unknown");
+    await sync.settle(registration, refused ? "failed" : "unknown").catch(() => undefined);
     throw error;
   }
 
+  const { box, operationReference } = outcome;
   const entry = trackSandbox(box, sync, registration);
   const usage = await observeUsage(box, sync, request?.region);
 
-  entry.record = await sync.settle(registration, "created", box.reference, usage);
+  try {
+    const settled = await sync.settle(registration, "created", box.reference, usage);
+    entry.record = settled.record;
+    entry.version = settled.version;
+  } catch (cause) {
+    throw cloudWriteFailedError(
+      action,
+      registration.record.name,
+      registration.id,
+      sync.provider,
+      box,
+      cause,
+      operationReference,
+    );
+  }
 
   return box;
 }

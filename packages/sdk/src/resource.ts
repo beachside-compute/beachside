@@ -1,5 +1,6 @@
 import type { DestroyValue, OperationOutcome } from "@beachside/adapter";
 import { SnapshotRequest, MountSpec } from "@beachside/adapter";
+import { RecordName } from "./reporting";
 import type {
   AdapterDirectClient,
   AdapterSandbox,
@@ -67,6 +68,12 @@ export const Image = {
 export type NetworkPolicy = "blocked" | "internet" | "allow" | (string & {});
 
 export type CreateInput = {
+  /**
+   * Optional org-unique sandbox name (`^[a-z0-9][a-z0-9-]{0,62}$`). Used as the Beachside Cloud
+   * active key so CLI commands (`beachside exec <name>`) and fleet views find it by name.
+   * Omitted uses a valid `beachside.name` label when present, else auto-generates `sdk-<rand>`.
+   */
+  name?: string;
   /**
    * A short-lived grant, such as `broker.sandbox({ ... })` from `@beachside/credential-client`.
    * Its environment reaches every command, process and terminal started through this connection.
@@ -546,7 +553,19 @@ export function resolveNetworkPolicy(
   return Object.hasOwn(aliases, requested) ? aliases[requested]! : requested;
 }
 
-export type ValidatedCreate = Omit<CreateInput, "network" | "env"> & {
+export function validateSandboxName(name: string): string {
+  const parsed = RecordName.safeParse(name);
+
+  if (!parsed.success)
+    throw new BeachsideError(
+      "INVALID_ARGUMENT",
+      "Invalid sandbox name: use 1-63 lowercase letters, digits and dashes, starting with a letter or digit",
+    );
+
+  return parsed.data;
+}
+
+export type ValidatedCreate = Omit<CreateInput, "name" | "network" | "env"> & {
   environment: ImageInput;
   networkPolicy: string;
   env?: Record<string, string>;
@@ -600,6 +619,7 @@ function validateCreateRequest(
 ): ValidatedCreate {
   const parsed = z
     .strictObject({
+      name: RecordName.optional(),
       environment: z
         .discriminatedUnion("kind", [
           z.strictObject({
@@ -636,6 +656,14 @@ function validateCreateRequest(
     .safeParse(input === undefined ? {} : input);
 
   if (!parsed.success) {
+    if (
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JavaScript callers can pass any create input.
+      typeof input === "object" &&
+      input !== null &&
+      input.name !== undefined
+    )
+      validateSandboxName(input.name);
+
     // Report only the bounds; environment keys and values never enter a message.
     if (
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JavaScript callers can pass any create input.
@@ -669,7 +697,7 @@ function validateCreateRequest(
     );
   }
 
-  const { network, env: _env, trace: _trace, ...request } = parsed.data;
+  const { name: _name, network, env: _env, trace: _trace, ...request } = parsed.data;
 
   const networkPolicy = resolveNetworkPolicy(
     network,

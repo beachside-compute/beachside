@@ -33,6 +33,7 @@ import {
   raceAbort,
   resolveNetworkPolicy,
   validateResourceInput,
+  validateSandboxName,
   type NetworkPolicy,
   type ReadOptions,
   type SandboxHandle,
@@ -83,6 +84,11 @@ async function resourceRead<T>(
 /** SDK restore input; native RestoreRequest remains fully resolved. */
 export type RestoreInput = Omit<RestoreRequest, "networkPolicy" | "lifetimeSeconds" | "env"> &
   SetupCreateOptions & {
+    /**
+     * Optional org-unique sandbox name (`^[a-z0-9][a-z0-9-]{0,62}$`) for the restored sandbox.
+     * Used as the Beachside Cloud active key; omitted auto-generates `sdk-<rand>`.
+     */
+    name?: string;
     /**
      * Environment for the restored sandbox. `secret(value)` applies like on create; brokered
      * `secret(value, { hosts })` values are not applied on restore and reject before any effect.
@@ -203,15 +209,18 @@ export class AdapterSnapshot {
       normalized = { ...request, mounts: undefined };
     }
 
+    if (normalized?.name !== undefined) validateSandboxName(normalized.name);
+
     const selection = z
       .looseObject({
+        name: z.string().optional(),
         network: z.string().min(1).max(128).optional(),
         trace: z.boolean().optional(),
       })
       .safeParse(normalized);
 
     if (!selection.success) throw new BeachsideError("INVALID_ARGUMENT", "Invalid restore request");
-    const { network, lifecycle, trace, ...rest } = selection.data;
+    const { name: _name, network, lifecycle, trace, ...rest } = selection.data;
     // SAFETY: splitEnv passes anything that is not a plain object through for validation below.
     const split = splitEnv(rest.env as RestoreInput["env"]);
 
@@ -376,11 +385,10 @@ export class AdapterSnapshot {
           Object.prototype.toString.call(rest) === "[object Object]";
 
         if (!isPlainObject) {
-          return waitFor(
-            this.client.telemetry,
-            await internalMethod(this.submitRestore)(rest, options),
-            options,
-          );
+          const operation = await internalMethod(this.submitRestore)(rest, options);
+          const box = await waitFor(this.client.telemetry, operation, options);
+
+          return { box, operationReference: operation.reference };
         }
 
         const { trace: traceOption, ...restoreRest } = rest;
@@ -427,12 +435,12 @@ export class AdapterSnapshot {
           }
         }
 
-        return waitFor(
-          this.client.telemetry,
-          await internalMethod(this.submitRestore)(restoreRequest, options),
-          options,
-        );
+        const operation = await internalMethod(this.submitRestore)(restoreRequest, options);
+        const box = await waitFor(this.client.telemetry, operation, options);
+
+        return { box, operationReference: operation.reference };
       },
+      "restore",
     );
 
     if (

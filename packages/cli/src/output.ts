@@ -99,7 +99,13 @@ export function describeError(cause: unknown): ErrorReport {
     if (cause.outcome && "sandbox" in cause.outcome && cause.outcome.sandbox)
       known = { reference: cause.outcome.sandbox };
 
-    if (cause.reference) known = { ...known, recovery: cause.reference };
+    if (cause.reference)
+      known = {
+        ...known,
+        ...(!known?.reference &&
+          cause.reference.sandboxReference && { reference: cause.reference.sandboxReference }),
+        recovery: cause.reference,
+      };
 
     const outcome: Outcome = partial
       ? "partial"

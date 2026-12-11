@@ -187,12 +187,15 @@ export const StateRecordPayload = z.looseObject({
 
 export type StateRecordPayload = z.infer<typeof StateRecordPayload>;
 
+/** Unique active name for a record (`^[a-z0-9][a-z0-9-]{0,62}$`), shared by SDK and CLI. */
+export const RecordName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+
 /** The id Beachside Cloud gives a sandbox in the fleet, as shown in the dashboard. */
 export const CloudSandboxId = z.string().regex(/^sbx_[0-9A-Za-z]{20}$/);
 
 /**
- * The client's own id for a record, such as the CLI's `sbx_…`. Unlike a name it is never reused,
- * so a record from another machine or a removed sandbox's late report cannot land on this one.
+ * The address segment for a state record in Beachside Cloud (`:ref`). New SDK and CLI records use
+ * `RecordName`; underscores remain accepted so older `sbx_…` rows can still be read and removed.
  */
 export const RecordRef = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
 
@@ -860,6 +863,27 @@ export class StateClient {
       async (response) => Written.parse(await response.json()),
       options,
     );
+  }
+
+  /**
+   * Compare-and-swap update of an existing state record (`If-Match: <version>`).
+   * Rejects with `StateClientError("CONFLICT")` when the stored row changed concurrently,
+   * and returns `{ id, record, version }` for subsequent CAS writes.
+   */
+  async updateRecord<R extends StateRecordPayload = StateRecordPayload>(
+    kind: StateRecordKind,
+    ref: string,
+    record: R,
+    version: string,
+    options?: CallOptions,
+  ): Promise<{ id: string; record: R; version: string }> {
+    if (!version.trim())
+      throw new StateClientError("REFUSED", "updateRecord requires a non-empty CAS version");
+
+    const parsed = StateRecordPayload.parse(record);
+    const written = await this.putRecord(kind, ref, parsed, { version }, options);
+
+    return { id: written.id, record, version: written.version };
   }
 
   /**
