@@ -343,6 +343,26 @@ const TokenInfo = z.object({
   traceDefault: z.boolean().optional(),
 });
 
+export type OrgSettingsInfo = {
+  orgId: string;
+  version: number;
+  body: {
+    defaultProfile?: string | null;
+    maxSandboxes?: number | null;
+    trace?: boolean | null;
+  };
+};
+
+const OrgSettingsInfo = z.object({
+  orgId: z.string().min(1),
+  version: z.number().int().nonnegative(),
+  body: z.object({
+    defaultProfile: z.string().nullable().optional(),
+    maxSandboxes: z.number().int().nullable().optional(),
+    trace: z.boolean().nullable().optional(),
+  }),
+});
+
 export const TraceIngestToken = z.object({
   id: z.string().min(1),
   token: z.string().min(1),
@@ -634,6 +654,16 @@ export class StateClient {
       () => "/api/token",
       {},
       async (response) => TokenInfo.parse(await response.json()),
+      options,
+    );
+  }
+
+  /** The org's settings document: `GET /api/orgs/:org/config/settings`. */
+  orgSettings(options?: CallOptions): Promise<OrgSettingsInfo> {
+    return this.call(
+      (signal) => this.orgPath("/config/settings", signal),
+      {},
+      async (response) => OrgSettingsInfo.parse(await response.json()),
       options,
     );
   }

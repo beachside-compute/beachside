@@ -993,6 +993,7 @@ export class BuiltInTracer {
       },
       body,
       signal: AbortSignal.timeout(this.timeoutMs),
+      redirect: "error",
     });
   }
 

@@ -553,29 +553,30 @@ const ProfileNetwork = z.looseObject({
   networkPolicy: z.string().min(1).optional(),
 });
 
-function allowlistReachesOtlp(hosts: readonly string[]): boolean {
-  return hosts.some((host) => {
-    const normalized = host.trim().toLowerCase();
+type TraceNetwork = { network?: string; allowlist?: readonly string[] };
 
-    return normalized === "otlp.beachside.sh" || normalized === "*.beachside.sh";
-  });
-}
+function profileTraceNetwork(
+  profile: ResolvedProfile | undefined,
+  overrideNetwork?: string,
+): TraceNetwork {
+  if (overrideNetwork !== undefined) return { network: overrideNetwork };
 
-function profileNetwork(profile: ResolvedProfile): string | undefined {
+  if (!profile) return {};
+
   const parsed = ProfileNetwork.safeParse(profile.config);
 
-  if (!parsed.success) return undefined;
+  if (!parsed.success) return {};
 
   if (parsed.data.network !== undefined) {
     if (z.string().safeParse(parsed.data.network).success)
-      return z.string().parse(parsed.data.network);
+      return { network: z.string().parse(parsed.data.network) };
 
     const allow = z.object({ allow: z.array(z.string()) }).parse(parsed.data.network).allow;
 
-    return allowlistReachesOtlp(allow) ? "internet" : "allow";
+    return { network: "allow", allowlist: allow };
   }
 
-  return parsed.data.networkPolicy;
+  return parsed.data.networkPolicy ? { network: parsed.data.networkPolicy } : {};
 }
 
 function profileImage(profile: ResolvedProfile): string | undefined {
@@ -889,7 +890,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
           {
             ...(claimed.record.cloudId && { sandboxId: claimed.record.cloudId }),
             ttlSeconds: request.lifetimeSeconds,
-            network: request.network ?? profileNetwork(profile),
+            ...profileTraceNetwork(profile, request.network),
             explicit: explicitCreateTrace,
             includeTraceParent: false,
           },
@@ -1464,7 +1465,7 @@ export async function createCommand(session: Session, flags: Flags): Promise<num
         "beachside.cli.create",
         {
           ttlSeconds: request.lifetimeSeconds,
-          network: request.network ?? (createProfile ? profileNetwork(createProfile) : undefined),
+          ...profileTraceNetwork(createProfile, request.network),
           explicit,
         },
         () => runCreateAndSetup(),
@@ -2209,7 +2210,7 @@ function cacheCapture(
             {
               ...(created.record.cloudId && { sandboxId: created.record.cloudId }),
               ttlSeconds: restoreRequest.lifetimeSeconds,
-              network: restoreRequest.network ?? profileNetwork(caching.profile),
+              ...profileTraceNetwork(caching.profile, restoreRequest.network),
               explicit: explicitRestoreTrace,
               includeTraceParent: false,
             },
@@ -3569,7 +3570,7 @@ export async function execCommand(session: Session, flags: Flags): Promise<numbe
       "beachside.cli.exec",
       {
         ...(target.record.cloudId && { sandboxId: target.record.cloudId }),
-        network: profile ? profileNetwork(profile) : undefined,
+        ...profileTraceNetwork(profile),
         explicit,
       },
       async (traceEnv) => {
@@ -3669,7 +3670,7 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
       "beachside.cli.sh",
       {
         ...(found.record.cloudId && { sandboxId: found.record.cloudId }),
-        network: profile ? profileNetwork(profile) : undefined,
+        ...profileTraceNetwork(profile),
         explicit,
       },
       async (traceEnv) => {
@@ -3731,16 +3732,6 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
   const runBody = async (traceEnv: TraceEnv | null) => {
     created = await createCached(session, request, caching);
-    const activeTraceEnv = activePreparedTraceEnv() ?? traceEnv;
-
-    const mergedRunEnv = activeTraceEnv
-      ? applyGuestTraceEnv(input.env, activeTraceEnv, {
-          explicit: explicitRunTrace,
-          sandboxHasCustomOtel: created.record.customOtel,
-        })
-      : input.env;
-
-    const execInputWithTrace = mergedRunEnv ? { ...input, env: mergedRunEnv } : input;
 
     // An unrecorded sandbox still runs nothing and is still destroyed below.
     if (created.unrecorded) failure = unrecordedError(created);
@@ -3780,6 +3771,18 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
         if (setupFailure)
           throw keep ? setupFailure : setupFailed(setupFailure.message, created.record.name, false);
+
+        const activeTraceEnv = activePreparedTraceEnv() ?? traceEnv;
+
+        const mergedRunEnv = activeTraceEnv
+          ? applyGuestTraceEnv(input.env, activeTraceEnv, {
+              explicit: explicitRunTrace,
+              sandboxHasCustomOtel: created.record.customOtel,
+            })
+          : input.env;
+
+        const execInputWithTrace = mergedRunEnv ? { ...input, env: mergedRunEnv } : input;
+
         out.status.report("working", `beachside run: running in ${created.record.name}`);
         // The command runs in the pushed folder unless --cwd says otherwise.
         result = await execute(
@@ -3816,7 +3819,7 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
         "beachside.cli.run",
         {
           ...(keep && { ttlSeconds: request.lifetimeSeconds }),
-          network: request.network ?? (runProfile ? profileNetwork(runProfile) : undefined),
+          ...profileTraceNetwork(runProfile, request.network),
           explicit: explicitRunTrace,
         },
         runBody,

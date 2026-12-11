@@ -16,6 +16,7 @@ import {
   type TraceEnv,
 } from "beachside/reporting";
 import { cloudConfig, cloudTraceTarget, reportingOff } from "./cloud-auth";
+import { cloudOrigin, cloudUrl } from "./cloud-http";
 import { cloudStateClient } from "./cloud-state";
 import type { LoadedConfig } from "./config";
 import type { OrgConfigState } from "./org-config";
@@ -30,11 +31,13 @@ type TraceFlagReader = { bool(name: string): boolean };
  */
 export function disableTraceEnv(existing: Record<string, string> | undefined) {
   return {
+    ...existing,
     OTEL_SDK_DISABLED: "true",
     OTEL_EXPORTER_OTLP_ENDPOINT: "",
     OTEL_EXPORTER_OTLP_HEADERS: "",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
     TRACEPARENT: "",
-    ...existing,
   };
 }
 
@@ -289,22 +292,34 @@ export async function resolveTraceStatus(
     loaded.value.state?.kind === "cloud",
   );
 
+  const cfg = await cloudConfig(session).catch(() => undefined);
+  let cfgOriginMatches = false;
+
+  if (cfg) {
+    try {
+      cfgOriginMatches = cloudOrigin(cfg.url, "cloud.url") === cloudUrl(env);
+    } catch {
+      cfgOriginMatches = false;
+    }
+  }
+
   const isSignedIn =
     options.signedIn ??
-    (Boolean(await cloudConfig(session).catch(() => undefined)) ||
-      (oidcOptedIn && isGitHubActionsOidcAvailable(env)));
+    (Boolean(cfg && cfgOriginMatches) || (oidcOptedIn && isGitHubActionsOidcAvailable(env)));
 
   if (!isSignedIn) {
     return {
       enabled: false,
       source: "signed_out",
-      reason: "signed out",
+      reason: cfg && !cfgOriginMatches ? "signed in to a different cloud URL" : "signed out",
       endpoint: null,
       host: null,
     };
   }
 
-  if (options.hasActiveOrg === false) {
+  const hasActiveOrg = options.hasActiveOrg ?? (cfg ? Boolean(cfg.org) : undefined);
+
+  if (hasActiveOrg === false) {
     return {
       enabled: false,
       source: "signed_out",
@@ -352,14 +367,18 @@ export async function resolveTraceStatus(
 
   const endpoints = resolveTraceEndpoints({
     tracesUrl: env.BEACHSIDE_TRACES_URL,
-    cloudUrl: env.BEACHSIDE_CLOUD_URL,
+    cloudUrl: env.BEACHSIDE_CLOUD_URL ?? cfg?.url,
   });
 
   if (!endpoints) {
+    const hasTracesUrl = Boolean(env.BEACHSIDE_TRACES_URL?.trim());
+
     return {
       enabled: false,
       source: "missing_traces_url",
-      reason: "set BEACHSIDE_TRACES_URL for custom cloud URL",
+      reason: hasTracesUrl
+        ? "invalid BEACHSIDE_TRACES_URL"
+        : "set BEACHSIDE_TRACES_URL for custom cloud URL",
       endpoint: null,
       host: null,
     };
@@ -447,6 +466,7 @@ export async function prepareTraceEnv(
     sandboxId?: string;
     ttlSeconds?: number;
     network?: string;
+    allowlist?: readonly string[];
     explicit?: boolean;
     remint?: boolean;
     includeTraceParent?: boolean;
@@ -475,7 +495,10 @@ export async function prepareTraceEnv(
     return null;
   }
 
-  const networkWarning = restrictedNetworkWarning(options.network);
+  const networkWarning = restrictedNetworkWarning(options.network, {
+    tracesUrl: endpoints.baseEndpoint,
+    allowlist: options.allowlist,
+  });
 
   if (networkWarning && explicit) out.note(`warning: ${networkWarning}`);
 
@@ -584,6 +607,7 @@ export async function withPreparedTrace<T>(
     sandboxId?: string;
     ttlSeconds?: number;
     network?: string;
+    allowlist?: readonly string[];
     explicit?: boolean;
     includeTraceParent?: boolean;
   },
@@ -621,7 +645,10 @@ export async function withPreparedTrace<T>(
         if (needsLongerTtl) existing.ttlSeconds = options.ttlSeconds!;
       }
     } else if (explicit) {
-      const networkWarning = restrictedNetworkWarning(options.network);
+      const networkWarning = restrictedNetworkWarning(options.network, {
+        tracesUrl: existing.baseEndpoint,
+        allowlist: options.allowlist,
+      });
 
       if (networkWarning) session.ctx.out.note(`warning: ${networkWarning}`);
     }

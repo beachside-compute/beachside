@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { defineAdapter, sandboxReference } from "@beachside/adapter";
 import { Beachside, Image } from "./index";
+import { BuiltInTracer } from "./builtin-tracer";
 import {
   DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
@@ -1007,4 +1008,246 @@ test("mergeTraceEnv merges OTEL_RESOURCE_ATTRIBUTES without duplicating beachsid
   expect(captured.restoreEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
     "team=platform,beachside.sandbox.id=sbx_cloud_00000000000001",
   );
+});
+
+test("exec and processes.start honor sandbox-level BYO OTel, create({ trace: false }), and network: blocked", async () => {
+  // 1. Sandbox created with BYO OTel env: implicit exec() does not hijack or inject Cloud OTLP env.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const box = await client.sandboxes.create({
+        network: "internet",
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo.example.com" },
+      });
+
+      expect(cloud.getMintCount()).toBe(0);
+
+      await box.exec(["echo", "implicit"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+
+      // Explicit trace: true on exec still overrides.
+      await box.exec({ command: { kind: "argv", argv: ["echo", "explicit"] }, trace: true });
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+      expect(cloud.getMintCount()).toBe(1);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 2. Sandbox created with trace: false: implicit exec() and processes.start() stay untraced.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const box = await client.sandboxes.create({ network: "internet", trace: false });
+      expect(cloud.getMintCount()).toBe(0);
+
+      await box.exec(["echo", "after-create-no-trace"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+
+      const proc = await box.processes.start({ command: { kind: "argv", argv: ["echo", "proc"] } });
+      await proc.wait();
+      expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 3. Sandbox created with network: "blocked": implicit exec() suppresses auto-trace; explicit trace: true warns.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+    const warnings: string[] = [];
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured),
+      config: {},
+      credentials: {},
+      cloud: {
+        url: DEFAULT_CLOUD_URL,
+        token: orgToken,
+        fetch: cloud.fetch,
+        retries: 0,
+        onTraceWarning: (msg) => warnings.push(msg),
+      },
+    });
+
+    try {
+      const box = await client.sandboxes.create({ network: "blocked" });
+      expect(cloud.getMintCount()).toBe(0);
+
+      await box.exec(["echo", "blocked-implicit"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+      expect(warnings).toHaveLength(0);
+
+      await box.exec({
+        command: { kind: "argv", argv: ["echo", "blocked-explicit"] },
+        trace: true,
+      });
+      expect(warnings.some((w) => w.includes("network is blocked"))).toBe(true);
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("sandbox.fork({ trace: true }) warns and does not mint an unused token before submitFork", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+  const warnings: string[] = [];
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+      onTraceWarning: (msg) => warnings.push(msg),
+    },
+  });
+
+  try {
+    const parent = await client.sandboxes.create({ network: "internet" });
+    const mintsAfterCreate = cloud.getMintCount();
+
+    await parent.fork({ trace: true });
+    expect(cloud.getMintCount()).toBe(mintsAfterCreate);
+    expect(warnings.some((w) => w.includes("fork cannot replace sandbox-wide env"))).toBe(true);
+  } finally {
+    await client.close();
+  }
+});
+
+test("BuiltInTracer.postBatch rejects HTTP redirects without following them", async () => {
+  let redirectedHits = 0;
+  const warnings: string[] = [];
+
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const { pathname } = new URL(req.url);
+
+      if (pathname === "/redirected") {
+        redirectedHits += 1;
+
+        return new Response(null, { status: 200 });
+      }
+
+      return new Response(null, {
+        status: 302,
+        headers: { location: `http://127.0.0.1:${server.port}/redirected` },
+      });
+    },
+  });
+
+  try {
+    const tracer = new BuiltInTracer({
+      url: `${server.url.origin}/v1/traces`,
+      token: ingestToken,
+      onWarning: (msg) => warnings.push(msg),
+    });
+
+    const span = tracer.startSpan("test.redirect");
+    span.end();
+    await tracer.flush();
+
+    expect(redirectedHits).toBe(0);
+    expect(warnings.length).toBeGreaterThan(0);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("snapshot.restore honors trace: false and BYO OTel on subsequent implicit exec", async () => {
+  const snapRef = {
+    version: 1 as const,
+    kind: "snapshot" as const,
+    provider: "fake",
+    scope: { authority: { kind: "account" as const, id: "one" }, partition: { region: "us-1" } },
+    nativeId: "snap-1",
+    ownership: "verified-created" as const,
+  };
+
+  // 1. restore({ trace: false }): implicit exec() stays untraced and mints no tokens.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: true }),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+      const restored = await snap.restore({ network: "internet", trace: false });
+      expect(cloud.getMintCount()).toBe(0);
+
+      await restored.exec(["echo", "after-restore-no-trace"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 2. restore({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: ... } }): implicit exec() backs off; explicit trace: true overrides.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: true }),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+
+      const restored = await snap.restore({
+        network: "internet",
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo.example.com" },
+      });
+
+      expect(cloud.getMintCount()).toBe(0);
+
+      await restored.exec(["echo", "after-restore-byo"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+
+      await restored.exec({ command: { kind: "argv", argv: ["echo", "explicit"] }, trace: true });
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+      expect(cloud.getMintCount()).toBe(1);
+    } finally {
+      await client.close();
+    }
+  }
 });

@@ -151,9 +151,33 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
     }
   };
 
-  if (!dryRun && candidates.length > 0 && (await shouldTrace(session, undefined, profile))) {
+  const cloudTrackedIds = candidates.flatMap((item) => {
+    if (cutoff !== null) {
+      const createdAt = item.createdAt === null ? null : Date.parse(item.createdAt);
+
+      if (createdAt === null || createdAt > cutoff) return [];
+    }
+
+    if (!item.reference) return [];
+    const entry = entries.find(({ record }) => storesSandbox(record, profile, client, item));
+
+    if (entry?.record.adopted || !entry?.record.cloudId) return [];
+
+    return [entry.record.cloudId];
+  });
+
+  if (!dryRun && cloudTrackedIds.length > 0 && (await shouldTrace(session, undefined, profile))) {
     const explicit = await isExplicitTrace(session, undefined, profile);
-    await withPreparedTrace(session, "beachside.cli.gc", { explicit }, () => runGcLoop());
+
+    await withPreparedTrace(
+      session,
+      "beachside.cli.gc",
+      {
+        ...(cloudTrackedIds.length === 1 && { sandboxId: cloudTrackedIds[0] }),
+        explicit,
+      },
+      () => runGcLoop(),
+    );
   } else {
     await runGcLoop();
   }

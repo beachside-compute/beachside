@@ -1,4 +1,4 @@
-import { syncedCreate } from "./cloud-sync";
+import { setSandboxTraceContext, syncedCreate } from "./cloud-sync";
 import { freezeReference } from "./freeze-reference";
 import { instrument, internalMethod, waitFor } from "./observability";
 import { hasUserOtelEnv, mergeTraceEnv } from "./trace";
@@ -369,10 +369,12 @@ export class AdapterSnapshot {
           explicitTrace || (traceOption !== false && this.client.shouldAutoTraceGuest());
 
         if (wantTrace && (explicitTrace || !hasUserOtelEnv(restoreRest.env))) {
-          const networkPolicy =
-            restoreRest.network ??
-            restoreRest.networkPolicy ??
-            this.client.session.defaultNetworkPolicy;
+          const networkPolicy = resolveNetworkPolicy(
+            restoreRest.network,
+            restoreRest.networkPolicy,
+            this.client.session.defaultNetworkPolicy ?? "internet",
+            this.client.session.networkPolicyAliases,
+          );
 
           const traceEnv = await this.client.resolveTraceEnv(
             {
@@ -407,6 +409,27 @@ export class AdapterSnapshot {
         );
       },
     );
+
+    if (
+      rest !== undefined &&
+      rest !== null &&
+      Object.prototype.toString.call(rest) === "[object Object]"
+    ) {
+      const explicitRestoreTrace = rest.trace === true;
+
+      const restoreNetworkPolicy = resolveNetworkPolicy(
+        rest.network,
+        rest.networkPolicy,
+        this.client.session.defaultNetworkPolicy ?? "internet",
+        this.client.session.networkPolicyAliases,
+      );
+
+      setSandboxTraceContext(box, {
+        ...(rest.trace === false && { traceDisabled: true }),
+        ...(!explicitRestoreTrace && hasUserOtelEnv(rest.env) && { customOtel: true }),
+        ...(restoreNetworkPolicy && { networkPolicy: restoreNetworkPolicy }),
+      });
+    }
 
     if (!this.client.session.exec) {
       if (resolved)
