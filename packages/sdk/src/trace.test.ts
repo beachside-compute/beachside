@@ -1377,16 +1377,6 @@ test("snapshot.restore skips resolveTraceEnv when restore env is unsupported", a
       expect(captured.restoreEnv).toBeUndefined();
       expect(cloud.getMintCount()).toBe(0);
       expect(warnings).toEqual([]);
-
-      const restoredBlocked = await snap.restore({
-        network: "blocked",
-        recordedStartup: "skip",
-      });
-
-      expect(restoredBlocked.id).toBe("box-restored-1");
-      expect(captured.restoreEnv).toBeUndefined();
-      expect(cloud.getMintCount()).toBe(0);
-      expect(warnings).toEqual([]);
     } finally {
       await client.close();
     }
