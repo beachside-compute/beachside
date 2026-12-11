@@ -46,7 +46,10 @@ export const ObservedSandboxRecord = z.strictObject({
       kind: z.literal("sandbox"),
       provider: z.string().min(1).max(128),
       scope: z.strictObject({
-        authority: z.strictObject({ kind: z.string().min(1).max(64), id: z.string().max(512) }),
+        authority: z.strictObject({
+          kind: z.string().min(1).max(64),
+          id: z.string().min(1).max(512),
+        }),
         partition: z
           .record(z.string().min(1).max(64), z.string().max(2048))
           .refine((partition) => Object.keys(partition).length <= 32),

@@ -204,11 +204,14 @@ export class AdapterSnapshot {
     }
 
     const selection = z
-      .looseObject({ network: z.string().min(1).max(128).optional() })
+      .looseObject({
+        network: z.string().min(1).max(128).optional(),
+        trace: z.boolean().optional(),
+      })
       .safeParse(normalized);
 
     if (!selection.success) throw new BeachsideError("INVALID_ARGUMENT", "Invalid restore request");
-    const { network, lifecycle, ...rest } = selection.data;
+    const { network, lifecycle, trace: _trace, ...rest } = selection.data;
     // SAFETY: splitEnv passes anything that is not a plain object through for validation below.
     const split = splitEnv(rest.env as RestoreInput["env"]);
 

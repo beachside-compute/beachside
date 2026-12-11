@@ -1251,3 +1251,44 @@ test("snapshot.restore honors trace: false and BYO OTel on subsequent implicit e
     }
   }
 });
+
+test("snapshot.submitRestore accepts boolean trace and rejects non-boolean trace", async () => {
+  const snapRef = {
+    version: 1 as const,
+    kind: "snapshot" as const,
+    provider: "fake",
+    scope: { authority: { kind: "account" as const, id: "one" }, partition: { region: "us-1" } },
+    nativeId: "snap-1",
+    ownership: "verified-created" as const,
+  };
+
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured, { restoreEnv: true }),
+    config: {},
+    credentials: {},
+    cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+  });
+
+  try {
+    const snap = await client.snapshots.get(snapRef);
+
+    const opFalse = await snap.submitRestore({ network: "internet", trace: false });
+    const restoredFalse = await opFalse.wait();
+    expect(restoredFalse.id).toBe("box-restored-1");
+
+    const opTrue = await snap.submitRestore({ network: "internet", trace: true });
+    const restoredTrue = await opTrue.wait();
+    expect(restoredTrue.id).toBe("box-restored-1");
+
+    const invalidRequest: Parameters<typeof snap.submitRestore>[0] = JSON.parse(
+      JSON.stringify({ network: "internet", trace: "yes" }),
+    );
+
+    await expect(snap.submitRestore(invalidRequest)).rejects.toThrow("Invalid restore request");
+  } finally {
+    await client.close();
+  }
+});

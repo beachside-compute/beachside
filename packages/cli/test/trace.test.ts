@@ -2131,3 +2131,102 @@ test("prepareTraceEnv and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL a
   expect(createdOff.stderr).toContain("BEACHSIDE_CLOUD_REPORTING=0");
   expect(createdOff.stderr).not.toContain("not signed in");
 });
+
+test("create --snapshot and cached create --setup succeed on providers with createEnv=true and restore env=false", async () => {
+  const configPath = await writeConfig({
+    setups: {
+      cached: {
+        setup: ["echo setup-ok > setup.txt"],
+        cache: true,
+      },
+    },
+  });
+
+  // 1. create --snapshot on a provider whose createEnv is true but snapshotRestore.options.env is false.
+  const base = await runCli(
+    ["create", "--name", "snap-src", "--prepared", "fake-starter", "--no-trace"],
+    configPath,
+    { BEACHSIDE_FAKE_NO_RESTORE_ENV: "1" },
+  );
+
+  expect(base.exitCode).toBe(0);
+
+  const primed = await runCli(["exec", "snap-src", "--no-trace", "--", "true"], configPath, {
+    BEACHSIDE_FAKE_NO_RESTORE_ENV: "1",
+  });
+
+  expect(primed.exitCode).toBe(0);
+
+  const captured = await runCli(
+    ["snapshot", "create", "snap-src", "--name", "base-snap"],
+    configPath,
+    { BEACHSIDE_FAKE_NO_RESTORE_ENV: "1" },
+  );
+
+  expect(captured.exitCode).toBe(0);
+
+  mintCalls = [];
+
+  const restored = await runCli(
+    ["create", "--name", "snap-restored", "--snapshot", "base-snap"],
+    configPath,
+    { BEACHSIDE_FAKE_NO_RESTORE_ENV: "1" },
+  );
+
+  expect(restored.exitCode).toBe(0);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+
+  // 2. Cached create --setup: first run captures cache, second run restores from cache.
+  mintCalls = [];
+
+  const first = await runCli(
+    ["create", "--name", "setup-first", "--prepared", "fake-starter", "--setup", "cached"],
+    configPath,
+    { BEACHSIDE_FAKE_NO_RESTORE_ENV: "1" },
+  );
+
+  expect(first.exitCode).toBe(0);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+
+  mintCalls = [];
+
+  const second = await runCli(
+    ["create", "--name", "setup-hit", "--prepared", "fake-starter", "--setup", "cached"],
+    configPath,
+    { BEACHSIDE_FAKE_NO_RESTORE_ENV: "1" },
+  );
+
+  expect(second.exitCode).toBe(0);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+});
+
+test("cp and push trace by default on RecordCache hits when signed in", async () => {
+  const configPath = await writeConfig();
+
+  const created = await runCli(
+    ["create", "--name", "cached-cp-box", "--prepared", "fake-starter"],
+    configPath,
+  );
+
+  expect(created.exitCode).toBe(0);
+
+  const localFile = join(dir, "hello.txt");
+  await writeFile(localFile, "hello cached trace\n");
+
+  const pushDir = join(dir, "push-src");
+  await Bun.write(join(pushDir, "a.txt"), "pushed\n");
+
+  // cp uses findTarget(..., { cached: true }), hitting the RecordCache populated by create.
+  mintCalls = [];
+
+  const copied = await runCli(["cp", localFile, "cached-cp-box:/work/hello.txt"], configPath);
+  expect(copied.exitCode).toBe(0);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+
+  // push also uses findTarget(..., { cached: true }).
+  mintCalls = [];
+
+  const pushed = await runCli(["push", "cached-cp-box", pushDir], configPath);
+  expect(pushed.exitCode).toBe(0);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+});

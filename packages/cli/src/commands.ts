@@ -856,11 +856,22 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     ? await isExplicitTrace(session, request.trace, profile)
     : false;
 
-  const supportsCreateEnv = traceOnCreate ? (await client.capabilities()).createEnv : false;
+  const supportsTraceEnv = traceOnCreate
+    ? await client
+        .capabilities()
+        .then((caps) =>
+          source
+            ? caps.snapshots.restore.status === "supported" &&
+              Boolean(caps.snapshots.restore.value.options?.env)
+            : caps.createEnv,
+        )
+    : false;
 
-  if (traceOnCreate && !supportsCreateEnv && explicitCreateTrace) {
+  if (traceOnCreate && !supportsTraceEnv && explicitCreateTrace) {
     session.ctx.out.note(
-      `warning: sandbox-wide trace env skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+      source
+        ? `warning: sandbox-wide trace env skipped on restore — ${profile.provider} does not support restore-time env; use \`beachside exec --trace\` instead`
+        : `warning: sandbox-wide trace env skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
     );
   }
 
@@ -871,7 +882,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
   let box: SandboxHandle<true>;
 
   const runCreate = (traceEnv: TraceEnv | null) => {
-    if (traceEnv && supportsCreateEnv) {
+    if (traceEnv && supportsTraceEnv) {
       const merged = applyGuestTraceEnv(input.env, traceEnv, { explicit: explicitCreateTrace });
 
       if (merged) input.env = merged;
@@ -1127,7 +1138,6 @@ export async function onSandbox<T>(
   return traceSpan
     ? withSandboxTrace(session, traceSpan, target.record, run, {
         flag: trace,
-        remoteOrgConfig: !target.cached,
         ...(explicitOnly && { explicitOnly: true }),
       })
     : run();
@@ -2174,13 +2184,19 @@ function cacheCapture(
       ? await isExplicitTrace(session, restoreTraceFlag, caching.profile)
       : false;
 
-    const supportsCreateEnv = traceOnRestore
-      ? (await created.client.capabilities()).createEnv
+    const supportsRestoreEnv = traceOnRestore
+      ? await created.client
+          .capabilities()
+          .then(
+            (caps) =>
+              caps.snapshots.restore.status === "supported" &&
+              Boolean(caps.snapshots.restore.value.options?.env),
+          )
       : false;
 
-    if (traceOnRestore && !supportsCreateEnv && explicitRestoreTrace) {
+    if (traceOnRestore && !supportsRestoreEnv && explicitRestoreTrace) {
       out.note(
-        `warning: sandbox-wide trace env skipped on create — ${caching.profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
+        `warning: sandbox-wide trace env skipped on restore — ${caching.profile.provider} does not support restore-time env; use \`beachside exec --trace\` instead`,
       );
     }
 
@@ -2191,7 +2207,7 @@ function cacheCapture(
     let fresh: SandboxHandle<true>;
 
     const runRestore = (traceEnv: TraceEnv | null) => {
-      if (traceEnv && supportsCreateEnv) {
+      if (traceEnv && supportsRestoreEnv) {
         const merged = applyGuestTraceEnv(restoreInput.env, traceEnv, {
           explicit: explicitRestoreTrace,
         });
