@@ -1334,3 +1334,105 @@ test("snapshot.submitRestore applies trace: true, warns when restore env is unsu
     }
   }
 });
+
+test("snapshot.restore skips resolveTraceEnv when restore env is unsupported", async () => {
+  const snapRef = {
+    version: 1 as const,
+    kind: "snapshot" as const,
+    provider: "fake",
+    scope: { authority: { kind: "account" as const, id: "one" }, partition: { region: "us-1" } },
+    nativeId: "snap-1",
+    ownership: "verified-created" as const,
+  };
+
+  // 1. Implicit default-on tracing: does not mint or emit restricted-network warnings.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+    const warnings: string[] = [];
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: false }),
+      config: {},
+      credentials: {},
+      cloud: {
+        url: DEFAULT_CLOUD_URL,
+        token: orgToken,
+        fetch: cloud.fetch,
+        retries: 0,
+        onTraceWarning: (msg) => warnings.push(msg),
+      },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+
+      // recordedStartup: "skip" prevents applySetup's readSetupState() exec from auto-minting on internet.
+      const restoredInternet = await snap.restore({
+        network: "internet",
+        recordedStartup: "skip",
+      });
+
+      expect(restoredInternet.id).toBe("box-restored-1");
+      expect(captured.restoreEnv).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+      expect(warnings).toEqual([]);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 2. Explicit trace: true: does not mint, warns that restore-time env is unsupported, and omits restricted-network warning.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+    const warnings: string[] = [];
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: false }),
+      config: {},
+      credentials: {},
+      cloud: {
+        url: DEFAULT_CLOUD_URL,
+        token: orgToken,
+        fetch: cloud.fetch,
+        retries: 0,
+        onTraceWarning: (msg) => warnings.push(msg),
+      },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+
+      const restoredInternet = await snap.restore({
+        network: "internet",
+        trace: true,
+        recordedStartup: "skip",
+      });
+
+      expect(restoredInternet.id).toBe("box-restored-1");
+      expect(captured.restoreEnv).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+      expect(warnings).toEqual([
+        "Tracing env skipped on restore: this provider does not support restore-time env; pass trace: true on exec() instead.",
+      ]);
+
+      warnings.length = 0;
+
+      const restoredBlocked = await snap.restore({
+        network: "blocked",
+        trace: true,
+        recordedStartup: "skip",
+      });
+
+      expect(restoredBlocked.id).toBe("box-restored-1");
+      expect(captured.restoreEnv).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+      expect(warnings).toEqual([
+        "Tracing env skipped on restore: this provider does not support restore-time env; pass trace: true on exec() instead.",
+      ]);
+    } finally {
+      await client.close();
+    }
+  }
+});
