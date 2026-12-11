@@ -95,7 +95,7 @@
       },
       "dependencies": {
         "@beachside/adapter": "workspace:*",
-        "@beachside/beachbar": "0.6.0",
+        "@beachside/beachbar": "0.8.0",
         "beachside": "workspace:*",
         "zod": "4.6.6",
       },
@@ -428,7 +428,7 @@
 
     "@beachside/archil": ["@beachside/archil@workspace:packages/providers/archil"],
 
-    "@beachside/beachbar": ["@beachside/beachbar@0.6.0", "", { "dependencies": { "zod": "4.6.6" }, "optionalDependencies": { "@opentui/core": "0.9.9" }, "bin": { "beachbar": "dist/main.js" } }, "sha512-XSThQL4+RDm5VwuMf7cjjziLu1RF/FQKStjXDFm6ZGEPEU90/2dStK8sIocyvUQCuT/5NqFpXxyFd4hdjN8Sqg=="],
+    "@beachside/beachbar": ["@beachside/beachbar@0.8.0", "", { "dependencies": { "zod": "4.6.6" }, "optionalDependencies": { "@opentui/core": "0.9.9" } }, "sha512-/pmJrcBC3F2f82NPAgzzl5TzS36iJpfFeAMtRdyZoUW+cuwU4eXo11yiGycdVb2QVI0K2eT8LMWKYo8hG8f/IQ=="],
 
     "@beachside/boat": ["@beachside/boat@workspace:packages/providers/boat"],
 
