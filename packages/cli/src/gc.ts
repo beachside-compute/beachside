@@ -1,4 +1,5 @@
 import { BeachsideError, type SandboxListEntry } from "beachside";
+import { noteBuiltInRootSandboxId } from "beachside/reporting";
 import {
   coverageNote,
   forget,
@@ -121,6 +122,8 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
         continue;
       }
 
+      if (entry?.record.cloudId) noteBuiltInRootSandboxId(entry.record.cloudId);
+
       try {
         let result = "destroyed";
         let retainedResources: string[] = [];
@@ -151,7 +154,22 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
     }
   };
 
-  if (!dryRun && candidates.length > 0 && (await shouldTrace(session, undefined, profile))) {
+  const hasCloudTrackedCandidate = candidates.some((item) => {
+    if (cutoff !== null) {
+      const createdAt = item.createdAt === null ? null : Date.parse(item.createdAt);
+
+      if (createdAt === null || createdAt > cutoff) return false;
+    }
+
+    if (!item.reference) return false;
+    const entry = entries.find(({ record }) => storesSandbox(record, profile, client, item));
+
+    if (entry?.record.adopted) return false;
+
+    return Boolean(entry?.record.cloudId);
+  });
+
+  if (!dryRun && hasCloudTrackedCandidate && (await shouldTrace(session, undefined, profile))) {
     const explicit = await isExplicitTrace(session, undefined, profile);
     await withPreparedTrace(session, "beachside.cli.gc", { explicit }, () => runGcLoop());
   } else {

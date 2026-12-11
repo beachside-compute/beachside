@@ -71,10 +71,12 @@ import {
 import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
+  getSandboxTraceContext,
   readCliCloudSession,
   RequestedConfig,
   resolveTrackedSandbox,
   sandboxLifecycle,
+  setSandboxTraceContext,
   syncedCreate,
   trackedSandboxRef,
   untrackSandbox,
@@ -1296,10 +1298,7 @@ export class AdapterSandbox {
 
       if (input.trace === false) return launch(disableGuestTraceEnv(input.env));
 
-      if (
-        input.trace !== true &&
-        (!this.client.shouldAutoTraceGuest() || hasUserOtelEnv(input.env))
-      )
+      if (input.trace !== true && this.shouldSkipImplicitCommandTrace(input.env))
         return launch(input.env);
 
       return this.resolveCommandTraceEnv(input.env, input.trace, options.signal).then(launch);
@@ -1379,10 +1378,7 @@ export class AdapterSandbox {
 
       if (input.trace === false) return launch(disableGuestTraceEnv(input.env));
 
-      if (
-        input.trace !== true &&
-        (!this.client.shouldAutoTraceGuest() || hasUserOtelEnv(input.env))
-      )
+      if (input.trace !== true && this.shouldSkipImplicitCommandTrace(input.env))
         return launch(input.env);
 
       return this.resolveCommandTraceEnv(input.env, input.trace, options.signal).then(launch);
@@ -1637,29 +1633,18 @@ export class AdapterSandbox {
   ): Promise<SandboxHandle<true>> {
     const { trace: traceOption, ...forkRequest } = request;
 
-    return syncedCreate(
+    if (traceOption === true) {
+      this.client.cloudSync?.warnTrace(
+        "Tracing env skipped on fork: fork cannot replace sandbox-wide env; pass trace: true on exec() instead.",
+      );
+    }
+
+    const forked = await syncedCreate(
       this.client.cloudSync,
       forkRequest,
       options.signal,
       async (registration) => {
         this.client.telemetry.noteSandbox(registration?.id);
-
-        const explicitTrace = traceOption === true;
-
-        const wantTrace =
-          explicitTrace || (traceOption !== false && this.client.shouldAutoTraceGuest());
-
-        if (wantTrace && registration?.id) {
-          await this.client.resolveTraceEnv(
-            {
-              sandboxId: registration.id,
-              ttlSeconds: forkRequest.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
-              explicit: explicitTrace,
-              includeTraceParent: false,
-            },
-            options.signal,
-          );
-        }
 
         return waitFor(
           this.client.telemetry,
@@ -1668,6 +1653,20 @@ export class AdapterSandbox {
         );
       },
     );
+
+    const parentCtx = getSandboxTraceContext(this);
+    const networkPolicy = parentCtx?.networkPolicy ?? this.client.session.defaultNetworkPolicy;
+
+    const traceDisabled =
+      traceOption === false || (traceOption !== true && parentCtx?.traceDisabled);
+
+    setSandboxTraceContext(forked, {
+      ...(traceDisabled && { traceDisabled: true }),
+      ...(parentCtx?.customOtel && { customOtel: true }),
+      ...(networkPolicy && { networkPolicy }),
+    });
+
+    return forked;
   }
   /**
    * Whether this sandbox can fork natively with these options, without any effect. Beyond the
@@ -2039,6 +2038,12 @@ export class AdapterSandbox {
       throw new BeachsideError("UNAVAILABLE", "SSH target is unavailable");
     }
   }
+  private shouldSkipImplicitCommandTrace(env: Record<string, string> | undefined): boolean {
+    if (!this.client.shouldAutoTraceGuest() || hasUserOtelEnv(env)) return true;
+    const ctx = getSandboxTraceContext(this);
+
+    return Boolean(ctx?.traceDisabled || ctx?.customOtel);
+  }
   private async resolveCommandTraceEnv(
     env: Record<string, string> | undefined,
     traceOption: boolean | undefined,
@@ -2048,10 +2053,13 @@ export class AdapterSandbox {
 
     const explicit = traceOption === true;
 
-    if (!explicit && (!this.client.shouldAutoTraceGuest() || hasUserOtelEnv(env))) return env;
+    if (!explicit && this.shouldSkipImplicitCommandTrace(env)) return env;
+
+    const ctx = getSandboxTraceContext(this);
+    const networkPolicy = ctx?.networkPolicy ?? this.client.session.defaultNetworkPolicy;
 
     const traceEnv = await this.client.resolveTraceEnv(
-      { sandboxId: trackedSandboxRef(this), explicit },
+      { sandboxId: trackedSandboxRef(this), networkPolicy, explicit },
       signal,
     );
 
@@ -3290,6 +3298,17 @@ export class AdapterDirectClient {
           },
         );
 
+        const explicitCreateTrace = request?.trace === true;
+
+        const createNetworkPolicy =
+          request?.network ?? request?.networkPolicy ?? this.session.defaultNetworkPolicy;
+
+        setSandboxTraceContext(box, {
+          ...(request?.trace === false && { traceDisabled: true }),
+          ...(!explicitCreateTrace && hasUserOtelEnv(request?.env) && { customOtel: true }),
+          ...(createNetworkPolicy && { networkPolicy: createNetworkPolicy }),
+        });
+
         if (credentials)
           return this.configureCredentialedSandbox(
             box,
@@ -4379,7 +4398,6 @@ export class AdapterDirectClient {
     if (!this.closePromise) {
       this.closed = true;
       processControls.delete(this);
-      this.cloudSync?.clearTracked();
       this.closePromise = this.connection.close();
     }
 
@@ -4388,6 +4406,7 @@ export class AdapterDirectClient {
     } finally {
       budget.dispose();
       await this.telemetry.flush(500);
+      this.cloudSync?.clearTracked();
     }
   }
 }

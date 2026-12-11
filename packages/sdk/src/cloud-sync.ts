@@ -909,35 +909,35 @@ export function cloudSync(
       ...(signal && { signal }),
     });
 
-    let tokenInfoPromise: Promise<Awaited<ReturnType<StateClient["tokenInfo"]>>> | undefined;
-    let tokenInfoFailure: { cause: unknown; untilMs: number } | undefined;
+    let orgSettingsPromise: Promise<Awaited<ReturnType<StateClient["orgSettings"]>>> | undefined;
+    let orgSettingsFailure: { cause: unknown; untilMs: number } | undefined;
 
-    const loadTokenInfo = (callSignal?: AbortSignal) => {
-      if (!tokenInfoPromise) {
-        if (tokenInfoFailure && Date.now() < tokenInfoFailure.untilMs) {
-          return Promise.reject(tokenInfoFailure.cause);
+    const loadOrgSettings = (callSignal?: AbortSignal) => {
+      if (!orgSettingsPromise) {
+        if (orgSettingsFailure && Date.now() < orgSettingsFailure.untilMs) {
+          return Promise.reject(orgSettingsFailure.cause);
         }
 
-        tokenInfoFailure = undefined;
+        orgSettingsFailure = undefined;
 
-        tokenInfoPromise = client
-          .tokenInfo(callSignal ? { signal: callSignal } : undefined)
+        orgSettingsPromise = client
+          .orgSettings(callSignal ? { signal: callSignal } : undefined)
           .catch((cause) => {
-            tokenInfoPromise = undefined;
+            orgSettingsPromise = undefined;
 
             const interrupted =
               callSignal?.aborted ||
               (cause instanceof StateClientError && cause.code === "INTERRUPTED");
 
             if (!interrupted) {
-              tokenInfoFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
+              orgSettingsFailure = { cause, untilMs: Date.now() + FAILURE_CACHE_MS };
             }
 
             throw cause;
           });
       }
 
-      return tokenInfoPromise;
+      return orgSettingsPromise;
     };
 
     return new CloudSync(
@@ -948,7 +948,7 @@ export function cloudSync(
       cloudOption?.onTraceWarning,
       cliSession.url,
       configuredTracesUrl,
-      async (callSignal) => (await loadTokenInfo(callSignal)).traceDefault !== false,
+      async (callSignal) => (await loadOrgSettings(callSignal)).body.trace !== false,
     );
   }
 
@@ -1010,6 +1010,12 @@ export function cloudSync(
   );
 }
 
+export type SandboxTraceContext = {
+  traceDisabled?: boolean;
+  customOtel?: boolean;
+  networkPolicy?: string;
+};
+
 /**
  * The cloud record of each sandbox created or forked here, by the provider's identity for it, so
  * a handle reopened with `sandboxes.get` on the same client finds the record too.
@@ -1020,14 +1026,42 @@ type Tracked = {
   ref: string;
   name: string;
   record?: ObservedSandboxRecord;
+  traceContext?: SandboxTraceContext;
 };
 
 /** Sandboxes without a provider reference, which cannot be reopened anyway. */
 const trackedHandles = new WeakMap<AdapterSandbox, Tracked>();
 
+/** Per-sandbox trace context captured at create/restore/fork, even when Cloud sync is off. */
+const sandboxTraceContexts = new WeakMap<AdapterSandbox, SandboxTraceContext>();
+
+export function setSandboxTraceContext(box: AdapterSandbox, context: SandboxTraceContext): void {
+  sandboxTraceContexts.set(box, context);
+  const entry = trackedEntry(box);
+
+  if (entry) entry.traceContext = context;
+}
+
+export function getSandboxTraceContext(box: AdapterSandbox): SandboxTraceContext | undefined {
+  return sandboxTraceContexts.get(box) ?? trackedEntry(box)?.traceContext;
+}
+
+function canonicalReferenceScope(scope: SandboxReference["scope"]) {
+  return {
+    authority: { kind: scope.authority.kind, id: scope.authority.id },
+    partition: Object.fromEntries(
+      Object.entries(scope.partition).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    ),
+  };
+}
+
 function identity(reference: SandboxReference | null): string | null {
   return reference
-    ? JSON.stringify([reference.provider, reference.scope, reference.nativeId])
+    ? JSON.stringify([
+        reference.provider,
+        canonicalReferenceScope(reference.scope),
+        reference.nativeId,
+      ])
     : null;
 }
 

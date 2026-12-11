@@ -7,7 +7,9 @@ import { DEFAULT_OTLP_ENDPOINT } from "beachside/reporting";
 import { z } from "zod";
 import type { LoadedConfig } from "../src/config";
 import type { OrgConfigState } from "../src/org-config";
-import { resolveTraceSetting } from "../src/trace";
+import { disableTraceEnv, resolveTraceSetting, resolveTraceStatus } from "../src/trace";
+import { Session } from "../src/session";
+import { Output } from "../src/output";
 
 const providerToken = "local-test-token-12345";
 const orgToken = `bst_${"a".repeat(40)}`;
@@ -1545,4 +1547,356 @@ test("--trace help text documents default-on behavior when signed in", async () 
     expect(help.stdout).toContain("on by default when signed in");
     expect(help.stdout).toContain("--no-trace");
   }
+});
+
+test("disableTraceEnv overrides existing OTLP keys and clears per-signal _TRACES_ vars", () => {
+  const result = disableTraceEnv({
+    OTEL_SDK_DISABLED: "false",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "https://existing.example.com",
+    OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer old",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://existing.example.com/v1/traces",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "x-api-key=secret",
+    TRACEPARENT: "00-11111111111111111111111111111111-2222222222222222-01",
+    CUSTOM_VAR: "keep-me",
+  });
+
+  expect<Record<string, string>>(result).toEqual({
+    CUSTOM_VAR: "keep-me",
+    OTEL_SDK_DISABLED: "true",
+    OTEL_EXPORTER_OTLP_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_HEADERS: "",
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "",
+    OTEL_EXPORTER_OTLP_TRACES_HEADERS: "",
+    TRACEPARENT: "",
+  });
+});
+
+test("resolveTraceStatus handles self-hosted cloud.url, missing active org, and invalid BEACHSIDE_TRACES_URL", async () => {
+  const makeTestSession = (configFile: string, env: Record<string, string | undefined>) =>
+    new Session({
+      cwd: dir,
+      env,
+      flags: { config: configFile, json: true, offline: false },
+      out: new Output(true, {
+        stdout: () => {},
+        stderr: () => {},
+      }),
+      stdin: () =>
+        (async function* () {
+          // empty stdin
+        })(),
+      signal: new AbortController().signal,
+    });
+
+  // 1. Self-hosted login in config without BEACHSIDE_CLOUD_URL: origin mismatch -> off, never otlp.beachside.sh.
+  const selfHostedPath = join(dir, "self-hosted-status.json");
+
+  await writeFile(
+    selfHostedPath,
+    JSON.stringify({
+      cloud: {
+        url: "https://cloud.selfhosted.example",
+        token: "env:BEACHSIDE_SESSION_TOK",
+        org: "org_sh",
+        orgSlug: "sh-org",
+      },
+    }),
+  );
+
+  const mismatchedStatus = await resolveTraceStatus(
+    makeTestSession(selfHostedPath, { BEACHSIDE_SESSION_TOK: "sess_1" }),
+  );
+
+  expect(mismatchedStatus.enabled).toBe(false);
+  expect(mismatchedStatus.source).toBe("signed_out");
+  expect(mismatchedStatus.endpoint).toBeNull();
+
+  // Even when signedIn: true is passed (like whoami), self-hosted cloud.url without BEACHSIDE_TRACES_URL
+  // must not fall back to otlp.beachside.sh.
+  const selfHostedMissingTraces = await resolveTraceStatus(
+    makeTestSession(selfHostedPath, { BEACHSIDE_SESSION_TOK: "sess_1" }),
+    { signedIn: true, hasActiveOrg: true, flag: true },
+  );
+
+  expect(selfHostedMissingTraces.enabled).toBe(false);
+  expect(selfHostedMissingTraces.source).toBe("missing_traces_url");
+  expect(selfHostedMissingTraces.reason).toBe("set BEACHSIDE_TRACES_URL for custom cloud URL");
+  expect(selfHostedMissingTraces.endpoint).toBeNull();
+
+  // 2. Signed-in config without an active org -> off (no active org), matching cloudStateClient.
+  const noOrgPath = join(dir, "no-org-status.json");
+
+  await writeFile(
+    noOrgPath,
+    JSON.stringify({
+      cloud: {
+        url: cloud.url.origin,
+        token: "env:BEACHSIDE_SESSION_TOK",
+      },
+    }),
+  );
+
+  const noOrgStatus = await resolveTraceStatus(
+    makeTestSession(noOrgPath, {
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_SESSION_TOK: "sess_1",
+    }),
+  );
+
+  expect(noOrgStatus.enabled).toBe(false);
+  expect(noOrgStatus.source).toBe("signed_out");
+  expect(noOrgStatus.reason).toBe("no active org");
+
+  // 3. Invalid / non-https BEACHSIDE_TRACES_URL reports "invalid BEACHSIDE_TRACES_URL".
+  const invalidTracesPath = join(dir, "invalid-traces-status.json");
+
+  await writeFile(
+    invalidTracesPath,
+    JSON.stringify({
+      cloud: {
+        url: cloud.url.origin,
+        token: "env:BEACHSIDE_SESSION_TOK",
+        org: "org_1",
+        orgSlug: "org-1",
+      },
+    }),
+  );
+
+  const invalidTracesStatus = await resolveTraceStatus(
+    makeTestSession(invalidTracesPath, {
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_TRACES_URL: "http://insecure.example.com/v1/traces",
+      BEACHSIDE_SESSION_TOK: "sess_1",
+    }),
+    { flag: true },
+  );
+
+  expect(invalidTracesStatus.enabled).toBe(false);
+  expect(invalidTracesStatus.source).toBe("missing_traces_url");
+  expect(invalidTracesStatus.reason).toBe("invalid BEACHSIDE_TRACES_URL");
+});
+
+test("cache-build beachside run uses sandbox-scoped trace token and respects BYO OTel", async () => {
+  const configPath = await writeConfig({
+    setups: {
+      "cached-run": {
+        setup: ["printf built-cache > /dev/null"],
+        cache: true,
+      },
+    },
+  });
+
+  const scopedToken = `bsi_${"s".repeat(40)}`;
+  const unscopedToken = `bsi_${"u".repeat(40)}`;
+
+  mintHandler = (_callIndex, body) =>
+    Response.json(
+      {
+        id: body.sandboxId ? "tt_scoped" : "tt_unscoped",
+        token: body.sandboxId ? scopedToken : unscopedToken,
+        sandboxId: body.sandboxId ?? null,
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+      { status: 201 },
+    );
+
+  try {
+    // 1. Cache-build run (cold cache) must compute exec trace env AFTER setUp/cacheCapture,
+    // so the command receives the re-minted sandbox-scoped token and beachside.sandbox.id.
+    const tracedRun = await runCli(
+      [
+        "run",
+        "--prepared",
+        "fake-starter",
+        "--setup",
+        "cached-run",
+        "--",
+        "sh",
+        "-c",
+        'printf "HDR=%s|ATTR=%s\\n" "$OTEL_EXPORTER_OTLP_HEADERS" "$OTEL_RESOURCE_ATTRIBUTES"',
+      ],
+      configPath,
+    );
+
+    expect(tracedRun.exitCode).toBe(0);
+    expect(tracedRun.stdout).toContain(`HDR=Authorization=Bearer ${scopedToken}`);
+    expect(tracedRun.stdout).toMatch(/ATTR=.*beachside\.sandbox\.id=sbx_0{19}\d/);
+
+    // 2. Cache-build run with BYO OTel --env backs off instead of hijacking.
+    const byoRun = await runCli(
+      [
+        "run",
+        "--prepared",
+        "fake-starter",
+        "--setup",
+        "cached-run",
+        "--env",
+        "OTEL_EXPORTER_OTLP_ENDPOINT=https://byo.example.com",
+        "--",
+        "sh",
+        "-c",
+        'printf "EP=%s\\n" "$OTEL_EXPORTER_OTLP_ENDPOINT"',
+      ],
+      configPath,
+    );
+
+    expect(byoRun.exitCode).toBe(0);
+    expect(byoRun.stdout).toContain("EP=https://byo.example.com");
+  } finally {
+    mintHandler = null;
+  }
+});
+
+test("gc stamps beachside.sandbox.id on spans for Cloud-tracked sandboxes and skips tracing when none are Cloud-tracked", async () => {
+  const spans: Array<{
+    name: string;
+    attributes?: Array<{ key: string; value: { stringValue?: string } }>;
+  }> = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const OtlpPayload = z.object({
+        resourceSpans: z
+          .array(
+            z.object({
+              scopeSpans: z
+                .array(
+                  z.object({
+                    spans: z
+                      .array(
+                        z.object({
+                          name: z.string(),
+                          attributes: z
+                            .array(
+                              z.object({
+                                key: z.string(),
+                                value: z.object({ stringValue: z.string().optional() }),
+                              }),
+                            )
+                            .optional(),
+                        }),
+                      )
+                      .optional(),
+                  }),
+                )
+                .optional(),
+            }),
+          )
+          .optional(),
+      });
+
+      const payload = OtlpPayload.parse(await req.json());
+
+      for (const rs of payload.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const span of ss.spans ?? []) spans.push(span);
+        }
+      }
+
+      return new Response(null, { status: 200 });
+    },
+  });
+
+  try {
+    const configPath = await writeConfig();
+
+    const created = await runCli(
+      [
+        "create",
+        "--name",
+        "gc-traced-box",
+        "--prepared",
+        "fake-starter",
+        "--label",
+        "batch=gcspan",
+      ],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(created.exitCode).toBe(0);
+    spans.length = 0;
+    mintCalls = [];
+
+    const gced = await runCli(["gc", "--label", "batch=gcspan", "--json"], configPath, {
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    });
+
+    expect(gced.exitCode).toBe(0);
+    expect(mintCalls).toHaveLength(1);
+    const gcRoot = spans.find((s) => s.name === "beachside.cli.gc");
+    expect(gcRoot).toBeDefined();
+    const sbxAttr = gcRoot?.attributes?.find((a) => a.key === "beachside.sandbox.id");
+    expect(sbxAttr?.value.stringValue).toMatch(/^sbx_0{19}\d$/);
+
+    // Create an untracked sandbox (using local state dir so it has no cloudId), then run gc
+    // from Cloud-connected mode: gc should destroy it without minting a trace token or printing a dead traceUrl.
+    const localState = join(dir, "gc-local-state");
+
+    const untrackedCreate = await runCli(
+      [
+        "create",
+        "--state-dir",
+        localState,
+        "--name",
+        "gc-orphan-box",
+        "--prepared",
+        "fake-starter",
+        "--label",
+        "batch=gcorphan",
+      ],
+      configPath,
+    );
+
+    expect(untrackedCreate.exitCode).toBe(0);
+
+    spans.length = 0;
+    mintCalls = [];
+
+    const gcedOrphan = await runCli(["gc", "--label", "batch=gcorphan", "--json"], configPath, {
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    });
+
+    expect(gcedOrphan.exitCode).toBe(0);
+    expect(mintCalls).toHaveLength(0);
+    expect(spans).toHaveLength(0);
+    const orphanJson = JSON.parse(gcedOrphan.stdout);
+    expect(orphanJson.traceUrl).toBeUndefined();
+  } finally {
+    collector.stop(true);
+  }
+});
+
+test("restricted network warning honors custom BEACHSIDE_TRACES_URL and profile allowlist", async () => {
+  const customConfig = await writeConfig(
+    {},
+    {
+      config: {
+        network: { allow: ["custom-otlp.example.com"] },
+      },
+    },
+  );
+
+  // Allowlist includes custom-otlp.example.com -> no warning when BEACHSIDE_TRACES_URL points there.
+  const allowed = await runCli(
+    ["create", "--name", "custom-allow-ok", "--prepared", "fake-starter", "--trace"],
+    customConfig,
+    { BEACHSIDE_TRACES_URL: "https://custom-otlp.example.com/v1/traces" },
+  );
+
+  expect(allowed.exitCode).toBe(0);
+  expect(allowed.stderr).not.toContain("may not be reachable");
+  expect(allowed.stderr).not.toContain("agent spans will be lost");
+
+  // Allowlist does NOT include other-otlp.example.com -> warns mentioning other-otlp.example.com.
+  const blocked = await runCli(
+    ["create", "--name", "custom-allow-warn", "--prepared", "fake-starter", "--trace"],
+    customConfig,
+    { BEACHSIDE_TRACES_URL: "https://other-otlp.example.com/v1/traces" },
+  );
+
+  expect(blocked.exitCode).toBe(0);
+  expect(blocked.stderr).toContain("other-otlp.example.com");
 });

@@ -833,17 +833,31 @@ test("local SDK scripts fall back to beachside login session outside CI and warn
       }
     }
 
-    // CLI-login sessions honor org Defaults.trace = false via tokenInfo().
+    // CLI-login sessions honor org Defaults.trace = false via GET /api/orgs/:org/config/settings
+    // without hitting GET /api/token (which rejects user sessions with 400).
+    let hitApiToken = false;
+
     const traceOffFetch: typeof fetch = Object.assign(
       async (input: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(input instanceof Request ? input.url : String(input));
 
         if (pathname === "/api/token") {
+          hitApiToken = true;
+
+          return Response.json(
+            { error: { code: "invalid", message: "Send an org API token." } },
+            { status: 400 },
+          );
+        }
+
+        if (pathname === "/api/orgs/org_local_1/config/settings") {
           return Response.json({
-            org: { id: "org_local_1", slug: "local-org", name: "Local Org" },
-            role: "developer",
-            name: "session",
-            traceDefault: false,
+            orgId: "org_local_1",
+            version: 1,
+            body: { defaultProfile: null, maxSandboxes: null, trace: false },
+            note: null,
+            createdBy: null,
+            createdAt: null,
           });
         }
 
@@ -858,6 +872,7 @@ test("local SDK scripts fall back to beachside login session outside CI and warn
     const cliSync = cloudSync({ fetch: traceOffFetch, retries: 0 }, "fake", undefined, plain)!;
 
     expect(await cliSync.isOrgTracingEnabled()).toBe(false);
+    expect(hitApiToken).toBe(false);
 
     // Skipped in CI and when GitHub Actions OIDC env vars are present.
     expect(
@@ -1045,4 +1060,74 @@ test("GitHub Actions OIDC requires explicit opt-in when cloud option is omitted,
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("CloudSync lookupByReference matches scope.partition regardless of JSON key order", async () => {
+  const reorderedRef = {
+    version: 1 as const,
+    kind: "sandbox" as const,
+    provider: "fake",
+    scope: {
+      authority: { kind: "account", id: "acc_1" },
+      partition: { zone: "a", region: "us-east" },
+    },
+    nativeId: "sbx-native-order-1",
+    ownership: "verified-created" as const,
+  };
+
+  const serverRef = {
+    ...reorderedRef,
+    scope: {
+      authority: { id: "acc_1", kind: "account" },
+      partition: { region: "us-east", zone: "a" },
+    },
+  };
+
+  const fakeFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL): Promise<Response> => {
+      const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+
+      if (pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_order", slug: "order-org", name: "Order Org" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (pathname === "/api/orgs/org_order/fleet") {
+        return Response.json({
+          sandboxes: [
+            {
+              id: "sbx_00000000000000000099",
+              ref: "sbx_client_order_1",
+              name: "order-box",
+              provider: "fake",
+              status: "running",
+              user: { id: "usr_1", name: "dev" },
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              lastSeenAt: null,
+              archivedAt: null,
+              reference: serverRef,
+            },
+          ],
+          total: 1,
+          pageSize: 100,
+        });
+      }
+
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const sync = cloudSync(
+    { url: "https://cloud.beachsidecompute.com", token: "bst_test", fetch: fakeFetch, retries: 0 },
+    "fake",
+  )!;
+
+  const found = await sync.lookupByReference(reorderedRef);
+  expect(found?.id).toBe("sbx_00000000000000000099");
+  expect(found?.ref).toBe("sbx_client_order_1");
 });

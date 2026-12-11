@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { defineAdapter, sandboxReference } from "@beachside/adapter";
 import { Beachside, Image } from "./index";
+import { BuiltInTracer } from "./builtin-tracer";
 import {
   DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
@@ -1007,4 +1008,158 @@ test("mergeTraceEnv merges OTEL_RESOURCE_ATTRIBUTES without duplicating beachsid
   expect(captured.restoreEnv?.OTEL_RESOURCE_ATTRIBUTES).toBe(
     "team=platform,beachside.sandbox.id=sbx_cloud_00000000000001",
   );
+});
+
+test("exec and processes.start honor sandbox-level BYO OTel, create({ trace: false }), and network: blocked", async () => {
+  // 1. Sandbox created with BYO OTel env: implicit exec() does not hijack or inject Cloud OTLP env.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const box = await client.sandboxes.create({
+        network: "internet",
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo.example.com" },
+      });
+
+      expect(cloud.getMintCount()).toBe(0);
+
+      await box.exec(["echo", "implicit"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+
+      // Explicit trace: true on exec still overrides.
+      await box.exec({ command: { kind: "argv", argv: ["echo", "explicit"] }, trace: true });
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+      expect(cloud.getMintCount()).toBe(1);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 2. Sandbox created with trace: false: implicit exec() and processes.start() stay untraced.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const box = await client.sandboxes.create({ network: "internet", trace: false });
+      expect(cloud.getMintCount()).toBe(0);
+
+      await box.exec(["echo", "after-create-no-trace"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+
+      const proc = await box.processes.start({ command: { kind: "argv", argv: ["echo", "proc"] } });
+      await proc.wait();
+      expect(captured.streamEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 3. Sandbox created with network: "blocked": implicit exec() suppresses auto-trace; explicit trace: true warns.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+    const warnings: string[] = [];
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured),
+      config: {},
+      credentials: {},
+      cloud: {
+        url: DEFAULT_CLOUD_URL,
+        token: orgToken,
+        fetch: cloud.fetch,
+        retries: 0,
+        onTraceWarning: (msg) => warnings.push(msg),
+      },
+    });
+
+    try {
+      const box = await client.sandboxes.create({ network: "blocked" });
+      expect(cloud.getMintCount()).toBe(0);
+
+      await box.exec(["echo", "blocked-implicit"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+      expect(warnings).toHaveLength(0);
+
+      await box.exec({
+        command: { kind: "argv", argv: ["echo", "blocked-explicit"] },
+        trace: true,
+      });
+      expect(warnings.some((w) => w.includes("network is blocked"))).toBe(true);
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("sandbox.fork({ trace: true }) warns and does not mint an unused token before submitFork", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+  const warnings: string[] = [];
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+      onTraceWarning: (msg) => warnings.push(msg),
+    },
+  });
+
+  try {
+    const parent = await client.sandboxes.create({ network: "internet" });
+    const mintsAfterCreate = cloud.getMintCount();
+
+    await parent.fork({ trace: true });
+    expect(cloud.getMintCount()).toBe(mintsAfterCreate);
+    expect(warnings.some((w) => w.includes("fork cannot replace sandbox-wide env"))).toBe(true);
+  } finally {
+    await client.close();
+  }
+});
+
+test("BuiltInTracer.postBatch sets redirect: error", async () => {
+  const seenRedirects: Array<RequestRedirect | undefined> = [];
+
+  const tracer = new BuiltInTracer({
+    url: "https://otlp.beachside.sh/v1/traces",
+    token: ingestToken,
+    fetch: Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        seenRedirects.push(init?.redirect);
+
+        return new Response(null, { status: 200 });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  });
+
+  const span = tracer.startSpan("test.redirect");
+  span.end();
+  await tracer.flush();
+
+  expect(seenRedirects).toEqual(["error"]);
 });
