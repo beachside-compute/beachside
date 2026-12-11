@@ -18,6 +18,7 @@ import {
   observedReference,
   sandboxUsage,
   type CloudRetryEvent,
+  type StateRecordPayload,
 } from "./reporting";
 
 const apiToken = `bst_${"a".repeat(40)}`;
@@ -1334,7 +1335,7 @@ test("CloudSync.lookupByReference paginates through fleet.nextCursor", async () 
   expect(cursors).toEqual([null, "cursor-page-2"]);
 });
 
-test("reopened sandbox suspend and resume hydrate stored record and report lifecycle to Cloud", async () => {
+test("reopened sandbox suspend and resume hydrate CLI-shaped record, preserve extra fields and CAS version", async () => {
   const ref: SandboxReference = {
     version: 1,
     kind: "sandbox",
@@ -1344,18 +1345,22 @@ test("reopened sandbox suspend and resume hydrate stored record and report lifec
     ownership: "verified-created",
   };
 
-  let storedRecord = {
-    format: 1 as const,
-    kind: "sandbox" as const,
+  let storedRecord: StateRecordPayload = {
+    format: 1,
+    kind: "sandbox",
     name: "reopened-lifecycle",
-    status: "created" as const,
+    status: "created",
     provider: "fake",
+    profile: "dev",
+    setup: { hash: "abc123", steps: ["npm ci"] },
+    customOtel: false,
     createdAt: "2026-01-01T00:00:00.000Z",
     labels: {},
     reference: ref,
   };
 
-  const putStatuses: string[] = [];
+  let currentVersion = 1;
+  const puts: { status: string; ifMatch: string | null; profile: unknown; setup: unknown }[] = [];
   let getCount = 0;
 
   const fakeFetch: typeof fetch = Object.assign(
@@ -1400,21 +1405,34 @@ test("reopened sandbox suspend and resume hydrate stored record and report lifec
           return Response.json({
             id: "sbx_00000000000000000999",
             record: storedRecord,
-            version: "1",
+            version: String(currentVersion),
           });
         }
 
         if (method === "PUT") {
+          const headers = new Headers(
+            init?.headers ?? (input instanceof Request ? input.headers : undefined),
+          );
+
           const body = z
             .object({
               record: z.looseObject({ status: z.enum(["created", "suspended"]) }),
             })
             .parse(JSON.parse(String(init?.body ?? "{}")));
 
-          storedRecord = { ...storedRecord, status: body.record.status };
-          putStatuses.push(body.record.status);
+          storedRecord = body.record;
+          currentVersion++;
+          puts.push({
+            status: body.record.status,
+            ifMatch: headers.get("if-match"),
+            profile: body.record.profile,
+            setup: body.record.setup,
+          });
 
-          return Response.json({ id: "sbx_00000000000000000999", version: "2" });
+          return Response.json({
+            id: "sbx_00000000000000000999",
+            version: String(currentVersion),
+          });
         }
       }
 
@@ -1442,7 +1460,20 @@ test("reopened sandbox suspend and resume hydrate stored record and report lifec
     await box.resume();
 
     expect(getCount).toBe(1);
-    expect(putStatuses).toEqual(["suspended", "created"]);
+    expect(puts).toEqual([
+      {
+        status: "suspended",
+        ifMatch: "1",
+        profile: "dev",
+        setup: { hash: "abc123", steps: ["npm ci"] },
+      },
+      {
+        status: "created",
+        ifMatch: "2",
+        profile: "dev",
+        setup: { hash: "abc123", steps: ["npm ci"] },
+      },
+    ]);
   } finally {
     await client.close();
   }

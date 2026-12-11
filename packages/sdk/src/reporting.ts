@@ -1011,7 +1011,7 @@ export type GitHubOidcTokenProviderOptions = {
 
 const DEFAULT_OIDC_REFRESH_MARGIN_MS = 120_000;
 
-function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+export function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
 
   if (signal.aborted)

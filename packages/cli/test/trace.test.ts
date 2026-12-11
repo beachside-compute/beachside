@@ -16,6 +16,7 @@ import {
 } from "../src/trace";
 import { Session } from "../src/session";
 import { Output } from "../src/output";
+import { defaultPushDir, scripts } from "../src/transfer";
 
 const providerToken = "local-test-token-12345";
 const orgToken = `bst_${"a".repeat(40)}`;
@@ -2201,10 +2202,22 @@ test("create --snapshot and cached create --setup succeed on providers with crea
 });
 
 test("cp and push trace by default on RecordCache hits when signed in", async () => {
-  const configPath = await writeConfig();
+  const configPath = join(dir, "beachside.json");
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      default: "fake",
+      profiles: {
+        fake: {
+          module: fixture,
+          export: "fake",
+        },
+      },
+    }),
+  );
 
   const created = await runCli(
-    ["create", "--name", "cached-cp-box", "--prepared", "fake-starter"],
+    ["create", "--name", "cached-cp-box", "--prepared", "fake-starter", "--no-trace"],
     configPath,
   );
 
@@ -2215,6 +2228,32 @@ test("cp and push trace by default on RecordCache hits when signed in", async ()
 
   const pushDir = join(dir, "push-src");
   await Bun.write(join(pushDir, "a.txt"), "pushed\n");
+
+  const seedScript = async (script: string, stdout: string) => {
+    const response = await fetch(new URL("/_test/seed", provider.url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${providerToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        submissionId: "*",
+        action: "exec",
+        command: {
+          command: { kind: "shell", script },
+          exitCode: 0,
+          stdoutBase64: Buffer.from(stdout).toString("base64"),
+          stderrBase64: "",
+        },
+      }),
+    });
+
+    expect(response.ok).toBe(true);
+  };
+
+  const staging = "/tmp/beachside.fixture";
+  await seedScript(scripts.prepare(defaultPushDir), `${staging}\nnone\n`);
+  await seedScript(scripts.unpack(staging, defaultPushDir), "/home/user/work\n");
 
   // cp uses findTarget(..., { cached: true }), hitting the RecordCache populated by create.
   mintCalls = [];
@@ -2227,6 +2266,6 @@ test("cp and push trace by default on RecordCache hits when signed in", async ()
   mintCalls = [];
 
   const pushed = await runCli(["push", "cached-cp-box", pushDir], configPath);
-  expect(pushed.exitCode).toBe(0);
+  expect({ exitCode: pushed.exitCode, stderr: pushed.stderr }).toMatchObject({ exitCode: 0 });
   expect(mintCalls.length).toBeGreaterThanOrEqual(1);
 });

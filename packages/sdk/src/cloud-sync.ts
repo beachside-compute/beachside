@@ -7,6 +7,7 @@ import {
   isGitHubActionsOidcAvailable,
   isGitHubOidcNotTrustedError,
   observedReference,
+  raceSignal,
   sandboxUsage,
   StateClient,
   StateClientError,
@@ -14,6 +15,7 @@ import {
   type GitHubOidcTokenProvider,
   type ObservedSandboxRecord,
   type SandboxUsage,
+  type StateRecordPayload,
 } from "./reporting";
 import { BeachsideError } from "./resource";
 import type { SandboxReference } from "@beachside/adapter";
@@ -76,7 +78,14 @@ export type CloudPendingEvent = {
   pending: number;
 };
 
-type Pending = { name: string; op: "put" | "delete"; record?: ObservedSandboxRecord };
+type StoredSandboxRecord = StateRecordPayload & { status: ObservedSandboxRecord["status"] };
+
+type Pending = {
+  name: string;
+  op: "put" | "delete";
+  record?: StoredSandboxRecord;
+  version?: string;
+};
 
 export type CloudRegistration = { id: string; ref: string; record: ObservedSandboxRecord };
 
@@ -352,32 +361,6 @@ const MAX_CACHED_TRACE_TOKENS = 500;
 const FAILURE_CACHE_MS = 30_000;
 const MAX_CACHED_LOOKUP_MISSES = 500;
 const MAX_FLEET_LOOKUP_PAGES = 5;
-
-function raceCallSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-
-  if (signal.aborted)
-    return Promise.reject(
-      new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"),
-    );
-
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () =>
-      reject(new StateClientError("INTERRUPTED", "The call to Beachside Cloud was interrupted"));
-
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (cause: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(cause);
-      },
-    );
-  });
-}
 
 type CachedTraceToken = {
   id: string;
@@ -726,22 +709,33 @@ export class CloudSync {
     return record;
   }
 
-  /** Best-effort read of a sandbox's stored record for lifecycle updates on reopened handles. */
-  async fetchRecord(ref: string): Promise<ObservedSandboxRecord | undefined> {
+  /** Best-effort read of a sandbox's stored record and CAS version for lifecycle updates on reopened handles. */
+  async fetchRecord(
+    ref: string,
+  ): Promise<{ record: StateRecordPayload; version: string } | undefined> {
     if (this.oidcState === "disabled") return undefined;
 
     try {
-      const found = await this.client.get("sandbox", ref, oneTry);
+      const found = await this.client.getRecord("sandbox", ref, oneTry);
 
-      return found?.record;
+      return found ? { record: found.record, version: found.version } : undefined;
     } catch {
       return undefined;
     }
   }
 
   /** Sends a confirmed suspend (`suspended`) or resume (`created`), so the cloud stops or starts counting. */
-  async changed(ref: string, record: ObservedSandboxRecord): Promise<void> {
-    await this.deliver(ref, { name: record.name, op: "put", record });
+  async changed(
+    ref: string,
+    record: StoredSandboxRecord,
+    version?: string,
+  ): Promise<string | undefined> {
+    return this.deliver(ref, {
+      name: record.name,
+      op: "put",
+      record,
+      ...(version && { version }),
+    });
   }
 
   /** Deletes the record after the provider confirmed the destroy. */
@@ -749,19 +743,31 @@ export class CloudSync {
     await this.deliver(ref, { name, op: "delete" });
   }
 
-  private async send(ref: string, update: Pending, quiet = false): Promise<void> {
-    if (update.op === "delete")
+  private async send(ref: string, update: Pending, quiet = false): Promise<string | undefined> {
+    if (update.op === "delete") {
       await this.client.remove("sandbox", ref, undefined, quiet ? oneTry : undefined);
-    else await this.client.put(ref, update.record!, {}, quiet ? oneTry : undefined);
+
+      return undefined;
+    }
+
+    const written = await this.client.putRecord(
+      "sandbox",
+      ref,
+      update.record!,
+      update.version ? { version: update.version } : {},
+      quiet ? oneTry : undefined,
+    );
+
+    return written.version;
   }
 
-  private async deliver(ref: string, update: Pending): Promise<void> {
+  private async deliver(ref: string, update: Pending): Promise<string | undefined> {
     const [sent] = await Promise.allSettled([this.send(ref, update), this.resend(ref)]);
 
     if (sent.status === "fulfilled") {
       this.pending.delete(ref);
 
-      return;
+      return sent.value;
     }
 
     const cause = asCloudError(sent.reason);
@@ -921,7 +927,7 @@ export function cloudSync(
         });
       }
 
-      return raceCallSignal(tokenInfoPromise, callSignal);
+      return raceSignal(tokenInfoPromise, callSignal);
     };
 
     const client: StateClient = new StateClient({
@@ -991,7 +997,7 @@ export function cloudSync(
         });
       }
 
-      return raceCallSignal(orgSettingsPromise, callSignal);
+      return raceSignal(orgSettingsPromise, callSignal);
     };
 
     return new CloudSync(
@@ -1079,7 +1085,8 @@ type Tracked = {
   id: string;
   ref: string;
   name: string;
-  record?: ObservedSandboxRecord;
+  record?: StateRecordPayload;
+  version?: string;
   traceContext?: SandboxTraceContext;
 };
 
@@ -1184,12 +1191,22 @@ export async function sandboxLifecycle(
     const hydrated = await entry.sync.fetchRecord(entry.ref);
 
     if (!hydrated) return;
-    entry.record = hydrated;
+    entry.record = hydrated.record;
+    entry.version = hydrated.version;
   }
 
   if (entry.record.status === status) return;
-  entry.record = { ...entry.record, status, reference: observedReference(box.reference) };
-  await entry.sync.changed(entry.ref, entry.record);
+
+  const nextRecord: StoredSandboxRecord = {
+    ...entry.record,
+    status,
+    reference: observedReference(box.reference),
+  };
+
+  entry.record = nextRecord;
+  const nextVersion = await entry.sync.changed(entry.ref, nextRecord, entry.version);
+
+  if (nextVersion !== undefined) entry.version = nextVersion;
 }
 
 /** The sandbox's size and region, read best-effort: a failed or slow inspect falls back to the requested size. */
