@@ -1140,7 +1140,7 @@ export const exitCodes = [
     meaning: "authentication or permission failure, or an unreadable password-manager secret",
   },
   { code: 6, meaning: "outcome unknown: an effect may have happened, inspect before retrying" },
-  { code: 7, meaning: "retryable: rate limit, capacity or unavailable before any effect" },
+  { code: 7, meaning: "retryable: rate limit, capacity, timeout or unavailable before any effect" },
   { code: 8, meaning: "partial: some steps were confirmed; read error.known" },
   {
     code: 9,

@@ -36,7 +36,7 @@ With `--json`, stdout holds exactly one document: `{ok:true,data,update?}` or `{
 | 4    | unsupported by this provider or profile, adapter missing or broken, npm or a password-manager CLI not installed, or store limit reached |
 | 5    | authentication or permission failure, or an unreadable password-manager secret                                                          |
 | 6    | outcome unknown: an effect may have happened, inspect before retrying                                                                   |
-| 7    | retryable: rate limit, capacity or unavailable before any effect                                                                        |
+| 7    | retryable: rate limit, capacity, timeout or unavailable before any effect                                                               |
 | 8    | partial: some steps were confirmed; read error.known                                                                                    |
 | 9    | setup failed: a setup or startup step exited nonzero or timed out; error.known.sandbox names the sandbox if it was kept                 |
 | 125  | exec/run: the CLI or provider failed; details in the error                                                                              |
