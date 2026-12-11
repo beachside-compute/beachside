@@ -93,22 +93,31 @@ async function analyticsStorage(page: Page) {
 
 const bar = (page: Page) => page.getByRole("region", { name: "Analytics preference" });
 
-test("landing loads no analytics or consent UI and its demos still work", async ({
-  page,
-  context,
-}) => {
-  const { requests, libraries } = await observe(page);
-  await page.goto("/");
-  await expect(bar(page)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Analytics preferences" })).toHaveCount(0);
-  await page.locator('[data-provider="e2b"]').click();
-  await expect(page.locator('[data-provider="e2b"]')).toHaveAttribute("aria-pressed", "true");
-  await page.waitForTimeout(700);
-  expect(requests).toHaveLength(0);
-  expect(libraries).toHaveLength(0);
-  expect(await context.cookies()).toEqual([]);
-  expect(await analyticsStorage(page)).toEqual({ local: [], session: [] });
-});
+for (const [path, provider] of [
+  ["/", "archil"],
+  ["/alternate", "archil"],
+  ["/alternate-2", "e2b"],
+]) {
+  test(`${path} loads no analytics or consent UI and its demos still work`, async ({
+    page,
+    context,
+  }) => {
+    const { requests, libraries } = await observe(page);
+    await page.goto(path);
+    await expect(bar(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Analytics preferences" })).toHaveCount(0);
+    await page.locator(`[data-provider="${provider}"]`).click();
+    await expect(page.locator(`[data-provider="${provider}"]`)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await page.waitForTimeout(700);
+    expect(requests).toHaveLength(0);
+    expect(libraries).toHaveLength(0);
+    expect(await context.cookies()).toEqual([]);
+    expect(await analyticsStorage(page)).toEqual({ local: [], session: [] });
+  });
+}
 
 test("pending and rejected docs send nothing, including after navigation and reload", async ({
   page,
@@ -171,7 +180,7 @@ test("landing never tracks, even after docs acceptance", async ({ page }) => {
   requests.length = 0;
   libraries.length = 0;
   await page.reload();
-  await page.locator('[data-provider="e2b"]').click();
+  await page.locator('[data-provider="archil"]').click();
   await page.waitForTimeout(700);
   expect(requests).toHaveLength(0);
   expect(libraries).toHaveLength(0);

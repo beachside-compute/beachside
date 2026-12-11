@@ -1,0 +1,77 @@
+---
+import { tasks } from "./tasks";
+---
+
+<section class="demo wrap">
+  <div>
+    <h2>Ask your agent.</h2>
+    <p>Pick a task and copy the prompt into your coding agent. It’ll handle the setup.</p>
+    <div class="choices">
+      {tasks.map(({ name }, i) => (
+        <button aria-pressed={i === 0}>{name}</button>
+      ))}
+    </div>
+  </div>
+  <article>
+    <div class="bar">
+      <span>Agent demo</span>
+      <span>
+        Provider <i class="demo-provider">{tasks[0].provider}</i>
+      </span>
+    </div>
+    <div class="session" aria-live="polite">
+      <div class="conversations">
+        {tasks.map((task, i) => (
+          <div class="turn" inert={i !== 0} data-provider-name={task.provider}>
+            <div class="question">
+              <div class="speaker">
+                You <button class="copy-request" aria-label="Copy prompt"></button>
+              </div>
+              <p class="request">{task.prompt}</p>
+            </div>
+            <div class="answer">
+              <div class="speaker">Your agent</div>
+              <p>{task.result}</p>
+              {task.address && <code class="address">{task.address}</code>}
+            </div>
+          </div>
+        ))}
+      </div>
+      {tasks.map((task, i) => {
+        const profile = task.profile ?? task.provider;
+        const commands = task.lines
+          ?.join("\n")
+          .replace(/^beachside create/m, `beachside create --profile ${profile}`);
+        return (
+          <details hidden={i !== 0}>
+            <summary>
+              {task.summary ?? (commands ? "What the agent ran" : "How the workflow runs")}
+            </summary>
+            {commands && <pre>{commands}</pre>}
+            {commands && !task.sampleHost && (
+              <button class="copy-shell" aria-label="Copy Beachside commands"></button>
+            )}
+            {task.messages && (
+              <div class="thread">
+                <p>Sample messages from the migration team</p>
+                <dl class="board">
+                  {task.messages.map(([agent, message]) => (
+                    <>
+                      <dt>{agent}</dt>
+                      <dd>{message}</dd>
+                    </>
+                  ))}
+                </dl>
+              </div>
+            )}
+            <p class="requirements">
+              {commands && `Use a profile named ${profile}. `}
+              {task.note}
+            </p>
+            <a href={`/docs/${task.guide}`}>{task.guideLabel ?? "Read the guide →"}</a>
+          </details>
+        );
+      })}
+    </div>
+  </article>
+</section>
