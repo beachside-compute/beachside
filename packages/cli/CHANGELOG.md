@@ -1,5 +1,11 @@
 # @beachside/cli
 
+## 0.32.0
+
+### Minor Changes
+
+- [#410](https://github.com/beachside-compute/beachside/pull/410) [`6b430f8`](https://github.com/beachside-compute/beachside/commit/6b430f8846b3f333a0307c76018583afdbc422da) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside board join <name> --url <url> --token <token|->` checks an agent token and saves it under a name; agent commands then use it with `--board <name>`, so agents whose shells keep no variables, and several agents on one machine, each act as themselves. `board leave <name>` forgets it.
+
 ## 0.31.0
 
 ### Minor Changes
