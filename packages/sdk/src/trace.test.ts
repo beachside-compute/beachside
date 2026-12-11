@@ -1141,25 +1141,113 @@ test("sandbox.fork({ trace: true }) warns and does not mint an unused token befo
   }
 });
 
-test("BuiltInTracer.postBatch sets redirect: error", async () => {
-  const seenRedirects: Array<RequestRedirect | undefined> = [];
+test("BuiltInTracer.postBatch rejects HTTP redirects without following them", async () => {
+  let redirectedHits = 0;
+  const warnings: string[] = [];
 
-  const tracer = new BuiltInTracer({
-    url: "https://otlp.beachside.sh/v1/traces",
-    token: ingestToken,
-    fetch: Object.assign(
-      async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-        seenRedirects.push(init?.redirect);
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const { pathname } = new URL(req.url);
+
+      if (pathname === "/redirected") {
+        redirectedHits += 1;
 
         return new Response(null, { status: 200 });
-      },
-      { preconnect: fetch.preconnect },
-    ),
+      }
+
+      return new Response(null, {
+        status: 302,
+        headers: { location: `http://127.0.0.1:${server.port}/redirected` },
+      });
+    },
   });
 
-  const span = tracer.startSpan("test.redirect");
-  span.end();
-  await tracer.flush();
+  try {
+    const tracer = new BuiltInTracer({
+      url: `${server.url.origin}/v1/traces`,
+      token: ingestToken,
+      onWarning: (msg) => warnings.push(msg),
+    });
 
-  expect(seenRedirects).toEqual(["error"]);
+    const span = tracer.startSpan("test.redirect");
+    span.end();
+    await tracer.flush();
+
+    expect(redirectedHits).toBe(0);
+    expect(warnings.length).toBeGreaterThan(0);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("snapshot.restore honors trace: false and BYO OTel on subsequent implicit exec", async () => {
+  const snapRef = {
+    version: 1 as const,
+    kind: "snapshot" as const,
+    provider: "fake",
+    scope: { authority: { kind: "account" as const, id: "one" }, partition: { region: "us-1" } },
+    nativeId: "snap-1",
+    ownership: "verified-created" as const,
+  };
+
+  // 1. restore({ trace: false }): implicit exec() stays untraced and mints no tokens.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: true }),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+      const restored = await snap.restore({ network: "internet", trace: false });
+      expect(cloud.getMintCount()).toBe(0);
+
+      await restored.exec(["echo", "after-restore-no-trace"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+    } finally {
+      await client.close();
+    }
+  }
+
+  // 2. restore({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: ... } }): implicit exec() backs off; explicit trace: true overrides.
+  {
+    const captured: Captured = {};
+    const cloud = fakeCloud();
+
+    const client = await Beachside.connect({
+      adapter: makeAdapter(captured, { restoreEnv: true }),
+      config: {},
+      credentials: {},
+      cloud: { url: DEFAULT_CLOUD_URL, token: orgToken, fetch: cloud.fetch, retries: 0 },
+    });
+
+    try {
+      const snap = await client.snapshots.get(snapRef);
+
+      const restored = await snap.restore({
+        network: "internet",
+        env: { OTEL_EXPORTER_OTLP_ENDPOINT: "https://byo.example.com" },
+      });
+
+      expect(cloud.getMintCount()).toBe(0);
+
+      await restored.exec(["echo", "after-restore-byo"]);
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+      expect(cloud.getMintCount()).toBe(0);
+
+      await restored.exec({ command: { kind: "argv", argv: ["echo", "explicit"] }, trace: true });
+      expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+      expect(cloud.getMintCount()).toBe(1);
+    } finally {
+      await client.close();
+    }
+  }
 });

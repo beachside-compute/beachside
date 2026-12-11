@@ -1,5 +1,4 @@
 import { BeachsideError, type SandboxListEntry } from "beachside";
-import { noteBuiltInRootSandboxId } from "beachside/reporting";
 import {
   coverageNote,
   forget,
@@ -122,8 +121,6 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
         continue;
       }
 
-      if (entry?.record.cloudId) noteBuiltInRootSandboxId(entry.record.cloudId);
-
       try {
         let result = "destroyed";
         let retainedResources: string[] = [];
@@ -154,24 +151,33 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
     }
   };
 
-  const hasCloudTrackedCandidate = candidates.some((item) => {
+  const cloudTrackedIds = candidates.flatMap((item) => {
     if (cutoff !== null) {
       const createdAt = item.createdAt === null ? null : Date.parse(item.createdAt);
 
-      if (createdAt === null || createdAt > cutoff) return false;
+      if (createdAt === null || createdAt > cutoff) return [];
     }
 
-    if (!item.reference) return false;
+    if (!item.reference) return [];
     const entry = entries.find(({ record }) => storesSandbox(record, profile, client, item));
 
-    if (entry?.record.adopted) return false;
+    if (entry?.record.adopted || !entry?.record.cloudId) return [];
 
-    return Boolean(entry?.record.cloudId);
+    return [entry.record.cloudId];
   });
 
-  if (!dryRun && hasCloudTrackedCandidate && (await shouldTrace(session, undefined, profile))) {
+  if (!dryRun && cloudTrackedIds.length > 0 && (await shouldTrace(session, undefined, profile))) {
     const explicit = await isExplicitTrace(session, undefined, profile);
-    await withPreparedTrace(session, "beachside.cli.gc", { explicit }, () => runGcLoop());
+
+    await withPreparedTrace(
+      session,
+      "beachside.cli.gc",
+      {
+        ...(cloudTrackedIds.length === 1 && { sandboxId: cloudTrackedIds[0] }),
+        explicit,
+      },
+      () => runGcLoop(),
+    );
   } else {
     await runGcLoop();
   }

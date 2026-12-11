@@ -214,6 +214,7 @@ import {
   execOutput,
   newInvocationKey,
   raceAbort,
+  resolveNetworkPolicy,
   validateCreate,
   stdinNeedsStream,
   validateExec,
@@ -3267,8 +3268,12 @@ export class AdapterDirectClient {
                   );
                 }
               } else {
-                const networkPolicy =
-                  request?.network ?? request?.networkPolicy ?? this.session.defaultNetworkPolicy;
+                const networkPolicy = resolveNetworkPolicy(
+                  request?.network,
+                  request?.networkPolicy,
+                  this.session.defaultNetworkPolicy ?? "internet",
+                  this.session.networkPolicyAliases,
+                );
 
                 const traceEnv = await this.resolveTraceEnv(
                   {
@@ -3300,8 +3305,12 @@ export class AdapterDirectClient {
 
         const explicitCreateTrace = request?.trace === true;
 
-        const createNetworkPolicy =
-          request?.network ?? request?.networkPolicy ?? this.session.defaultNetworkPolicy;
+        const createNetworkPolicy = resolveNetworkPolicy(
+          request?.network,
+          request?.networkPolicy,
+          this.session.defaultNetworkPolicy ?? "internet",
+          this.session.networkPolicyAliases,
+        );
 
         setSandboxTraceContext(box, {
           ...(request?.trace === false && { traceDisabled: true }),

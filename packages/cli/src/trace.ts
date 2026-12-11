@@ -367,7 +367,7 @@ export async function resolveTraceStatus(
 
   const endpoints = resolveTraceEndpoints({
     tracesUrl: env.BEACHSIDE_TRACES_URL,
-    cloudUrl: env.BEACHSIDE_CLOUD_URL ?? loaded.value.cloud?.url,
+    cloudUrl: env.BEACHSIDE_CLOUD_URL ?? cfg?.url,
   });
 
   if (!endpoints) {

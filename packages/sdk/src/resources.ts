@@ -369,10 +369,12 @@ export class AdapterSnapshot {
           explicitTrace || (traceOption !== false && this.client.shouldAutoTraceGuest());
 
         if (wantTrace && (explicitTrace || !hasUserOtelEnv(restoreRest.env))) {
-          const networkPolicy =
-            restoreRest.network ??
-            restoreRest.networkPolicy ??
-            this.client.session.defaultNetworkPolicy;
+          const networkPolicy = resolveNetworkPolicy(
+            restoreRest.network,
+            restoreRest.networkPolicy,
+            this.client.session.defaultNetworkPolicy ?? "internet",
+            this.client.session.networkPolicyAliases,
+          );
 
           const traceEnv = await this.client.resolveTraceEnv(
             {
@@ -415,8 +417,12 @@ export class AdapterSnapshot {
     ) {
       const explicitRestoreTrace = rest.trace === true;
 
-      const restoreNetworkPolicy =
-        rest.network ?? rest.networkPolicy ?? this.client.session.defaultNetworkPolicy;
+      const restoreNetworkPolicy = resolveNetworkPolicy(
+        rest.network,
+        rest.networkPolicy,
+        this.client.session.defaultNetworkPolicy ?? "internet",
+        this.client.session.networkPolicyAliases,
+      );
 
       setSandboxTraceContext(box, {
         ...(rest.trace === false && { traceDisabled: true }),
