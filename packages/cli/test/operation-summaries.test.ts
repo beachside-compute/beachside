@@ -162,7 +162,9 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-async function writeConfig(): Promise<string> {
+async function writeConfig(options?: {
+  cloud?: { url: string; token: string; org: string; operations?: boolean };
+}): Promise<string> {
   const path = join(dir, "beachside.json");
   await writeFile(
     path,
@@ -174,6 +176,7 @@ async function writeConfig(): Promise<string> {
           export: "localShell",
         },
       },
+      ...(options?.cloud && { cloud: options.cloud }),
     }),
   );
 
@@ -281,6 +284,36 @@ test("BEACHSIDE_CLOUD_OPERATIONS=0 disables CLI operation summaries while keepin
 
   const removed = await runCli(["rm", "ops-off"], configPath, {
     BEACHSIDE_CLOUD_OPERATIONS: "0",
+  });
+
+  expect(removed.exitCode).toBe(0);
+  expect(operationPosts).toHaveLength(0);
+});
+
+test("cloud.operations: false in beachside.json disables CLI operation summaries while keeping Cloud state sync", async () => {
+  const configPath = await writeConfig({
+    cloud: {
+      url: cloud.url.origin,
+      token: orgToken,
+      org: "org_cli_ops",
+      operations: false,
+    },
+  });
+
+  const created = await runCli(
+    ["create", "--name", "ops-config-off", "--prepared", "fake-starter"],
+    configPath,
+    {
+      BEACHSIDE_TOKEN: undefined,
+    },
+  );
+
+  expect(created.exitCode).toBe(0);
+  expect(stateWrites).toBeGreaterThan(0);
+  expect(operationPosts).toHaveLength(0);
+
+  const removed = await runCli(["rm", "ops-config-off"], configPath, {
+    BEACHSIDE_TOKEN: undefined,
   });
 
   expect(removed.exitCode).toBe(0);

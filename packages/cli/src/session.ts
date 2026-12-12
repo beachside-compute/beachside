@@ -321,7 +321,12 @@ export class Session {
     });
 
     const tracer = endpoints ? this.tracer(endpoints.tracesUrl) : undefined;
-    const operationsEnabled = isOperationSummariesEnabled(undefined, env);
+
+    const operationsEnabled = isOperationSummariesEnabled(
+      { operations: loaded.value.cloud?.operations },
+      env,
+    );
+
     const operationSummaries = operationsEnabled ? this.summaryBatcher(client) : undefined;
 
     return {

@@ -196,7 +196,7 @@ export async function telemetryCommand(session: Session, flags: Flags): Promise<
   const status = await telemetryStatus(session.ctx.env);
   session.ctx.out.success(
     status,
-    `CLI telemetry ${status.enabled ? "enabled" : "disabled"} (${status.reason}). Delivery ${status.configured ? "configured" : "not configured in this build"}.`,
+    `Anonymous CLI product telemetry ${status.enabled ? "enabled" : "disabled"} (${status.reason}; control with BEACHSIDE_TELEMETRY=0 or DO_NOT_TRACK=1). Delivery ${status.configured ? "configured" : "not configured in this build"}. Signed-in Beachside Cloud operation summaries are controlled separately (BEACHSIDE_CLOUD_OPERATIONS=0 or cloud.operations: false).`,
   );
 
   return 0;
@@ -309,7 +309,7 @@ export async function record(
           mode: 0o600,
         });
         write(
-          "Beachside CLI collects basic usage telemetry. Disable: beachside telemetry disable or BEACHSIDE_TELEMETRY=0. The SDK sends no product telemetry.\n",
+          "Beachside CLI collects anonymous product telemetry. Disable: beachside telemetry disable, BEACHSIDE_TELEMETRY=0, or DO_NOT_TRACK=1. The SDK sends no product telemetry; signed-in Beachside Cloud operation summaries are controlled separately with BEACHSIDE_CLOUD_OPERATIONS=0 or cloud.operations: false.\n",
         );
       } catch {
         /* An existing notice or unwritable home must not affect a command. */

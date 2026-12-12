@@ -927,6 +927,10 @@
         "reporting": {
           "description": "Legacy setting; use `\"state\": { \"kind\": \"fs\" }` or `--state-dir` to keep CLI state local",
           "type": "boolean"
+        },
+        "operations": {
+          "description": "Report bounded sandbox operation summaries to Beachside Cloud when signed in (default: true)",
+          "type": "boolean"
         }
       },
       "required": [

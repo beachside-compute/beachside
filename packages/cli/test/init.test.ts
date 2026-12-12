@@ -950,6 +950,9 @@ test("when signed in to Beachside Cloud, init smoke test reports to Fleet and sh
 
       const { pathname } = new URL(request.url);
 
+      if (request.method === "POST" && pathname.endsWith("/operations"))
+        return new Response(null, { status: 202 });
+
       const raw = request.method === "PUT" ? await request.json().catch(() => null) : null;
       const parsed = z.object({ record: z.looseObject({ status: z.string() }) }).safeParse(raw);
 
