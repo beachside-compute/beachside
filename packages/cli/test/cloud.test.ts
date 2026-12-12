@@ -13,11 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import { runCli } from "./run-cli";
 
-// Each sign-in polls the fake server at its 1 second interval.
+// Each sign-in polls the fake server at a short test interval.
 setDefaultTimeout(20_000);
 
-const main = join(import.meta.dir, "..", "src", "main.ts");
 const sessionToken = "cloud-session-token-0123456789abcdef";
 
 let root: string;
@@ -97,7 +97,7 @@ beforeAll(async () => {
           verification_uri: `${cloud.url.origin}/sign-in/device`,
           verification_uri_complete: `${cloud.url.origin}/sign-in/device?user_code=WDJBMJHT`,
           expires_in: 600,
-          interval: 1,
+          interval: 0.01,
         });
       }
 
@@ -197,7 +197,7 @@ beforeEach(async () => {
 });
 
 async function cli(args: string[], env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", main, ...args], {
+  const { code, stdout, stderr } = await runCli(args, {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
@@ -208,16 +208,7 @@ async function cli(args: string[], env: Record<string, string> = {}) {
       NO_PROXY: "127.0.0.1,localhost",
       ...env,
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
 
   // The session token never reaches the terminal, whatever the command.
   expect(stdout).not.toContain(sessionToken);

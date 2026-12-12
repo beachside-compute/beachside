@@ -14,12 +14,12 @@ import { prepareTraceEnv, resolveTraceStatus, shouldTrace } from "../src/trace";
 import { Session } from "../src/session";
 import { Output } from "../src/output";
 import { defaultPushDir, scripts } from "../src/transfer";
+import { runCli as runCliInProcess } from "./run-cli";
 
 const providerToken = "local-test-token-12345";
 const orgToken = `bst_${"a".repeat(40)}`;
 const ingestToken = `bsi_${"z".repeat(40)}`;
 const traceparentPattern = /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/;
-const main = join(import.meta.dir, "..", "src", "main.ts");
 const fixture = join(import.meta.dir, "fake-adapter.ts");
 
 let root: string;
@@ -265,18 +265,14 @@ async function runCli(
     ),
   );
 
-  const proc = Bun.spawn([process.execPath, main, ...args], {
+  const {
+    stdout,
+    stderr,
+    code: exitCode,
+  } = await runCliInProcess(args, {
     cwd: dir,
     env,
-    stdout: "pipe",
-    stderr: "pipe",
   });
-
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
 
   return { stdout, stderr, exitCode };
 }

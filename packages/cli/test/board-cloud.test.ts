@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { hostedBoardUrl, sameOrg } from "../src/board-cloud";
 import { adminKey, ownerToken, startFakeBoard } from "./fake-board";
+import { runCli } from "./run-cli";
 
 // `beachside board` and `create --board` while signed in: the org's boards through a stand-in
 // Beachside Cloud, with the board itself served by the fake beachbar Worker.
@@ -12,12 +13,12 @@ import { adminKey, ownerToken, startFakeBoard } from "./fake-board";
 const providerToken = "local-test-token-12345";
 const sessionToken = "cloud-session-token-0123456789abcdef";
 const apiToken = `bst_${"a".repeat(40)}`;
-const agentToken = `bbr_${"g".repeat(43)}`;
+let agentToken = `bbr_${"g".repeat(43)}`;
+let agentTokenCounter = 0;
 const humanToken = `bbr_${"h".repeat(43)}`;
 const agentTokenId = "tok_agentagentag";
 const humanTokenId = "tok_humanhumanhu";
 const boardId = "b_aaaaaaaaaaaaaaaaaaaa";
-const main = join(import.meta.dir, "..", "src", "main.ts");
 const fixture = join(import.meta.dir, "fake-adapter.ts");
 
 let root: string;
@@ -218,6 +219,7 @@ beforeEach(async () => {
   servedAt = null;
   created.clear();
   dir = await mkdtemp(join(root, "case-"));
+  agentToken = `bbr_${String(++agentTokenCounter).padStart(43, "g")}`;
   await writeConfig("org_alpha");
 });
 
@@ -247,7 +249,7 @@ async function signOut() {
 }
 
 async function cli(args: string[], env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", main, ...args], {
+  const { code, stdout, stderr } = await runCli(args, {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
@@ -262,16 +264,7 @@ async function cli(args: string[], env: Record<string, string> = {}) {
       NO_PROXY: "127.0.0.1,localhost",
       ...env,
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
 
   // The person's session token and the cloud credentials never reach the terminal.
   for (const secret of [sessionToken, apiToken, humanToken]) {

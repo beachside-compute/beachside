@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { z } from "zod";
 import { OrgSetupSchema } from "../src/org-config";
+import { runCli } from "./run-cli";
 
 const fixture = join(import.meta.dir, "fake-adapter.ts");
-const mainEntry = join(import.meta.dir, "..", "src", "main.ts");
 
 const PutStateBody = z.object({ record: z.json() });
 
@@ -248,20 +248,10 @@ describe("Slice 5: org setup cache portability (git root) and best-effort hit to
       BEACHSIDE_FAKE_HOMES: join(fakeRoot, "homes"),
     });
 
-    const proc = Bun.spawn(["bun", mainEntry, "--config", configPath(), ...args], {
+    return runCli(["--config", configPath(), ...args], {
       cwd,
       env: childEnv,
-      stdout: "pipe",
-      stderr: "pipe",
     });
-
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-
-    return { code, stdout, stderr };
   }
 
   const envelope = (result: { stdout: string }) => JSON.parse(result.stdout);

@@ -3,6 +3,7 @@ import { chmod, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
+import { runCli } from "./run-cli";
 
 const token = "local-test-token-12345";
 const issuerKey = "fixture-issuer-key-0123456789abcdef";
@@ -138,29 +139,43 @@ beforeEach(async () => {
 });
 
 async function cli(args: string[], env: Record<string, string> = {}, stdin?: string) {
-  const child = Bun.spawn(["bun", main, ...args], {
-    cwd: dir,
-    env: {
-      PATH: process.env.PATH ?? "",
-      BEACHSIDE_TELEMETRY: "0",
-      HOME: dir,
-      BEACHSIDE_CONFIG: join(dir, "beachside.json"),
-      BEACHSIDE_STATE_DIR: join(dir, "state"),
-      BEACHSIDE_FAKE_URL: provider.url.origin,
-      BEACHSIDE_FAKE_TOKEN: token,
-      NO_PROXY: "127.0.0.1,localhost",
-      ...env,
-    },
-    stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const childEnv = {
+    PATH: process.env.PATH ?? "",
+    BEACHSIDE_TELEMETRY: "0",
+    HOME: dir,
+    BEACHSIDE_CONFIG: join(dir, "beachside.json"),
+    BEACHSIDE_STATE_DIR: join(dir, "state"),
+    BEACHSIDE_FAKE_URL: provider.url.origin,
+    BEACHSIDE_FAKE_TOKEN: token,
+    NO_PROXY: "127.0.0.1,localhost",
+    ...env,
+  };
 
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
+  let code: number;
+  let stdout: string;
+  let stderr: string;
+
+  if (args.includes("--config-stdin")) {
+    const child = Bun.spawn(["bun", main, ...args], {
+      cwd: dir,
+      env: childEnv,
+      stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+  } else {
+    ({ code, stdout, stderr } = await runCli(args, {
+      cwd: dir,
+      env: childEnv,
+      stdin,
+    }));
+  }
 
   // Keys and the grant token never reach the terminal.
   for (const secret of [issuerKey, adminKey, grantToken]) {

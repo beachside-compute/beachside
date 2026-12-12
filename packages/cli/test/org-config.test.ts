@@ -18,9 +18,9 @@ import {
 } from "../src/org-config";
 import { SandboxConfigRecord, SandboxRecord } from "../src/store";
 import golden from "./fixtures/org-config.golden.json";
+import { runCli } from "./run-cli";
 
 const fixture = join(import.meta.dir, "fake-adapter.ts");
-const mainEntry = join(import.meta.dir, "../src/main.ts");
 
 type CloudMock = {
   url: string;
@@ -458,20 +458,10 @@ describe("org config resolution, offline cache, personal credentials, pinning, a
       if (v !== undefined) childEnv[k] = v;
     }
 
-    const proc = Bun.spawn(["bun", mainEntry, "--config", configPath(), ...args], {
+    return runCli(["--config", configPath(), ...args], {
       cwd: dir,
       env: childEnv,
-      stdout: "pipe",
-      stderr: "pipe",
     });
-
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-
-    return { code, stdout, stderr };
   }
 
   const envelope = (result: { stdout: string }) => JSON.parse(result.stdout);

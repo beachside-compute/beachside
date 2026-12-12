@@ -17,6 +17,7 @@ import {
   type Shell,
 } from "../src/addons";
 import { Output } from "../src/output";
+import { runCli } from "./run-cli";
 
 type Call = { script: string; stdin?: string };
 
@@ -674,10 +675,8 @@ describe("create --with", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  // A child process, so the fixture adapter binds to this file's fake server rather than one
-  // another test file's import already bound in this process.
   async function run(args: string[], extra: Record<string, string> = {}) {
-    const child = Bun.spawn(["bun", join(import.meta.dir, "..", "src", "main.ts"), ...args], {
+    const { code, stdout, stderr } = await runCli(args, {
       cwd: root,
       env: {
         PATH: process.env.PATH ?? "",
@@ -689,16 +688,7 @@ describe("create --with", () => {
         BEACHSIDE_FAKE_TOKEN: token,
         ...extra,
       },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
     });
-
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
 
     return { code, stdout, stderr, json: args.includes("--json") ? JSON.parse(stdout) : undefined };
   }

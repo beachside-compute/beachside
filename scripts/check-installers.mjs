@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -191,81 +191,127 @@ if (output.trim() !== ${JSON.stringify(cliVersion)}) throw Error(\`Unexpected CL
 
 const temporary = mkdtempSync(join(tmpdir(), "beachside-installers-"));
 
-function run(command, args, cwd) {
-  const result = spawnSync(command, args, {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 8 * 1024 * 1024,
-  });
+function run(command, args, cwd, extraEnv = {}) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(command, args, {
+      cwd,
+      env: { ...process.env, ...extraEnv },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
 
-  if (result.error || result.status !== 0)
-    throw new Error(
-      `${command} ${args.join(" ")} failed in ${cwd}:\n${result.error ?? ""}${result.stdout}${result.stderr}`,
+    const stdout = [];
+    const stderr = [];
+
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    child.on("error", (error) =>
+      rejectRun(new Error(`${command} ${args.join(" ")} failed in ${cwd}:\n${error}`)),
     );
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolveRun();
+      } else {
+        rejectRun(
+          new Error(
+            `${command} ${args.join(" ")} failed in ${cwd}:\n${Buffer.concat(stdout).toString("utf8")}${Buffer.concat(stderr).toString("utf8")}`,
+          ),
+        );
+      }
+    });
+  });
+}
+
+async function runScenario(installer, scenario, workerIndex) {
+  const directory = join(temporary, installer, scenario.name);
+
+  const overrides = Object.fromEntries(
+    scenario.overrides.map((name) => {
+      if (!selected.get(scenario.packageName).manifest.dependencies?.[name])
+        throw new Error(`${scenario.packageName} does not declare ${name}`);
+
+      return [name, selected.get(name).tarball];
+    }),
+  );
+
+  const packageFile = {
+    name: `beachside-installer-${installer}-${scenario.name}`,
+    private: true,
+    type: "module",
+    dependencies: { [scenario.packageName]: selected.get(scenario.packageName).tarball },
+    overrides,
+  };
+
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "package.json"), JSON.stringify(packageFile, null, 2));
+
+  if (installer === "pnpm" && Object.keys(overrides).length > 0) {
+    const lines = Object.entries(overrides).map(
+      ([name, value]) => `  ${JSON.stringify(name)}: ${JSON.stringify(value)}`,
+    );
+
+    writeFileSync(join(directory, "pnpm-workspace.yaml"), `overrides:\n${lines.join("\n")}\n`);
+  }
+
+  writeFileSync(join(directory, "consumer.mjs"), scenario.runtime);
+  writeFileSync(join(directory, "consumer.ts"), scenario.types);
+
+  writeFileSync(
+    join(directory, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+        types: [],
+      },
+      include: ["consumer.ts"],
+    }),
+  );
+
+  // Isolate npm's cache per worker slot so parallel npm installs never contend on ~/.npm locks.
+  const installerEnv =
+    installer === "npm" ? { npm_config_cache: join(temporary, `.npm-cache-${workerIndex}`) } : {};
+
+  await run(installer, ["install", "--ignore-scripts"], directory, installerEnv);
+  await run(join(root, "node_modules/.bin/tsc"), ["-p", "tsconfig.json"], directory);
+  await run("node", ["consumer.mjs"], directory);
+  await run("bun", ["consumer.mjs"], directory);
+
+  console.log(
+    `${installer} installed isolated ${scenario.name}; strict types and runtime imports passed`,
+  );
 }
 
 try {
+  const jobs = [];
+
   for (const installer of ["npm", "pnpm", "bun"]) {
-    for (const scenario of cases) {
-      const directory = join(temporary, installer, scenario.name);
-
-      const overrides = Object.fromEntries(
-        scenario.overrides.map((name) => {
-          if (!selected.get(scenario.packageName).manifest.dependencies?.[name])
-            throw new Error(`${scenario.packageName} does not declare ${name}`);
-
-          return [name, selected.get(name).tarball];
-        }),
-      );
-
-      const packageFile = {
-        name: `beachside-installer-${installer}-${scenario.name}`,
-        private: true,
-        type: "module",
-        dependencies: { [scenario.packageName]: selected.get(scenario.packageName).tarball },
-        overrides,
-      };
-
-      mkdirSync(directory, { recursive: true });
-      writeFileSync(join(directory, "package.json"), JSON.stringify(packageFile, null, 2));
-
-      if (installer === "pnpm" && Object.keys(overrides).length > 0) {
-        const lines = Object.entries(overrides).map(
-          ([name, value]) => `  ${JSON.stringify(name)}: ${JSON.stringify(value)}`,
-        );
-
-        writeFileSync(join(directory, "pnpm-workspace.yaml"), `overrides:\n${lines.join("\n")}\n`);
-      }
-
-      writeFileSync(join(directory, "consumer.mjs"), scenario.runtime);
-      writeFileSync(join(directory, "consumer.ts"), scenario.types);
-
-      writeFileSync(
-        join(directory, "tsconfig.json"),
-        JSON.stringify({
-          compilerOptions: {
-            target: "ES2022",
-            module: "NodeNext",
-            moduleResolution: "NodeNext",
-            strict: true,
-            noEmit: true,
-            skipLibCheck: false,
-            types: [],
-          },
-          include: ["consumer.ts"],
-        }),
-      );
-
-      run(installer, ["install", "--ignore-scripts"], directory);
-      run(join(root, "node_modules/.bin/tsc"), ["-p", "tsconfig.json"], directory);
-      run("node", ["consumer.mjs"], directory);
-      run("bun", ["consumer.mjs"], directory);
-
-      console.log(
-        `${installer} installed isolated ${scenario.name}; strict types and runtime imports passed`,
-      );
-    }
+    for (const scenario of cases) jobs.push({ installer, scenario });
   }
+
+  const concurrency = Math.max(
+    1,
+    Math.min(
+      jobs.length,
+      Number(process.env.BEACHSIDE_INSTALLER_CONCURRENCY) || availableParallelism(),
+    ),
+  );
+
+  let cursor = 0;
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async (_, workerIndex) => {
+      while (cursor < jobs.length) {
+        const job = jobs[cursor++];
+
+        if (!job) break;
+        await runScenario(job.installer, job.scenario, workerIndex);
+      }
+    }),
+  );
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

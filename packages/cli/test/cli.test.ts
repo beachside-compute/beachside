@@ -18,6 +18,7 @@ import type { Json } from "@beachside/adapter";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { readTar } from "../src/tar";
 import { defaultPushDir, scripts, shellQuote } from "../src/transfer";
+import { runCli, type CliResult } from "./run-cli";
 
 const token = "local-test-token-12345";
 
@@ -104,7 +105,7 @@ async function seedSetupStateRead(state = "") {
   await seedExec('cat "$HOME/.beachside/setup/state.json" 2>/dev/null || true', 0, state);
 }
 
-type Result = { code: number; stdout: string; stderr: string };
+type Result = CliResult;
 
 async function cli(
   args: string[],
@@ -112,7 +113,7 @@ async function cli(
   stdin?: string,
   cwd = dir,
 ): Promise<Result> {
-  const child = Bun.spawn(["bun", main, ...args], {
+  return runCli(args, {
     cwd,
     env: {
       PATH: process.env.PATH ?? "",
@@ -124,18 +125,8 @@ async function cli(
       BEACHSIDE_FAKE_TOKEN: token,
       ...env,
     },
-    stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
-    stdout: "pipe",
-    stderr: "pipe",
+    stdin,
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-
-  return { code, stdout, stderr };
 }
 
 function envelope(result: Result) {

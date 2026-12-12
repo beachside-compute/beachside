@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Json } from "@beachside/adapter";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { z } from "zod";
+import { runCli } from "./run-cli";
 
 const SandboxRecord = z.looseObject({
   reference: z.looseObject({ nativeId: z.string() }).nullable().optional(),
@@ -26,7 +27,6 @@ const SandboxRecord = z.looseObject({
 });
 
 const fixture = join(import.meta.dir, "fake-adapter.ts");
-const mainEntry = join(import.meta.dir, "..", "src", "main.ts");
 
 const ServerAddress = z.object({ port: z.number() });
 
@@ -176,32 +176,19 @@ describe("Slice 3: env sets, broker grant merging, and secret-safe setup cache b
   }
 
   async function cli(args: string[], extraEnv: Record<string, string | undefined> = {}) {
-    const child = Bun.spawn(
-      ["bun", mainEntry, "--config", configPath(), "--state-dir", stateDir, ...args],
-      {
-        cwd: dir,
-        env: {
-          PATH: process.env.PATH ?? "",
-          HOME: home,
-          XDG_CACHE_HOME: join(home, ".cache"),
-          BEACHSIDE_TELEMETRY: "0",
-          BEACHSIDE_FAKE_URL: fakeServer.url.origin,
-          BEACHSIDE_FAKE_TOKEN: fakeToken,
-          BEACHSIDE_FAKE_HOMES: join(fakeRoot, "homes"),
-          ...extraEnv,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
+    return runCli(["--config", configPath(), "--state-dir", stateDir, ...args], {
+      cwd: dir,
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: home,
+        XDG_CACHE_HOME: join(home, ".cache"),
+        BEACHSIDE_TELEMETRY: "0",
+        BEACHSIDE_FAKE_URL: fakeServer.url.origin,
+        BEACHSIDE_FAKE_TOKEN: fakeToken,
+        BEACHSIDE_FAKE_HOMES: join(fakeRoot, "homes"),
+        ...extraEnv,
       },
-    );
-
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-
-    return { code, stdout, stderr };
+    });
   }
 
   const envelope = (result: { stdout: string }) => JSON.parse(result.stdout);
