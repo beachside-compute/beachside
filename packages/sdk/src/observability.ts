@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { certifiedRecoveryAvailable, certifiedOperationReference } from "./recovery-diagnostics";
 import packageMetadata from "../package.json";
 /* oxlint-disable anti-slop/no-runtime-typeof -- This bounded allowlist helper checks primitives in memory without serializing arbitrary values or allocating a schema per span. */
@@ -27,6 +28,20 @@ import {
   discardBuiltInSpan,
   withBuiltInContext,
 } from "./builtin-tracer";
+import {
+  ALLOWED_ERROR_CODES,
+  activeOperationContext,
+  sanitizeCloudSandboxId,
+  sanitizeMemoryMiB,
+  sanitizeRegion,
+  sanitizeSetupCache,
+  sanitizeVcpus,
+  type OperationSummaryBatcher,
+  type OperationSummaryOutcome,
+  type OperationSummaryPhase,
+  type OperationSummaryPhaseDurations,
+  type OperationSummarySetupCache,
+} from "./operation-summaries";
 import { BeachsideError, NonzeroExitError, NoExitCodeError } from "./resource";
 import { providerLabel } from "./provider-labels";
 
@@ -134,39 +149,7 @@ export function noteOperation<T extends object>(
   } else operationFacts.set(value, { state, effect });
 }
 
-const codes = new Set([
-  "CREDENTIAL_REVOCATION_FAILED",
-  "INVALID_ARGUMENT",
-  "INVALID_RESPONSE",
-  "UNSUPPORTED",
-  "UNAVAILABLE",
-  "UNAUTHENTICATED",
-  "FORBIDDEN",
-  "CLOUD_REFUSED",
-  "LIMIT_REACHED",
-  "CONFLICT",
-  "NOT_FOUND",
-  "CAPACITY",
-  "RATE_LIMIT",
-  "INPUT_CAPACITY",
-  "OUTPUT_CAPACITY",
-  "OUTPUT_UNAVAILABLE",
-  "INVOCATION_EXPIRED",
-  "CLIENT_CLOSED",
-  "WAIT_ABORTED",
-  "OUTCOME_UNKNOWN",
-  "CLOUD_WRITE_FAILED",
-  "REFERENCE_SAVE_FAILED",
-  "SANDBOX_CLEANUP_FAILED",
-  "SETUP_FAILED",
-  "SOURCE_RESTART_FAILED",
-  "NONZERO_EXIT",
-  "EXIT_STATUS_UNKNOWN",
-  "TIMEOUT",
-  "HTTP_ERROR",
-  "OPERATION_FAILED",
-  "INTERNAL",
-]);
+const codes = ALLOWED_ERROR_CODES;
 
 // Only Beachside-generated identities, never native locators, are eligible for telemetry.
 export function safeIdentity(value: unknown): string | undefined {
@@ -174,7 +157,7 @@ export function safeIdentity(value: unknown): string | undefined {
 }
 
 function safeCloudSandboxId(value: unknown): string | undefined {
-  return typeof value === "string" && /^sbx_[0-9a-zA-Z_-]{16,32}$/.test(value) ? value : undefined;
+  return typeof value === "string" ? sanitizeCloudSandboxId(value) : undefined;
 }
 
 /** Pure correlation data; the original handle/error retains recovery authority. */
@@ -400,24 +383,77 @@ function callType(name: string): string | undefined {
   return Object.entries(callTypes).find(([call]) => call === name)?.[1];
 }
 
+export interface OperationMetadata {
+  region?: string;
+  vcpus?: number;
+  memoryMiB?: number;
+  sandboxId?: string;
+  setupCache?: OperationSummarySetupCache;
+}
+
 interface CallState {
   name: string;
   operationType?: string;
+  phase: boolean;
   polls: number;
   transitions: number;
   last?: string;
   effect: "none" | "possible" | "applied";
   dropped: number;
-  span: Span;
+  span?: Span;
   sandboxId?: string;
+  region?: string;
+  vcpus?: number;
+  memoryMiB?: number;
+  setupCache?: OperationSummarySetupCache;
+  phases: OperationSummaryPhaseDurations;
   parent?: CallState;
+}
+
+function asPhaseName(name: string): OperationSummaryPhase | undefined {
+  const phase = name.slice("beachside.".length);
+
+  if (phase === "prepare" || phase === "submit" || phase === "wait" || phase === "observe")
+    return phase;
+
+  return undefined;
+}
+
+function applyMetadataToSpan(
+  span: Span | undefined,
+  metadata: {
+    sandboxId?: string;
+    region?: string;
+    vcpus?: number;
+    memoryMiB?: number;
+    setupCache?: OperationSummarySetupCache;
+  },
+): void {
+  if (!span || !span.isRecording()) return;
+
+  if (metadata.sandboxId !== undefined)
+    span.setAttribute("beachside.sandbox.id", metadata.sandboxId);
+
+  if (metadata.region !== undefined) span.setAttribute("beachside.region", metadata.region);
+
+  if (metadata.vcpus !== undefined) span.setAttribute("beachside.vcpus", metadata.vcpus);
+
+  if (metadata.memoryMiB !== undefined)
+    span.setAttribute("beachside.memory_mib", metadata.memoryMiB);
+
+  if (metadata.setupCache !== undefined)
+    span.setAttribute("beachside.setup_cache", metadata.setupCache);
 }
 
 /** Internal direct SDK instrumentation; never configures OTel globals. */
 export class Telemetry {
   private readonly owner = Symbol("beachside.call");
+  private readonly callStorage = new AsyncLocalStorage<CallState>();
   private warnedExternalOtel = false;
   private warnedExplicitSplit = false;
+  private defaultRegion?: string;
+  private defaultVcpus?: number;
+  private defaultMemoryMiB?: number;
   constructor(
     options: ObservabilityOptions = {},
     private readonly mode: "direct" = "direct",
@@ -426,10 +462,27 @@ export class Telemetry {
     private readonly onTraceWarning?: (message: string) => void,
     private readonly explicitCloudTraces = false,
     private readonly ownsBuiltInTracer = builtInTracer !== null,
+    private readonly summaryBatcher: OperationSummaryBatcher | null = null,
+    private readonly ownsSummaryBatcher = summaryBatcher !== null,
+    defaultMetadata?: { region?: string; vcpus?: number; memoryMiB?: number },
   ) {
     this.options = { tracing: options.tracing, metrics: options.metrics };
+
+    if (defaultMetadata) this.setDefaultMetadata(defaultMetadata);
   }
   private readonly options: ObservabilityOptions;
+  /** Set connection-level default sizing/region metadata (used when per-operation values are unknown). */
+  setDefaultMetadata(metadata: { region?: string; vcpus?: number; memoryMiB?: number }): void {
+    const region = sanitizeRegion(metadata.region);
+    const vcpus = sanitizeVcpus(metadata.vcpus);
+    const memoryMiB = sanitizeMemoryMiB(metadata.memoryMiB);
+
+    if (region !== undefined) this.defaultRegion = region;
+
+    if (vcpus !== undefined) this.defaultVcpus = vcpus;
+
+    if (memoryMiB !== undefined) this.defaultMemoryMiB = memoryMiB;
+  }
   /** Tracing (spans and trace propagation); metrics are controlled separately. */
   get enabled(): boolean {
     return this.options.tracing !== false;
@@ -476,22 +529,39 @@ export class Telemetry {
       !hasRegisteredGlobalTracerProvider()
     );
   }
-  /** Wait briefly for queued built-in spans to flush without stalling close. */
+  /** Wait briefly for queued built-in spans and operation summaries to flush without stalling close. */
   async flush(maxWaitMs = 500): Promise<void> {
+    const tasks: Promise<void>[] = [];
+
     if (this.builtInTracer && this.ownsBuiltInTracer)
-      await this.builtInTracer.flushBounded(maxWaitMs);
+      tasks.push(this.builtInTracer.flushBounded(maxWaitMs));
+
+    if (this.summaryBatcher && this.ownsSummaryBatcher)
+      tasks.push(this.summaryBatcher.flushBounded(maxWaitMs));
+
+    if (tasks.length > 0) await Promise.allSettled(tasks);
   }
-  /** Flush all queued built-in spans until complete (bounded by each export request's timeout). */
+  /** Flush all queued built-in spans and operation summaries until complete. */
   async flushAll(): Promise<void> {
-    if (this.builtInTracer) await this.builtInTracer.flush();
+    const tasks: Promise<void>[] = [];
+
+    if (this.builtInTracer) tasks.push(this.builtInTracer.flush());
+
+    if (this.summaryBatcher) tasks.push(this.summaryBatcher.flush());
+
+    if (tasks.length > 0) await Promise.allSettled(tasks);
   }
-  /** Flush and release any built-in tracer resources owned by this client. */
+  /** Flush and release any built-in tracer and summary batcher resources owned by this client. */
   dispose(): void {
     if (this.builtInTracer && this.ownsBuiltInTracer) attempt(() => this.builtInTracer!.dispose());
+
+    if (this.summaryBatcher && this.ownsSummaryBatcher)
+      attempt(() => this.summaryBatcher!.dispose());
   }
   private currentCall(): CallState | undefined {
     // SAFETY: This private context key is set only by this Telemetry instance with a CallState.
-    return (activeBuiltInContext()?.getValue(this.owner) ??
+    return (this.callStorage.getStore() ??
+      activeBuiltInContext()?.getValue(this.owner) ??
       context.active().getValue(this.owner)) as CallState | undefined;
   }
   private instruments(): Instruments | undefined {
@@ -506,38 +576,82 @@ export class Telemetry {
     attempt(() => {
       const call = this.currentCall();
 
-      if (call && call.span.isRecording()) call.span.setAttributes(diagnosticAttributes(value));
+      if (call?.span && call.span.isRecording())
+        call.span.setAttributes(diagnosticAttributes(value));
     });
   }
-  /** Stamp the Beachside Cloud sandbox ref (`sbx_…`) onto the active call span and unlabeled `sandboxes.with` ancestors. */
-  noteSandbox(sandboxId: string | undefined): void {
-    if (!this.enabled) return;
-    const safe = safeCloudSandboxId(sandboxId);
+  /** Stamp bounded operation metadata (`region`, `vcpus`, `memoryMiB`, `sandboxId`, `setupCache`) onto the active call and span. */
+  noteMetadata(metadata: OperationMetadata): void {
+    const sandboxId = safeCloudSandboxId(metadata.sandboxId);
+    const region = sanitizeRegion(metadata.region);
+    const vcpus = sanitizeVcpus(metadata.vcpus);
+    const memoryMiB = sanitizeMemoryMiB(metadata.memoryMiB);
+    const setupCache = sanitizeSetupCache(metadata.setupCache);
 
-    if (!safe) return;
+    if (
+      sandboxId === undefined &&
+      region === undefined &&
+      vcpus === undefined &&
+      memoryMiB === undefined &&
+      setupCache === undefined
+    )
+      return;
+
     attempt(() => {
       const current = this.currentCall();
 
       if (!current) return;
 
-      if (current.span.isRecording()) {
-        current.sandboxId = safe;
-        current.span.setAttribute("beachside.sandbox.id", safe);
+      const apply = (target: CallState) => {
+        if (sandboxId !== undefined) target.sandboxId = sandboxId;
+
+        if (region !== undefined) target.region = region;
+
+        if (vcpus !== undefined) target.vcpus = vcpus;
+
+        if (memoryMiB !== undefined) target.memoryMiB = memoryMiB;
+
+        if (setupCache !== undefined) target.setupCache = setupCache;
+
+        applyMetadataToSpan(target.span, {
+          sandboxId,
+          region,
+          vcpus,
+          memoryMiB,
+          setupCache,
+        });
+      };
+
+      apply(current);
+
+      if (current.phase) {
+        let ancestor = current.parent;
+
+        while (ancestor && ancestor.phase) ancestor = ancestor.parent;
+
+        if (ancestor) apply(ancestor);
       }
 
-      let call = current.parent;
+      if (sandboxId !== undefined) {
+        let call = current.parent;
 
-      while (call) {
-        if (call.sandboxId) break;
+        while (call) {
+          if (call.sandboxId) break;
 
-        if (call.name === "beachside.sandbox.with" && call.span.isRecording()) {
-          call.sandboxId = safe;
-          call.span.setAttribute("beachside.sandbox.id", safe);
+          if (call.name === "beachside.sandbox.with") {
+            call.sandboxId = sandboxId;
+            applyMetadataToSpan(call.span, { sandboxId });
+          }
+
+          call = call.parent;
         }
-
-        call = call.parent;
       }
     });
+  }
+  /** Stamp the Beachside Cloud sandbox ref (`sbx_…`) onto the active call span and unlabeled `sandboxes.with` ancestors. */
+  noteSandbox(sandboxId: string | undefined): void {
+    if (!sandboxId) return;
+    this.noteMetadata({ sandboxId });
   }
   submitted(): void {
     if (!this.enabled) return;
@@ -560,7 +674,7 @@ export class Telemetry {
 
       if (call.transitions++ < 8)
         attempt(() =>
-          call.span.addEvent("beachside.state", { "beachside.operation.state": state }),
+          call.span?.addEvent("beachside.state", { "beachside.operation.state": state }),
         );
       else call.dropped++;
     });
@@ -570,6 +684,7 @@ export class Telemetry {
     source: AsyncIterable<Uint8Array>,
     signal?: AbortSignal,
     sandboxId?: string | (() => string | undefined),
+    metadata?: OperationMetadata | (() => OperationMetadata | undefined),
   ): AsyncIterable<Uint8Array> {
     let complete!: (bytes: number) => void;
     let failed!: (error: unknown) => void;
@@ -580,8 +695,15 @@ export class Telemetry {
     });
 
     let bytes = 0;
+
     // A failed or abandoned stream still delivered the chunks it yielded.
-    const span = this.run(name, () => completion, { signal, bytes: () => bytes, sandboxId });
+    const span = this.run(name, () => completion, {
+      signal,
+      bytes: () => bytes,
+      sandboxId,
+      metadata,
+    });
+
     let ended = false;
 
     const cancelled = () => {
@@ -636,6 +758,8 @@ export class Telemetry {
       bytes?: number | (() => number);
       /** Beachside Cloud sandbox ref (`sbx_…`) for linking the span to its sandbox record. */
       sandboxId?: string | (() => string | undefined);
+      /** Bounded operation metadata (`region`, `vcpus`, `memoryMiB`, `setupCache`). */
+      metadata?: OperationMetadata | (() => OperationMetadata | undefined);
       /** Skip exporting standalone root built-in spans when the call succeeds. */
       omitRootOnSuccess?: boolean;
       /** Runs after the call and its span finish, even when tracing is disabled or span creation fails. */
@@ -643,8 +767,9 @@ export class Telemetry {
     } = {},
   ): Promise<T> {
     const meters = this.instruments();
+    const summaries = this.summaryBatcher;
 
-    if (!this.enabled && !meters) {
+    if (!this.enabled && !meters && !summaries) {
       if (!options.afterEnd) return work();
 
       try {
@@ -688,7 +813,9 @@ export class Telemetry {
     const hasParentSpan = Boolean(parentSpanContext && trace.isSpanContextValid(parentSpanContext));
 
     // SAFETY: Only this instance writes the owner key with a CallState.
-    const enclosing = attempt(() => parent.getValue(this.owner)) as CallState | undefined;
+    const enclosing =
+      (attempt(() => parent.getValue(this.owner)) as CallState | undefined) ??
+      this.callStorage.getStore();
 
     const operationType =
       operationKind(options.operationType) ??
@@ -700,6 +827,7 @@ export class Telemetry {
     const label = providerLabel(this.provider);
     const started = performance.now();
     let outcome: "success" | "error" | "cancelled" = "success";
+    let resultUnknown = false;
     let errorCode: string | undefined;
     let fileBytes: number | undefined;
 
@@ -723,6 +851,13 @@ export class Telemetry {
           }) ?? false)
         : false;
 
+    const ctxHint = attempt(() => activeOperationContext());
+
+    const metadataOption = options.metadata;
+
+    const resolvedMetadata =
+      metadataOption instanceof Function ? attempt(() => metadataOption()) : metadataOption;
+
     const sandboxIdOption = options.sandboxId;
 
     const createsNewSandbox =
@@ -731,12 +866,37 @@ export class Telemetry {
       name === "beachside.snapshot.restore";
 
     const explicitSandboxId = safeCloudSandboxId(
-      sandboxIdOption instanceof Function ? attempt(() => sandboxIdOption()) : sandboxIdOption,
+      (sandboxIdOption instanceof Function ? attempt(() => sandboxIdOption()) : sandboxIdOption) ??
+        resolvedMetadata?.sandboxId ??
+        (createsNewSandbox ? ctxHint?.sandboxId : undefined),
     );
 
     const resolvedSandboxId =
       explicitSandboxId ??
       (sandboxIdOption !== undefined || createsNewSandbox ? undefined : enclosing?.sandboxId);
+
+    const resolvedRegion =
+      sanitizeRegion(resolvedMetadata?.region) ??
+      (createsNewSandbox ? undefined : enclosing?.region) ??
+      this.defaultRegion;
+
+    const resolvedVcpus =
+      sanitizeVcpus(resolvedMetadata?.vcpus) ??
+      (createsNewSandbox ? undefined : enclosing?.vcpus) ??
+      this.defaultVcpus;
+
+    const resolvedMemoryMiB =
+      sanitizeMemoryMiB(resolvedMetadata?.memoryMiB) ??
+      (createsNewSandbox ? undefined : enclosing?.memoryMiB) ??
+      this.defaultMemoryMiB;
+
+    const isCreateOp = name === "beachside.sandbox.create";
+
+    const resolvedSetupCache = isCreateOp
+      ? (sanitizeSetupCache(resolvedMetadata?.setupCache ?? ctxHint?.setupCache) ?? "none")
+      : name === "beachside.snapshot.restore"
+        ? sanitizeSetupCache(resolvedMetadata?.setupCache ?? ctxHint?.setupCache)
+        : undefined;
 
     const span = !this.enabled
       ? undefined
@@ -752,6 +912,18 @@ export class Telemetry {
           if (options.phase) attributes["beachside.phase"] = name.slice("beachside.".length);
 
           if (resolvedSandboxId) attributes["beachside.sandbox.id"] = resolvedSandboxId;
+
+          if (!options.phase) {
+            if (resolvedRegion !== undefined) attributes["beachside.region"] = resolvedRegion;
+
+            if (resolvedVcpus !== undefined) attributes["beachside.vcpus"] = resolvedVcpus;
+
+            if (resolvedMemoryMiB !== undefined)
+              attributes["beachside.memory_mib"] = resolvedMemoryMiB;
+
+            if (resolvedSetupCache !== undefined)
+              attributes["beachside.setup_cache"] = resolvedSetupCache;
+          }
 
           if (options.identity) Object.assign(attributes, diagnosticAttributes(options.identity));
 
@@ -772,6 +944,24 @@ export class Telemetry {
           return tracer.startSpan(name, spanOptions, parent);
         });
 
+    const state: CallState = {
+      name,
+      operationType,
+      phase: Boolean(options.phase),
+      polls: 0,
+      transitions: 0,
+      effect: options.identity ? "possible" : "none",
+      dropped: 0,
+      span,
+      sandboxId: resolvedSandboxId,
+      region: resolvedRegion,
+      vcpus: resolvedVcpus,
+      memoryMiB: resolvedMemoryMiB,
+      setupCache: resolvedSetupCache,
+      phases: {},
+      parent: enclosing,
+    };
+
     const noteBytes = (result: unknown) => {
       if (options.phase || !name.startsWith("beachside.file.")) return;
 
@@ -787,6 +977,16 @@ export class Telemetry {
       if (bytes !== undefined && Number.isSafeInteger(bytes) && bytes >= 0) fileBytes = bytes;
     };
 
+    const noteResultOutcome = (result: unknown) => {
+      if (result && typeof result === "object" && "kind" in result && result.kind === "unknown") {
+        resultUnknown = true;
+
+        return;
+      }
+
+      if (diagnosticContext(result).operationState === "unknown") resultUnknown = true;
+    };
+
     const classify = (error: unknown) => {
       if (options.bytes instanceof Function) noteBytes(undefined);
       // Non-Beachside errors (adapter bugs, raw throws) keep a bounded code too.
@@ -794,10 +994,50 @@ export class Telemetry {
       outcome = options.signal?.aborted || errorCode === "WAIT_ABORTED" ? "cancelled" : "error";
     };
 
-    // Metrics come from the measured call, never from spans, so sampling cannot change them.
+    // Metrics and operation summaries come from the measured call, never from spans, so sampling cannot change them.
     const finish = () => {
+      const durationMs = Math.max(0, performance.now() - started);
+
+      if (options.phase) {
+        const phaseName = asPhaseName(name);
+
+        if (phaseName) {
+          let target = enclosing;
+
+          while (target && target.phase) target = target.parent;
+
+          if (target) target.phases[phaseName] = (target.phases[phaseName] ?? 0) + durationMs;
+        }
+      } else if (summaries && !(name === "beachside.close" && outcome === "success")) {
+        const summaryOutcome: OperationSummaryOutcome =
+          outcome === "cancelled"
+            ? "cancelled"
+            : errorCode === "OUTCOME_UNKNOWN" || (outcome === "success" && resultUnknown)
+              ? "unknown"
+              : outcome;
+
+        attempt(() =>
+          summaries.record({
+            at: new Date().toISOString(),
+            name,
+            type: operationType ?? name.replace(/^beachside\./, ""),
+            mode: this.mode,
+            provider: this.provider,
+            region: state.region,
+            vcpus: state.vcpus,
+            memoryMiB: state.memoryMiB,
+            outcome: summaryOutcome,
+            ...(errorCode && { errorCode }),
+            durationMs,
+            phases: state.phases,
+            sandbox: state.sandboxId,
+            ...(state.setupCache !== undefined && { setupCache: state.setupCache }),
+          }),
+        );
+      }
+
       if (!meters) return;
-      const seconds = (performance.now() - started) / 1000;
+      const seconds = durationMs / 1000;
       const attrs: Attributes = { ...metricAttributes, "beachside.call.outcome": outcome };
 
       if (errorCode) attrs["beachside.error.code"] = errorCode;
@@ -819,8 +1059,10 @@ export class Telemetry {
       }
     };
 
+    const trackCallContext = !options.phase || name === "beachside.wait";
+
     if (!span) {
-      if (!meters) {
+      if (!meters && !summaries) {
         if (!options.afterEnd) return work();
 
         try {
@@ -830,9 +1072,12 @@ export class Telemetry {
         }
       }
 
+      const execute = () => work();
+
       try {
-        const result = await work();
+        const result = await (trackCallContext ? this.callStorage.run(state, execute) : execute());
         noteBytes(result);
+        noteResultOutcome(result);
 
         return result;
       } catch (error) {
@@ -853,22 +1098,9 @@ export class Telemetry {
       return trace.isSpanContextValid(sc) ? sc.traceId : undefined;
     });
 
-    const state: CallState = {
-      name,
-      operationType,
-      polls: 0,
-      transitions: 0,
-      effect: options.identity ? "possible" : "none",
-      dropped: 0,
-      span,
-      sandboxId: resolvedSandboxId,
-      parent: enclosing,
-    };
-
     let active = attempt(() => trace.setSpan(parent, span)) ?? parent;
 
-    if (!options.phase || name === "beachside.wait")
-      active = attempt(() => active.setValue(this.owner, state)) ?? parent;
+    if (trackCallContext) active = attempt(() => active.setValue(this.owner, state)) ?? parent;
     // Call work once even if a custom context manager throws before/after invoking it.
     let promise: Promise<T> | undefined;
     let invoked = false;
@@ -887,12 +1119,18 @@ export class Telemetry {
       return promise!;
     };
 
-    try {
+    const runWithContext = () => {
       if (useBuiltIn) attempt(() => withBuiltInContext(active, invoke));
       else attempt(() => context.with(active, invoke));
+    };
+
+    try {
+      if (trackCallContext) attempt(() => this.callStorage.run(state, runWithContext));
+      else runWithContext();
       const result = await (promise ?? invoke());
       noteTraceId(result, spanTraceId);
       noteBytes(result);
+      noteResultOutcome(result);
 
       if (recording)
         attempt(() => {
@@ -1040,8 +1278,9 @@ export class Telemetry {
       if (omitSpan) attempt(() => discardBuiltInSpan(span));
       else attempt(() => span.end());
 
-      if (options.afterEnd) attempt(() => options.afterEnd!());
       finish();
+
+      if (options.afterEnd) attempt(() => options.afterEnd!());
     }
   }
 }
@@ -1058,6 +1297,7 @@ export function instrument<T extends object, K extends keyof T>(
     identity?: unknown;
     origin?: string;
     sandboxId?: string | (() => string | undefined);
+    metadata?: OperationMetadata | (() => OperationMetadata | undefined);
     omitRootOnSuccess?: boolean;
     afterEnd?: () => void;
   } = {},

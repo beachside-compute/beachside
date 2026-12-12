@@ -32,6 +32,8 @@ import {
   formatTraceStatus,
   hasUserOtelEnv,
   sandboxUsage,
+  withOperationContext,
+  type OperationSummarySetupCache,
   type TraceEnv,
 } from "beachside/reporting";
 import { z } from "zod";
@@ -877,17 +879,21 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
 
   let box: SandboxHandle<true>;
 
-  const runCreate = (traceEnv: TraceEnv | null) => {
-    if (traceEnv && supportsTraceEnv) {
-      const merged = applyGuestTraceEnv(input.env, traceEnv, { explicit: explicitCreateTrace });
+  const runCreate = (traceEnv: TraceEnv | null) =>
+    withOperationContext(
+      { ...(claimed.record.cloudId && { sandboxId: claimed.record.cloudId }) },
+      () => {
+        if (traceEnv && supportsTraceEnv) {
+          const merged = applyGuestTraceEnv(input.env, traceEnv, { explicit: explicitCreateTrace });
 
-      if (merged) input.env = merged;
-    }
+          if (merged) input.env = merged;
+        }
 
-    return source
-      ? restoreSnapshot(session, client, source, input)
-      : client.sandboxes.create(input, { signal: session.ctx.signal });
-  };
+        return source
+          ? restoreSnapshot(session, client, source, input)
+          : client.sandboxes.create(input, { signal: session.ctx.signal });
+      },
+    );
 
   try {
     box = traceOnCreate
@@ -1379,6 +1385,12 @@ function useLookup(
   );
 }
 
+function setupCacheStatus(caching: Caching | null): OperationSummarySetupCache {
+  if (!caching || caching.lookup.kind === "uncached") return "none";
+
+  return caching.lookup.kind === "hit" ? "hit" : "miss";
+}
+
 /**
  * Create, restoring the cache on a hit. A cache whose snapshot the provider no longer has is a
  * miss: the record is forgotten and the cache rebuilt, never the restore retried blindly.
@@ -1389,7 +1401,9 @@ async function createCached(
   caching: Caching | null,
 ): Promise<Created> {
   try {
-    return await createSandbox(session, request);
+    return await withOperationContext({ setupCache: setupCacheStatus(caching) }, () =>
+      createSandbox(session, request),
+    );
   } catch (cause) {
     if (caching?.lookup.kind !== "hit" || describeError(cause).code !== "NOT_FOUND") throw cause;
 
@@ -1414,7 +1428,9 @@ async function createCached(
       await shouldTrace(session, request.trace, caching.profile),
     );
 
-    return createSandbox(session, request);
+    return withOperationContext({ setupCache: setupCacheStatus(caching) }, () =>
+      createSandbox(session, request),
+    );
   }
 }
 

@@ -192,6 +192,9 @@ const cloudFetch: typeof fetch = Object.assign(
       ? z.object({ record: StateRecordPayload }).safeParse(parsedBody).data?.record
       : undefined;
 
+    if (url.pathname.endsWith("/operations") && method === "POST")
+      return new Response(null, { status: 202 });
+
     const headers = new Headers(init.headers);
     log.push(`cloud ${method} ${url.pathname.replace("/api/orgs/org_one/state/sandbox", "")}`);
 
@@ -333,6 +336,7 @@ function connect(
     credentials: {},
     cloud: cloud && {
       traces: false,
+      operations: false,
       ...cloud,
       timeoutMs: 200,
       fetch: cloudFetch,

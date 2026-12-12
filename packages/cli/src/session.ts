@@ -1,5 +1,12 @@
 import type { BeachsideClient, ConnectOptions, SandboxHandle } from "beachside";
-import { BuiltInTracer, resolveTraceEndpoints, type StateClient } from "beachside/reporting";
+import {
+  BuiltInTracer,
+  OperationSummaryBatcher,
+  isOperationSummariesEnabled,
+  resolveTraceEndpoints,
+  type StateClient,
+} from "beachside/reporting";
+import manifest from "../package.json" with { type: "json" };
 import { loadConfig, maxSandboxes, stateDir, type Env, type LoadedConfig } from "./config";
 import { cloudStateTarget } from "./cloud-auth";
 import { cloudStateClient, requireCloudStateClient } from "./cloud-state";
@@ -59,6 +66,7 @@ export class Session {
   private stateStore?: Promise<StateStore>;
   private resolvedCloudClient?: Promise<StateClient | null>;
   private processTracer?: BuiltInTracer;
+  private processSummaryBatcher?: OperationSummaryBatcher;
   private orgConfigState?: Promise<OrgConfigState>;
   private readonly noted = new Set<string>();
   /** Active CLI root trace metadata for this invocation (replaces AsyncLocalStorage). */
@@ -84,6 +92,18 @@ export class Session {
     });
 
     return this.processTracer;
+  }
+
+  /** Process-level `OperationSummaryBatcher` shared across all SDK clients in this CLI invocation. */
+  summaryBatcher(client: StateClient): OperationSummaryBatcher {
+    this.processSummaryBatcher ??= new OperationSummaryBatcher({
+      client: { kind: "cli", version: manifest.version },
+      send: async (operations, opts) => {
+        await client.postOperations(operations, opts);
+      },
+    });
+
+    return this.processSummaryBatcher;
   }
 
   /** Stamp `beachside.sandbox.id` onto active/queued spans on this session's shared tracer. */
@@ -301,6 +321,8 @@ export class Session {
     });
 
     const tracer = endpoints ? this.tracer(endpoints.tracesUrl) : undefined;
+    const operationsEnabled = isOperationSummariesEnabled(undefined, env);
+    const operationSummaries = operationsEnabled ? this.summaryBatcher(client) : undefined;
 
     return {
       cloud: {
@@ -309,6 +331,8 @@ export class Session {
         ...(tracer && { tracer }),
         ...(endpoints && { tracesUrl: endpoints.tracesUrl }),
         autoGuestTrace: false,
+        operations: operationsEnabled,
+        ...(operationSummaries && { operationSummaries }),
       },
     };
   }
@@ -353,10 +377,22 @@ export class Session {
   async close(): Promise<void> {
     await Promise.allSettled(this.opened.splice(0).map((client) => client.close()));
 
+    const flushes: Promise<void>[] = [];
+
+    if (this.processTracer) flushes.push(this.processTracer.flushBounded(500));
+
+    if (this.processSummaryBatcher) flushes.push(this.processSummaryBatcher.flushBounded(500));
+
+    if (flushes.length > 0) await Promise.allSettled(flushes);
+
     if (this.processTracer) {
-      await this.processTracer.flushBounded(500);
       this.processTracer.dispose();
       this.processTracer = undefined;
+    }
+
+    if (this.processSummaryBatcher) {
+      this.processSummaryBatcher.dispose();
+      this.processSummaryBatcher = undefined;
     }
   }
 }
