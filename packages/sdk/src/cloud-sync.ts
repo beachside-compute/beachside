@@ -25,6 +25,7 @@ import type { SandboxReference } from "@beachside/adapter";
 import { z } from "zod";
 import type { AdapterSandbox } from "./adapter-direct";
 import { internalMethod } from "./observability";
+import { certifiedRecoveryAvailable, certifyRecoveryReference } from "./recovery-diagnostics";
 
 /** Known Beachside Cloud sandbox metadata supplied by a caller (such as the CLI) to avoid `/fleet` re-scans. */
 export type KnownCloudSandbox = {
@@ -453,6 +454,7 @@ export class CloudSync {
   private readonly knownContexts = new Map<string, SandboxTraceContext>();
   private readonly traceTokens = new Map<string, CachedTraceToken>();
   private readonly lookupMisses = new Map<string, number>();
+  private readonly lookupFailures = new Map<string, number>();
   private oidcState: "pending" | "active" | "disabled";
   private orgTraceDefault: boolean | undefined;
   private orgTraceFailureUntilMs = 0;
@@ -521,11 +523,13 @@ export class CloudSync {
     this.knownContexts.clear();
     this.traceTokens.clear();
     this.lookupMisses.clear();
+    this.lookupFailures.clear();
   }
 
   /** Remove any cached miss entry when a sandbox is freshly tracked. */
   clearLookupMiss(key: string): void {
     this.lookupMisses.delete(key);
+    this.lookupFailures.delete(key);
   }
 
   /** Evict a cached sandbox-scoped trace ingest token after the sandbox is destroyed. */
@@ -538,12 +542,20 @@ export class CloudSync {
    * org explicitly disabled tracing (`Defaults.trace = false`) or implicit GitHub Actions OIDC
    * auto-detection found the workflow untrusted.
    */
-  async isOrgTracingEnabled(signal?: AbortSignal): Promise<boolean> {
+  async isOrgTracingEnabled(
+    signal?: AbortSignal,
+    options?: { throwOnFailure?: boolean },
+  ): Promise<boolean> {
     if (this.oidcState === "disabled") return false;
 
     if (this.orgTraceDefault !== undefined) return this.orgTraceDefault;
 
-    if (Date.now() < this.orgTraceFailureUntilMs) return true;
+    if (Date.now() < this.orgTraceFailureUntilMs) {
+      if (options?.throwOnFailure)
+        throw new StateClientError("UNAVAILABLE", "Org tracing default check is in backoff");
+
+      return true;
+    }
 
     if (this.oidc) {
       const peeked = this.oidc.provider.peek();
@@ -571,6 +583,8 @@ export class CloudSync {
 
         if (!signal?.aborted) this.orgTraceFailureUntilMs = Date.now() + FAILURE_CACHE_MS;
 
+        if (options?.throwOnFailure) throw cause;
+
         return true;
       }
     }
@@ -581,8 +595,10 @@ export class CloudSync {
         this.orgTraceFailureUntilMs = 0;
 
         return this.orgTraceDefault;
-      } catch {
+      } catch (cause) {
         if (!signal?.aborted) this.orgTraceFailureUntilMs = Date.now() + FAILURE_CACHE_MS;
+
+        if (options?.throwOnFailure) throw cause;
 
         return true;
       }
@@ -592,13 +608,16 @@ export class CloudSync {
   }
 
   /**
-   * Best-effort lookup of a reopened sandbox in the org's fleet by provider reference so
+   * Look up a reopened sandbox in the org's fleet by provider reference so
    * `trackedSandboxRef(box)` resolves, `beachside.sandbox.id` is stamped on spans, and guest
-   * tokens are minted with `{ sandboxId }`. Fails open and returns `undefined` on any error.
+   * tokens are minted with `{ sandboxId }`. Fails open by default; when `options.strict` is true
+   * (authoritative lifecycle precheck), retries past cached transient failures and fails closed
+   * with `cloudPrecheckError` when Beachside Cloud is unreachable.
    */
   async lookupByReference(
     reference: SandboxReference,
     signal?: AbortSignal,
+    options?: { strict?: boolean; action?: LifecyclePrecheckAction },
   ): Promise<Tracked | undefined> {
     if (this.oidcState === "disabled") return undefined;
     const key = identity(reference);
@@ -615,6 +634,15 @@ export class CloudSync {
       this.lookupMisses.delete(key);
     }
 
+    if (!options?.strict) {
+      const failureUntil = this.lookupFailures.get(key);
+
+      if (failureUntil !== undefined) {
+        if (Date.now() < failureUntil) return undefined;
+        this.lookupFailures.delete(key);
+      }
+    }
+
     try {
       if (this.oidc && this.oidcState === "pending") {
         const exchanged = await this.oidc.provider.exchange(signal);
@@ -628,7 +656,11 @@ export class CloudSync {
       for (let page = 0; page < MAX_FLEET_LOOKUP_PAGES; page++) {
         const fleet = await this.client.fleet(
           { limit: 100, q: providerQuery, ...(cursor && { cursor }) },
-          { ...(signal && { signal }), retry: { attempts: 1 }, quiet: true },
+          options?.strict
+            ? signal
+              ? { signal }
+              : undefined
+            : { ...(signal && { signal }), retry: { attempts: 1 }, quiet: true },
         );
 
         for (const row of fleet.sandboxes) {
@@ -640,6 +672,7 @@ export class CloudSync {
               name: row.name,
             };
 
+            this.lookupFailures.delete(key);
             this.tracked.set(key, entry);
 
             return entry;
@@ -650,28 +683,39 @@ export class CloudSync {
         cursor = fleet.nextCursor;
       }
 
-      if (!signal?.aborted) this.recordLookupMiss(key);
+      if (!signal?.aborted) {
+        this.lookupFailures.delete(key);
+        this.recordBoundedExpiry(this.lookupMisses, key);
+      }
     } catch (cause) {
-      if (isGitHubOidcNotTrustedError(cause)) this.oidcState = "disabled";
-      else if (!signal?.aborted) this.recordLookupMiss(key);
+      if (isGitHubOidcNotTrustedError(cause)) {
+        this.oidcState = "disabled";
+
+        return undefined;
+      }
+
+      if (!signal?.aborted) this.recordBoundedExpiry(this.lookupFailures, key);
+
+      if (options?.strict)
+        throw cloudPrecheckError(cause, options.action ?? "destroy", undefined, Boolean(this.oidc));
     }
 
     return undefined;
   }
 
-  private recordLookupMiss(key: string): void {
-    if (this.lookupMisses.has(key)) {
-      this.lookupMisses.delete(key);
+  private recordBoundedExpiry(map: Map<string, number>, key: string): void {
+    if (map.has(key)) {
+      map.delete(key);
     } else {
-      while (this.lookupMisses.size >= MAX_CACHED_LOOKUP_MISSES) {
-        const oldest = this.lookupMisses.keys().next().value;
+      while (map.size >= MAX_CACHED_LOOKUP_MISSES) {
+        const oldest = map.keys().next().value;
 
         if (oldest === undefined) break;
-        this.lookupMisses.delete(oldest);
+        map.delete(oldest);
       }
     }
 
-    this.lookupMisses.set(key, Date.now() + FAILURE_CACHE_MS);
+    map.set(key, Date.now() + FAILURE_CACHE_MS);
   }
 
   /** Report a trace warning without failing the sandbox operation. */
@@ -911,6 +955,7 @@ export class CloudSync {
       registration.ref,
       record,
       registration.version,
+      { expectedId: registration.id },
     );
 
     return { record: updated.record, version: updated.version };
@@ -921,8 +966,15 @@ export class CloudSync {
     ref: string,
     record: StoredSandboxRecord,
     version: string,
+    expectedId?: string,
   ): Promise<{ record: StoredSandboxRecord; version: string }> {
-    const updated = await this.client.updateRecord("sandbox", ref, record, version);
+    const updated = await this.client.updateRecord(
+      "sandbox",
+      ref,
+      record,
+      version,
+      expectedId ? { expectedId } : undefined,
+    );
 
     return { record: updated.record, version: updated.version };
   }
@@ -1061,13 +1113,24 @@ function cloudWriteFailedError(
         ? `Sandbox ${name} (${cloudId}) was ${action === "suspend" ? "suspended" : "resumed"} on ${provider} (${box.id}), but Beachside Cloud could not record the status change (${reason}); do not blindly retry — inspect and reconcile the Cloud record`
         : `Sandbox ${name} (${cloudId}) was ${CREATE_ACTION_VERB[action]} on ${provider} (${box.id}), but Beachside Cloud could not record it (${reason}); do not blindly retry ${action} — reconcile the Cloud record or clean up using the sandbox reference`;
 
-  const reference: RecoveryReference | undefined = operationReference
-    ? Object.freeze({
+  let reference: RecoveryReference | undefined;
+
+  if (operationReference) {
+    if (
+      operationReference.sandboxId === box.id &&
+      (!box.reference || operationReference.sandboxReference === box.reference)
+    ) {
+      reference = operationReference;
+    } else {
+      reference = Object.freeze({
         ...operationReference,
         sandboxId: box.id,
         ...(box.reference && { sandboxReference: box.reference }),
-      })
-    : undefined;
+      });
+
+      if (certifiedRecoveryAvailable(operationReference)) certifyRecoveryReference(reference);
+    }
+  }
 
   return new BeachsideError("CLOUD_WRITE_FAILED", message, "applied", undefined, reference);
 }
@@ -1383,6 +1446,14 @@ type Tracked = {
 /** Sandboxes without a provider reference, which cannot be reopened anyway. */
 const trackedHandles = new WeakMap<AdapterSandbox, Tracked>();
 
+/** Reopened sandboxes explicitly opted out of Cloud tracking via `sandboxes.get(ref, { cloud: false })`. */
+const untrackedHandles = new WeakSet<AdapterSandbox>();
+
+/** Mark a reopened sandbox handle as explicitly opted out of Beachside Cloud tracking. */
+export function markSandboxUntracked(box: AdapterSandbox): void {
+  untrackedHandles.add(box);
+}
+
 /** Per-sandbox trace context captured at create/restore/fork, even when Cloud sync is off. */
 const sandboxTraceContexts = new WeakMap<AdapterSandbox, SandboxTraceContext>();
 
@@ -1446,6 +1517,7 @@ export function seedTrackedSandbox(
     version?: string;
   },
 ): Tracked {
+  untrackedHandles.delete(box);
   const key = identity(box.reference);
 
   const entry: Tracked = {
@@ -1504,9 +1576,19 @@ export async function precheckSandboxCloud(
   action: LifecyclePrecheckAction,
   signal?: AbortSignal,
 ): Promise<CloudPrecheckResult | undefined> {
-  const entry = trackedEntry(box);
+  let entry = trackedEntry(box);
 
-  if (!entry || !entry.sync.syncEnabled) return undefined;
+  if (!entry) {
+    const sync = box.syncClient;
+
+    if (!sync || !sync.syncEnabled || !box.reference || untrackedHandles.has(box)) return undefined;
+
+    entry = await sync.lookupByReference(box.reference, signal, { strict: true, action });
+
+    if (!entry) return undefined;
+  }
+
+  if (!entry.sync.syncEnabled) return undefined;
 
   return entry.sync.precheck(entry, action, signal);
 }
@@ -1542,7 +1624,7 @@ export async function sandboxLifecycle(
   };
 
   try {
-    const updated = await entry.sync.changed(entry.ref, nextRecord, version);
+    const updated = await entry.sync.changed(entry.ref, nextRecord, version, entry.id);
     entry.record = updated.record;
     entry.version = updated.version;
   } catch (cause) {

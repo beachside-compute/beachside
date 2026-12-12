@@ -862,12 +862,21 @@ export class BuiltInTracer {
   flush(): Promise<void> {
     this.clearTimer();
 
-    if (this.queue.length === 0) return this.inFlight ?? Promise.resolve();
+    if (this.queue.length === 0) {
+      const current = this.inFlight;
+
+      return current
+        ? current.then(() => (this.inFlight ? this.flush() : undefined))
+        : Promise.resolve();
+    }
 
     if (this.inFlight) {
       this.pendingFlush = true;
+      const current = this.inFlight;
 
-      return this.inFlight.then(() => (this.queue.length > 0 ? this.flush() : undefined));
+      return current.then(() =>
+        this.queue.length > 0 || this.inFlight ? this.flush() : undefined,
+      );
     }
 
     const work = this.drain().then(

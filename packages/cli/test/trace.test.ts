@@ -3,7 +3,12 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
-import { DEFAULT_OTLP_ENDPOINT, disableTraceEnv, resolveTracePolicy } from "beachside/reporting";
+import {
+  DEFAULT_OTLP_ENDPOINT,
+  disableTraceEnv,
+  formatTraceStatus,
+  resolveTracePolicy,
+} from "beachside/reporting";
 import { z } from "zod";
 import { prepareTraceEnv, resolveTraceStatus, shouldTrace } from "../src/trace";
 import { Session } from "../src/session";
@@ -2303,4 +2308,131 @@ test("CLI create/exec/rm never write duplicate sdk-<rand> records or re-scan /fl
   expect(removed.exitCode).toBe(0);
   expect(fleetCalls).toEqual([]);
   expect([...stateRecords.keys()].filter((key) => key.startsWith("sandbox:"))).toEqual([]);
+});
+
+test("BEACHSIDE_TRACES=0 with --trace still exports SDK child spans under the CLI root span, while without --trace exports nothing", async () => {
+  const OtlpSpan = z.object({
+    name: z.string(),
+    traceId: z.string(),
+    spanId: z.string(),
+    parentSpanId: z.string().optional(),
+  });
+
+  const OtlpPayload = z.object({
+    resourceSpans: z
+      .array(
+        z.object({
+          scopeSpans: z.array(z.object({ spans: z.array(OtlpSpan).optional() })).optional(),
+        }),
+      )
+      .optional(),
+  });
+
+  const spans: z.infer<typeof OtlpSpan>[] = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const body = OtlpPayload.parse(await req.json());
+
+      for (const rs of body.resourceSpans ?? []) {
+        for (const ss of rs.scopeSpans ?? []) {
+          for (const span of ss.spans ?? []) spans.push(span);
+        }
+      }
+
+      return Response.json({});
+    },
+  });
+
+  try {
+    const configPath = await writeConfig();
+
+    const envWithTracesOff = {
+      BEACHSIDE_TRACES: "0",
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    };
+
+    const created = await runCli(
+      ["create", "--name", "env-override-box", "--prepared", "fake-starter"],
+      configPath,
+      envWithTracesOff,
+    );
+
+    expect(created.exitCode).toBe(0);
+
+    // Without --trace: BEACHSIDE_TRACES=0 exports nothing and mints no trace tokens.
+    spans.length = 0;
+    mintCalls = [];
+
+    const untraced = await runCli(
+      ["exec", "env-override-box", "--", "sh", "-c", "printf ok"],
+      configPath,
+      envWithTracesOff,
+    );
+
+    expect(untraced.exitCode).toBe(0);
+    expect(untraced.stdout).toBe("ok");
+    expect(mintCalls).toHaveLength(0);
+    expect(spans).toHaveLength(0);
+
+    // With --trace: overrides BEACHSIDE_TRACES=0 and exports both CLI root and SDK child spans.
+    const traced = await runCli(
+      ["exec", "env-override-box", "--trace", "--", "sh", "-c", "printf ok"],
+      configPath,
+      envWithTracesOff,
+    );
+
+    expect(traced.exitCode).toBe(0);
+    expect(traced.stdout).toBe("ok");
+    expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+
+    const execRoot = spans.find((s) => s.name === "beachside.cli.exec");
+    const execChild = spans.find((s) => s.name === "beachside.exec");
+    expect(execRoot).toBeDefined();
+    expect(execChild).toBeDefined();
+    expect(execChild!.traceId).toBe(execRoot!.traceId);
+    expect(execChild!.parentSpanId).toBe(execRoot!.spanId);
+  } finally {
+    await collector.stop(true);
+  }
+});
+
+test("--offline disables tracing, mints no trace tokens, exports no spans, and reports off (offline)", async () => {
+  const configPath = await writeConfig();
+
+  const offlineSession = new Session({
+    cwd: dir,
+    env: {
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_TOKEN: orgToken,
+      BEACHSIDE_TRACES: "1",
+    },
+    flags: { config: configPath, json: true, offline: true },
+    out: new Output(true, {
+      stdout: () => {},
+      stderr: () => {},
+    }),
+    stdin: () =>
+      (async function* () {
+        // empty stdin
+      })(),
+    signal: new AbortController().signal,
+  });
+
+  const status = await resolveTraceStatus(offlineSession, { flag: true });
+  expect(status).toEqual({
+    enabled: false,
+    source: "flag",
+    reason: "offline",
+    endpoint: null,
+    host: null,
+  });
+  expect(formatTraceStatus(status, "whoami")).toBe("traces: off (offline)");
+  expect(await shouldTrace(offlineSession, true)).toBe(false);
+
+  mintCalls = [];
+  expect(await prepareTraceEnv(offlineSession, { explicit: true })).toBeNull();
+  expect(mintCalls).toHaveLength(0);
 });

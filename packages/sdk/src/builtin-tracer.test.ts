@@ -1905,15 +1905,20 @@ test("BEACHSIDE_CLOUD_REPORTING=0 disables built-in tracer even when BEACHSIDE_T
   expect(seenRequests).toHaveLength(0);
 });
 
-test("connectDirect respects BEACHSIDE_CLOUD_REPORTING=0, cloud.trace=false, and BEACHSIDE_TRACES=0 even when cloud.tracer is injected", async () => {
+test("connectDirect respects BEACHSIDE_CLOUD_REPORTING=0 and cloud.trace=false even when cloud.tracer is injected, while BEACHSIDE_TRACES=0 lets an injected host tracer control spans", async () => {
   const cases: Array<{
     label: string;
     env?: Record<string, string>;
     cloudTrace?: boolean;
+    requireParentSpan?: boolean;
   }> = [
     { label: "BEACHSIDE_CLOUD_REPORTING=0", env: { BEACHSIDE_CLOUD_REPORTING: "0" } },
     { label: "cloud.trace=false", cloudTrace: false },
-    { label: "BEACHSIDE_TRACES=0", env: { BEACHSIDE_TRACES: "0" } },
+    {
+      label: "BEACHSIDE_TRACES=0 with requireParentSpan host tracer",
+      env: { BEACHSIDE_TRACES: "0" },
+      requireParentSpan: true,
+    },
   ];
 
   for (const scenario of cases) {
@@ -1932,6 +1937,7 @@ test("connectDirect respects BEACHSIDE_CLOUD_REPORTING=0, cloud.trace=false, and
       url: "http://127.0.0.1:4318/v1/traces",
       token: "bsi_injected_token",
       fetch: otlp.fetchStub,
+      ...(scenario.requireParentSpan && { requireParentSpan: true }),
     });
 
     const stateRows = new Map<string, { id: string; record: unknown; version: string }>();
@@ -2195,4 +2201,92 @@ test("BuiltInTracer isolates sandboxId, stampSandboxId, and token across concurr
   const all = otlp.allSpans();
   expect(all.filter((s) => s.traceId === traceIdA)).toHaveLength(3);
   expect(all.filter((s) => s.traceId === traceIdB)).toHaveLength(2);
+});
+
+test("BuiltInTracer.flush() awaits a chained batch started while an earlier batch is in-flight", async () => {
+  let postCount = 0;
+  let releaseBatch1!: () => void;
+  let releaseBatch2!: () => void;
+  let batch1Started!: () => void;
+  let batch2Started!: () => void;
+  let batch2Completed = false;
+
+  const waitBatch1Started = new Promise<void>((resolve) => {
+    batch1Started = resolve;
+  });
+
+  const waitBatch2Started = new Promise<void>((resolve) => {
+    batch2Started = resolve;
+  });
+
+  const slowFetch: typeof fetch = Object.assign(
+    async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+      postCount++;
+
+      if (postCount === 1) {
+        batch1Started();
+        await new Promise<void>((resolve) => {
+          releaseBatch1 = resolve;
+        });
+
+        return new Response(null, { status: 200 });
+      }
+
+      batch2Started();
+      await new Promise<void>((resolve) => {
+        releaseBatch2 = resolve;
+      });
+      batch2Completed = true;
+
+      return new Response(null, { status: 200 });
+    },
+    { preconnect: () => {} },
+  );
+
+  const tracer = new BuiltInTracer({
+    url: "https://otlp.beachside.sh/v1/traces",
+    token: "bsi_chained_flush",
+    fetch: slowFetch,
+    flushIntervalMs: 60_000,
+  });
+
+  // Start Batch 1 and hold its POST open.
+  await tracer.runSpan("batch.1", { token: "bsi_chained_flush" }, async () => {
+    // span recorded on exit
+  });
+
+  const flush1 = tracer.flush();
+  await waitBatch1Started;
+
+  // Release Batch 1 so its drain() finishes its while loop, then enqueue Batch 2 and call flush()
+  // before Batch 1's outer `.then()` runs and chains Batch 2 synchronously.
+  releaseBatch1();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  let flush2Resolved = false;
+
+  await tracer.runSpan("batch.2", { token: "bsi_chained_flush" }, async () => {
+    // span recorded on exit
+  });
+
+  const flush2 = tracer.flush().then(() => {
+    flush2Resolved = true;
+  });
+
+  await waitBatch2Started;
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Batch 2 is still in-flight: flush2 must NOT have resolved prematurely.
+  expect(batch2Completed).toBe(false);
+  expect(flush2Resolved).toBe(false);
+
+  releaseBatch2();
+  await Promise.all([flush1, flush2]);
+
+  expect(postCount).toBe(2);
+  expect(batch2Completed).toBe(true);
+  expect(flush2Resolved).toBe(true);
+  tracer.dispose();
 });

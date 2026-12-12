@@ -583,3 +583,87 @@ test("StateClient.updateRecord sends If-Match CAS header, preserves extra fields
   expect(empty.code).toBe("REFUSED");
   expect(fake.calls).toHaveLength(2);
 });
+
+test("StateClient.updateRecord reconciles CONFLICT after a retry when the prior attempt already committed", async () => {
+  const targetRecord = {
+    ...record,
+    status: "created",
+    labels: { b: "2", a: "1" },
+  };
+
+  // Stored record has identical contents with different JSON key order and bumped version v2.
+  const storedRecord = {
+    labels: { a: "1", b: "2" },
+    status: "created",
+    reference: record.reference,
+    createdAt: record.createdAt,
+    provider: record.provider,
+    name: record.name,
+    kind: record.kind,
+    format: record.format,
+  };
+
+  // 1. Attempt 1 fails with transient 503 (lost response after server committed),
+  //    attempt 2 receives 412 CONFLICT, and GET confirms the committed record matches.
+  const reconciledFetch = fakeFetch([
+    Response.json({ error: { message: "gateway timeout" } }, { status: 503 }),
+    Response.json({ error: { code: "conflict", message: "stale" } }, { status: 412 }),
+    Response.json({
+      id: "sbx_0123456789abcdefghij",
+      version: "v2",
+      record: storedRecord,
+    }),
+  ]);
+
+  const reconciled = await client(reconciledFetch.fetch).updateRecord(
+    "sandbox",
+    "web",
+    targetRecord,
+    "v1",
+    { expectedId: "sbx_0123456789abcdefghij" },
+  );
+
+  expect(reconciled).toEqual({
+    id: "sbx_0123456789abcdefghij",
+    record: targetRecord,
+    version: "v2",
+  });
+  expect(reconciledFetch.calls.map((c) => c.method)).toEqual(["PUT", "PUT", "GET"]);
+
+  // 2. Retry CONFLICT where stored record differs (or has a different id) still throws CONFLICT.
+  const mismatchFetch = fakeFetch([
+    Response.json({ error: { message: "gateway timeout" } }, { status: 503 }),
+    Response.json({ error: { code: "conflict", message: "stale" } }, { status: 412 }),
+    Response.json({
+      id: "sbx_0123456789abcdefghij",
+      version: "v2",
+      record: { ...storedRecord, status: "suspended" },
+    }),
+  ]);
+
+  const mismatchErr = await rejection(
+    client(mismatchFetch.fetch).updateRecord("sandbox", "web", targetRecord, "v1", {
+      expectedId: "sbx_0123456789abcdefghij",
+    }),
+  );
+
+  expect(mismatchErr.code).toBe("CONFLICT");
+
+  const wrongIdFetch = fakeFetch([
+    Response.json({ error: { message: "gateway timeout" } }, { status: 503 }),
+    Response.json({ error: { code: "conflict", message: "stale" } }, { status: 412 }),
+    Response.json({
+      id: "sbx_replacement000000000",
+      version: "v2",
+      record: storedRecord,
+    }),
+  ]);
+
+  const wrongIdErr = await rejection(
+    client(wrongIdFetch.fetch).updateRecord("sandbox", "web", targetRecord, "v1", {
+      expectedId: "sbx_0123456789abcdefghij",
+    }),
+  );
+
+  expect(wrongIdErr.code).toBe("CONFLICT");
+});

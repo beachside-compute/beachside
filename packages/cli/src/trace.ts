@@ -101,6 +101,16 @@ export async function resolveTraceStatus(
     hasActiveOrg?: boolean;
   } = {},
 ): Promise<TraceStatus> {
+  if (session.ctx.flags.offline) {
+    return {
+      enabled: false,
+      source: "flag",
+      reason: "offline",
+      endpoint: null,
+      host: null,
+    };
+  }
+
   const { env } = session.ctx;
   const localState = await usesLocalStateStore(session);
   const loaded = await session.config();
@@ -222,6 +232,17 @@ export async function shouldTrace(
   flag: boolean | undefined,
   profile?: { trace?: boolean } | null,
 ): Promise<boolean> {
+  if (session.ctx.flags.offline) {
+    if (explicitFlagOrEnvOn(flag, session.ctx.env)) {
+      session.noteOnce(
+        "offline_trace_skipped",
+        "warning: tracing skipped — --offline disables Beachside Cloud tracing; running untraced",
+      );
+    }
+
+    return false;
+  }
+
   const { env } = session.ctx;
   const localState = await usesLocalStateStore(session);
   const loaded = await session.config();
@@ -306,6 +327,8 @@ export async function prepareTraceEnv(
     includeTraceParent?: boolean;
   } = {},
 ): Promise<TraceEnv | null> {
+  if (session.ctx.flags.offline) return null;
+
   const { env, signal } = session.ctx;
   const localState = await usesLocalStateStore(session);
 
@@ -473,7 +496,7 @@ export async function withPreparedTrace<T>(
   },
   fn: (traceEnv: TraceEnv | null) => Promise<T>,
 ): Promise<T> {
-  if (await usesLocalStateStore(session)) return fn(null);
+  if (session.ctx.flags.offline || (await usesLocalStateStore(session))) return fn(null);
 
   const existing = session.activeTrace;
   const explicit = options.explicit ?? true;
@@ -616,6 +639,17 @@ export async function withSandboxTrace<T>(
   fn: (traceEnv: TraceEnv | null, explicit: boolean) => Promise<T>,
   options: { flag?: boolean; explicitOnly?: boolean } = {},
 ): Promise<T> {
+  if (session.ctx.flags.offline) {
+    if (explicitFlagOrEnvOn(options.flag, session.ctx.env)) {
+      session.noteOnce(
+        "offline_trace_skipped",
+        "warning: tracing skipped — --offline disables Beachside Cloud tracing; running untraced",
+      );
+    }
+
+    return fn(null, false);
+  }
+
   if (await usesLocalStateStore(session)) {
     if (explicitFlagOrEnvOn(options.flag, session.ctx.env)) {
       session.noteOnce(

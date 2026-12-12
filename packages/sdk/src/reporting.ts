@@ -416,6 +416,14 @@ const ErrorBody = z.object({
   error: z.object({ code: z.string().optional(), message: z.string().optional() }),
 });
 
+function canonicalJson(value: StateRecordPayload): string {
+  return JSON.stringify(value, (_key, entry) => {
+    if (!(entry instanceof Object) || Array.isArray(entry)) return entry;
+
+    return Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a.localeCompare(b)));
+  });
+}
+
 const Written = z.object({ id: z.string().min(1), version: z.string().min(1) });
 
 const WorkflowTokenInfo = z.object({
@@ -875,15 +883,35 @@ export class StateClient {
     ref: string,
     record: R,
     version: string,
-    options?: CallOptions,
+    options?: CallOptions & { expectedId?: string },
   ): Promise<{ id: string; record: R; version: string }> {
     if (!version.trim())
       throw new StateClientError("REFUSED", "updateRecord requires a non-empty CAS version");
 
     const parsed = StateRecordPayload.parse(record);
-    const written = await this.putRecord(kind, ref, parsed, { version }, options);
 
-    return { id: written.id, record, version: written.version };
+    try {
+      const written = await this.putRecord(kind, ref, parsed, { version }, options);
+
+      return { id: written.id, record, version: written.version };
+    } catch (cause) {
+      // If a retry after a lost response hits 409/412 because the earlier attempt already
+      // committed on Beachside Cloud, reconcile by reading the stored record back.
+      if (cause instanceof StateClientError && cause.code === "CONFLICT" && cause.attempts > 1) {
+        const current = await this.getRecord(kind, ref, options).catch(() => undefined);
+
+        if (
+          current &&
+          current.version !== version &&
+          (!options?.expectedId || current.id === options.expectedId) &&
+          canonicalJson(current.record) === canonicalJson(parsed)
+        ) {
+          return { id: current.id, record, version: current.version };
+        }
+      }
+
+      throw cause;
+    }
   }
 
   /**
