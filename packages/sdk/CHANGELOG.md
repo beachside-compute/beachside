@@ -1,5 +1,37 @@
 # beachside
 
+## 0.30.0
+
+### Minor Changes
+
+- [#428](https://github.com/beachside-compute/beachside/pull/428) [`9279006`](https://github.com/beachside-compute/beachside/commit/92790064738ff310bca02c675091c9019dd94e11) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Make Beachside Cloud sandbox state authoritative across the SDK and CLI and unify the sandbox key model:
+
+  - Delete `CloudSync`'s in-memory pending queue, `resend()`, `pendingUpdates()`, `onPending`, and `CloudPendingEvent`.
+  - Pre-check Beachside Cloud before `destroy()`, `suspend()`, and `resume()` so unreachable or refusing Cloud fails with `effect: "none"` before touching the provider.
+  - Throw `BeachsideError` with `code: "CLOUD_WRITE_FAILED"`, `effect: "applied"`, `retryable: false`, and `reference` (carrying the provider sandbox reference) when a post-provider Cloud write fails.
+  - Expose versioned CAS `StateClient.updateRecord()` on `beachside/reporting` and wire SDK lifecycle updates and CLI `CloudStateStore.update()` through `If-Match`.
+  - Drop the 26-char client `sbx_…` ID from SDK and Cloud payloads (keeping `newSandboxId()` strictly for local `FsStateStore`), key Cloud sandbox rows by org-unique `name`, and support caller-chosen `name` on SDK `sandboxes.create({ name })`, `fork({ name })`, and `snapshot.restore({ name })`.
+
+- [#423](https://github.com/beachside-compute/beachside/pull/423) [`61605ef`](https://github.com/beachside-compute/beachside/commit/61605ef77b9b364c5eb0d5163134fb99adf19ccb) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - - `beachside`: add own `readonly retryable: boolean` property to `BeachsideError`, derived from `effect === "none"`, `outcome?.status !== "partial"`, and transient codes (`UNAVAILABLE`, `RATE_LIMIT`, `TIMEOUT`, `CAPACITY`).
+  - `@beachside/cli`: delegate `BeachsideError` retryability in `describeError()` to `cause.retryable` (so pre-effect `TIMEOUT` failures now report `retryable: true` and exit 7) and update exit code 7 documentation.
+
+- [#424](https://github.com/beachside-compute/beachside/pull/424) [`a53152b`](https://github.com/beachside-compute/beachside/commit/a53152b8d11903424aede4fef88fa1f2c7dbd7f8) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Make SDK and CLI Beachside Cloud read paths forward-compatible with unknown fields and future roles while keeping outgoing write validation strict:
+
+  - `beachside`: add tolerant `ObservedSandboxRecordRead` for `StateClient.get` and CLI projection, strip unknown fields cleanly in `observedReference` and `sandboxUsage`, and accept future workflow roles in `GitHubOidcTokenProvider`.
+  - `@beachside/cli`: make persisted state record schemas (`SandboxRecord`, `ImageRecord`, `SnapshotRecord`, `SetupRecord`, `AddonRecord`, and nested metadata) and `OrgConfigBundle` read parsing tolerant of unknown fields from newer Cloud or CLI versions, accept future org roles in `/api/me`, and keep strict org-config push validation.
+
+- [#426](https://github.com/beachside-compute/beachside/pull/426) [`bdb2579`](https://github.com/beachside-compute/beachside/commit/bdb2579553f39bbfa486cae76cc3b444eac0321a) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Unify SDK and CLI tracing, trace policy, and Beachside Cloud client injection:
+
+  - `beachside`: decouple Cloud state sync from Cloud tracing via `cloud.sync` (default `true`), allow callers to inject a resolved `StateClient` (`cloud.client`), a process-level `BuiltInTracer` (`cloud.tracer`), pre-resolved org trace defaults (`cloud.orgTraceDefault`), known sandbox metadata (`cloud.knownSandboxes` and `sandboxes.get(ref, { cloud })`), and `cloud.autoGuestTrace`; read top-level `trace` in `beachside.json` during CLI session fallback.
+  - `beachside/reporting`: export the single authoritative trace-policy/env/status module (`resolveTracePolicy`, `disableTraceEnv`, `applyGuestTraceEnv`, `formatTraceStatus`, `formatTraceUrl`, `parseTraceEnvValue`, `cloudReportingDisabledReason`) and `BuiltInTracer` (`runSpan`, `stampSandboxId`, `setToken`, `requireParentSpan`), replacing the hidden `AsyncLocalStorage` root-span side-channel helpers.
+  - `@beachside/cli`: replace the parallel CLI tracing engine and `AsyncLocalStorage` side channel with thin session wiring over `beachside/reporting`, injecting the CLI's resolved `StateClient`, process-level `BuiltInTracer`, and known sandbox `cloudId`s into `Beachside.connect()` and `sandboxes.get()` while passing explicit `cloud: false` when local filesystem state is active.
+
+### Patch Changes
+
+- [#429](https://github.com/beachside-compute/beachside/pull/429) [`0f91db7`](https://github.com/beachside-compute/beachside/commit/0f91db726d727dcc3b7f9c9f0dedc486b19a6c42) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Fix injected tracer opt-out checks (`cloud.trace: false`, `BEACHSIDE_TRACES=0`, `BEACHSIDE_CLOUD_REPORTING=0`), isolate per-trace tokens and `defaultSandboxId` across sequential and concurrent `BuiltInTracer.runSpan` calls, map permanent Cloud registration refusals to non-retryable `BeachsideError` codes, and pass `cloud: false` when `beachside adopt` reopens a sandbox.
+
+- [#422](https://github.com/beachside-compute/beachside/pull/422) [`384f614`](https://github.com/beachside-compute/beachside/commit/384f61460de773b8d87bbb2cd7d8f32230e2fe8f) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Skip trace token resolution in `snapshot.restore()` when the adapter does not support restore-time environment variables, avoiding unused token mints and misleading restricted-network warnings while preserving the restore-env skip warning for explicit `trace: true`.
+
 ## 0.29.0
 
 ### Minor Changes
