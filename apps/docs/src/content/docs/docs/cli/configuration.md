@@ -150,7 +150,7 @@ When signed in to Beachside Cloud, tracing is **on by default** for mutating and
 
 If you already pass `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_HEADERS` in your sandbox or command env, default-on tracing leaves your OpenTelemetry configuration untouched; only an explicit `--trace` overrides it. Using a local state store (`--state-dir`, `BEACHSIDE_STATE_DIR`, or `"state": { "kind": "fs" }`) disables Beachside Cloud tracing completely. Setting `BEACHSIDE_CLOUD_REPORTING=0` disables both Beachside Cloud reporting and Beachside Cloud tracing.
 
-When a traced CLI command finishes, it prints `trace: <url>` (or `trace: <traceId>`) to `stderr` in human output, and attaches `traceId` (and `traceUrl` when known) to `--json` output. Run `beachside whoami` or `beachside doctor` to check whether tracing is on, which setting decided it, and whether the OTLP endpoint is reachable.
+When a traced CLI command finishes, it prints `trace: <url>` (or `trace: <traceId>`) to `stderr` in human output—except on remote-passthrough commands (`exec`, `sh`, `run`) when `stderr` is piped or redirected, so the remote command's `stderr` stream stays byte-for-byte intact—and attaches `traceId` (and `traceUrl` when known) to `--json` output (including in scripts and CI). Run `beachside whoami` or `beachside doctor` to check whether tracing is on, which setting decided it, and whether the OTLP endpoint is reachable.
 
 Your org token never enters the sandbox. When signed out, tracing defaults to off. To opt out (or override an org default), precedence from highest to lowest is:
 
