@@ -12,6 +12,8 @@ find_verified_run() {
       | first | .head.sha // empty') || return 1
   [[ -n "$pr_head" ]] || return 1
 
+  # GitHub's workflow_runs API populates `head_sha` with the PR head commit (not refs/pull/N/merge),
+  # while the `verified-tree` artifact records `HEAD^{tree}` of the merge commit that CI tested.
   run=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
     -f event=pull_request -f status=success -f head_sha="$pr_head" -F per_page=1 |
     jq -r --arg head "$pr_head" --arg repo "$GITHUB_REPOSITORY" '

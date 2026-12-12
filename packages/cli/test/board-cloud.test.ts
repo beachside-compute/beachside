@@ -219,6 +219,9 @@ beforeEach(async () => {
   servedAt = null;
   created.clear();
   dir = await mkdtemp(join(root, "case-"));
+  // `registerSecret` in `src/output.ts` keeps a process-wide redaction set. Rotate `agentToken`
+  // per test so a token passed into a sandbox env in an earlier in-process run does not cause a
+  // later `board token mint` or `board mcp` test to redact its own newly minted token output.
   agentToken = `bbr_${String(++agentTokenCounter).padStart(43, "g")}`;
   await writeConfig("org_alpha");
 });

@@ -45,24 +45,15 @@ const buildGraph = [
 ];
 
 // Longest tasks first so `apps/docs` overlaps with the shorter `tsc` checks on multi-core runners.
+// Provider directories come from `providerDirs` so newly added providers are automatically checked.
 const checkDirs = [
   "apps/docs",
   "packages/cli",
   "packages/sdk",
-  "packages/providers/daytona",
-  "packages/providers/e2b",
-  "packages/providers/fake",
   "packages/adapter",
   "packages/provider-spi",
   "examples",
-  "packages/providers/boxd",
-  "packages/providers/boat",
-  "packages/providers/freestyle",
-  "packages/providers/archil",
-  "packages/providers/exe-dev",
-  "packages/providers/upstash-box",
-  "packages/providers/render",
-  "packages/providers/vercel",
+  ...providerDirs,
 ];
 
 function runScript(dir, script) {

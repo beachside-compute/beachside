@@ -29,18 +29,22 @@ function baseDefinition() {
   return createFakeAdapter(fakeCredentials());
 }
 
+function deferredFake(factory: () => ReturnType<typeof createFakeAdapter>) {
+  return bindAdapter(
+    defineAdapter({
+      name: "fake",
+      displayName: "Fake test provider",
+      config: z.strictObject({}),
+      credentials: z.strictObject({}),
+      connect: ({ host }) => factory().connect({ config: {}, credentials: {}, host }),
+    }),
+    {},
+    {},
+  );
+}
+
 /** A bound fake adapter so CLI processes in tests reach the test's fake provider server. */
-export const fake = bindAdapter(
-  defineAdapter({
-    name: "fake",
-    displayName: "Fake test provider",
-    config: z.strictObject({}),
-    credentials: z.strictObject({}),
-    connect: ({ host }) => baseDefinition().connect({ config: {}, credentials: {}, host }),
-  }),
-  {},
-  {},
-);
+export const fake = deferredFake(baseDefinition);
 
 /** The fake adapter behind a token credential, to prove how the CLI resolves credentials. */
 export const guarded = defineAdapter({
@@ -378,17 +382,7 @@ function snapshottingDefinition() {
 }
 
 /** The fake adapter with simulated filesystem snapshots, like Daytona, E2B or Modal. */
-export const snapshotting = bindAdapter(
-  defineAdapter({
-    name: "fake",
-    displayName: "Fake test provider with snapshots",
-    config: z.strictObject({}),
-    credentials: z.strictObject({}),
-    connect: ({ host }) => snapshottingDefinition().connect({ config: {}, credentials: {}, host }),
-  }),
-  {},
-  {},
-);
+export const snapshotting = deferredFake(snapshottingDefinition);
 
 /**
  * Snapshots whose capture completes but leaves the source restart unsent, like a Daytona capture
@@ -746,25 +740,11 @@ export const localShell = bindAdapter(
 );
 
 /** The fake adapter with a token the fake provider refuses, like a revoked API key. */
-export const rejected = bindAdapter(
-  defineAdapter({
-    name: "fake",
-    displayName: "Fake test provider with a revoked token",
-    config: z.strictObject({}),
-    credentials: z.strictObject({}),
-    connect: ({ host }) => {
-      const { url, token } = fakeCredentials();
+export const rejected = deferredFake(() => {
+  const { url, token } = fakeCredentials();
 
-      return createFakeAdapter({ url, token: `${token}-revoked` }).connect({
-        config: {},
-        credentials: {},
-        host,
-      });
-    },
-  }),
-  {},
-  {},
-);
+  return createFakeAdapter({ url, token: `${token}-revoked` });
+});
 
 /** The fake adapter whose connect refuses the key outright, like a provider checking it up front. */
 export const refusing = defineAdapter({

@@ -155,6 +155,8 @@ async function cli(args: string[], env: Record<string, string> = {}, stdin?: str
   let stdout: string;
   let stderr: string;
 
+  // `runBrokerCli` only forwards stdout/stderr callbacks, so `--config-stdin` reads the real
+  // `process.stdin` inside `@beachside/credential-client` and needs a child process.
   if (args.includes("--config-stdin")) {
     const child = Bun.spawn(["bun", main, ...args], {
       cwd: dir,

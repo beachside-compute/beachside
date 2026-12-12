@@ -191,7 +191,7 @@ test("one native start on lost response; original ID observes binary output with
     expect(parse(seen[0]!).get(6)).toBe(5);
     descriptors.length = 0;
     const result = await wire.result("sb-fixture", "submission-1", 4);
-    expect(descriptors.toSorted()).toEqual([STDOUT, STDERR]);
+    expect([...descriptors].sort()).toEqual([STDOUT, STDERR]);
     expect(result).toEqual({
       exitCode: 7,
       stdout: Uint8Array.from([0, 255, 129]),
