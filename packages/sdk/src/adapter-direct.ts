@@ -72,6 +72,7 @@ import { freezeReference } from "./freeze-reference";
 import {
   cloudSync,
   getSandboxTraceContext,
+  markSandboxUntracked,
   precheckSandboxCloud,
   readCliCloudSession,
   RequestedConfig,
@@ -88,6 +89,7 @@ import {
 } from "./cloud-sync";
 import {
   buildTraceEnv,
+  cloudReportingDisabledReason,
   disableTraceEnv,
   generateTraceParent,
   hasUserOtelEnv,
@@ -269,20 +271,18 @@ function sealedReference(value: RecoveryReference): RecoveryReference {
 
   freezeReference(copy);
 
-  const createsResource = [
-    "create",
+  const createsSandbox = ["create", "snapshot_restore", "sandbox_fork"].includes(copy.kind);
+
+  const forbidsSandbox = [
     "image_build",
     "volume_create",
-    "snapshot_restore",
-    "sandbox_fork",
+    "snapshot_delete",
+    "volume_delete",
+    "image_delete",
   ].includes(copy.kind);
 
-  const artifactOperation = ["snapshot_delete", "volume_delete", "image_delete"].includes(
-    copy.kind,
-  );
-
   const boundSandbox =
-    (createsResource || artifactOperation ? !copy.sandboxId : !!copy.sandboxId) &&
+    (forbidsSandbox ? !copy.sandboxId : createsSandbox ? true : !!copy.sandboxId) &&
     (!copy.sandboxReference ||
       (copy.sandboxReference.nativeId === copy.sandboxId &&
         copy.sandboxReference.provider === copy.provider &&
@@ -697,9 +697,11 @@ export class AdapterOperation<T, K extends OperationKind = OperationKind> {
         {
           operationId: this.reference.operationId,
           submissionId: this.reference.submissionId,
-          sandbox: this.reference.sandboxId
-            ? sandboxInput(this.reference.sandboxId, this.reference.sandboxReference)
-            : undefined,
+          sandbox:
+            this.reference.sandboxId &&
+            !["create", "snapshot_restore", "sandbox_fork"].includes(this.reference.kind)
+              ? sandboxInput(this.reference.sandboxId, this.reference.sandboxReference)
+              : undefined,
           resource: this.reference.resource,
           mounts: this.reference.mounts,
           capture: this.reference.capture,
@@ -870,9 +872,11 @@ export class AdapterOperation<T, K extends OperationKind = OperationKind> {
           {
             operationId: this.reference.operationId,
             submissionId: this.reference.submissionId,
-            sandbox: this.reference.sandboxId
-              ? sandboxInput(this.reference.sandboxId, this.reference.sandboxReference)
-              : undefined,
+            sandbox:
+              this.reference.sandboxId &&
+              !["create", "snapshot_restore", "sandbox_fork"].includes(this.reference.kind)
+                ? sandboxInput(this.reference.sandboxId, this.reference.sandboxReference)
+                : undefined,
             resource: this.reference.resource,
             mounts: this.reference.mounts,
             lifecycle: this.reference.lifecycle,
@@ -3148,11 +3152,8 @@ export class AdapterDirectClient {
 
         if (
           ([
-            "create",
             "image_build",
             "volume_create",
-            "snapshot_restore",
-            "sandbox_fork",
             "snapshot_delete",
             "volume_delete",
             "image_delete",
@@ -3197,9 +3198,11 @@ export class AdapterDirectClient {
               {
                 operationId: checked.operationId,
                 submissionId: checked.submissionId,
-                sandbox: checked.sandboxId
-                  ? sandboxInput(checked.sandboxId, checked.sandboxReference)
-                  : undefined,
+                sandbox:
+                  checked.sandboxId &&
+                  !["create", "snapshot_restore", "sandbox_fork"].includes(checked.kind)
+                    ? sandboxInput(checked.sandboxId, checked.sandboxReference)
+                    : undefined,
                 resource: checked.resource,
                 lifecycle: checked.lifecycle,
                 renewal: checked.renewal,
@@ -3808,7 +3811,8 @@ export class AdapterDirectClient {
     const box = new AdapterSandbox(this, reference.nativeId, reference);
 
     if (options.cloud === false) {
-      // Caller explicitly indicated no Cloud lookup is needed.
+      // Caller explicitly indicated no Cloud lookup or tracking is needed.
+      markSandboxUntracked(box);
     } else if (options.cloud) {
       if (this.cloudSync && options.cloud.id) {
         seedTrackedSandbox(box, this.cloudSync, {
@@ -4218,16 +4222,9 @@ export class AdapterDirectClient {
       assertResourceScope(mount.volume, { provider: this.provider, scope: this.scope });
 
     if (
-      [
-        "create",
-        "image_build",
-        "volume_create",
-        "snapshot_restore",
-        "sandbox_fork",
-        "snapshot_delete",
-        "volume_delete",
-        "image_delete",
-      ].includes(reference.kind) &&
+      ["image_build", "volume_create", "snapshot_delete", "volume_delete", "image_delete"].includes(
+        reference.kind,
+      ) &&
       reference.sandboxId
     )
       throw new BeachsideError("INVALID_ARGUMENT", "Create reference cannot have a sandbox");
@@ -4568,7 +4565,10 @@ export async function connectDirect<
         });
 
   const injectedTracer =
-    tracePolicy?.enabled &&
+    connectOptions.cloud !== false &&
+    cloudOption?.trace !== false &&
+    cloudOption?.traces !== false &&
+    !cloudReportingDisabledReason(processEnv) &&
     connectOptions.tracing !== false &&
     !(connectOptions.tracing && connectOptions.tracing.tracerProvider)
       ? cloudOption?.tracer
@@ -4596,7 +4596,9 @@ export async function connectDirect<
               )
         : undefined,
       {
-        ...(sync && { isEnabled: () => sync.isOrgTracingEnabled() }),
+        ...(sync && {
+          isEnabled: () => sync.isOrgTracingEnabled(undefined, { throwOnFailure: true }),
+        }),
         ...(onTraceWarning && { onWarning: onTraceWarning }),
         ...(cliSession?.trace !== undefined && { configTrace: cliSession.trace }),
       },

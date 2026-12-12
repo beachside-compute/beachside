@@ -13,6 +13,7 @@ import {
 import { Beachside, BeachsideError, Image, SandboxCleanupError, diagnosticContext } from "./index";
 import { cloudSync, readCliCloudSession } from "./cloud-sync";
 import {
+  BuiltInTracer,
   StateClient,
   StateRecordPayload,
   fleetStatus,
@@ -603,6 +604,8 @@ test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect ap
   expect(createErr.reference?.kind).toBe("create");
   expect(createErr.reference?.sandboxId).toBe("box-1");
   expect(createErr.reference?.sandboxReference?.nativeId).toBe("box-1");
+  expect(diagnosticContext(createErr).recoveryAvailable).toBe(true);
+  expect((await client.recover(createErr.reference!)).reference.kind).toBe("create");
 
   // 2. Suspend succeeded at provider, suspend PUT failed.
   failing = "none";
@@ -619,6 +622,8 @@ test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect ap
   expect(suspendErr.message).toContain("lifecycle-fail");
   expect(suspendErr.reference?.kind).toBe("sandbox_suspend");
   expect(suspendErr.reference?.sandboxReference?.nativeId).toBe(box.id);
+  expect(diagnosticContext(suspendErr).recoveryAvailable).toBe(true);
+  expect((await client.recover(suspendErr.reference!)).reference.kind).toBe("sandbox_suspend");
 
   // 3. Resume succeeded at provider, resume PUT failed (after successful suspend).
   failing = "none";
@@ -634,6 +639,8 @@ test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect ap
   expect(resumeErr.message).toContain("resumed");
   expect(resumeErr.reference?.kind).toBe("sandbox_resume");
   expect(resumeErr.reference?.sandboxReference?.nativeId).toBe(box.id);
+  expect(diagnosticContext(resumeErr).recoveryAvailable).toBe(true);
+  expect((await client.recover(resumeErr.reference!)).reference.kind).toBe("sandbox_resume");
 
   // 4. Destroy succeeded at provider, DELETE failed.
   failing = "delete";
@@ -649,6 +656,8 @@ test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect ap
   expect(destroyErr.message).toContain("beachside rm --force lifecycle-fail");
   expect(destroyErr.reference?.kind).toBe("destroy");
   expect(destroyErr.reference?.sandboxReference?.nativeId).toBe(box.id);
+  expect(diagnosticContext(destroyErr).recoveryAvailable).toBe(true);
+  expect((await client.recover(destroyErr.reference!)).reference.kind).toBe("destroy");
 
   await client.close();
 });
@@ -2124,6 +2133,8 @@ test("fork({ name }) and snapshot.restore({ name }) share the name key model and
     expect(forkCloudFail.message).toContain("forked");
     expect(forkCloudFail.reference?.kind).toBe("sandbox_fork");
     expect(forkCloudFail.reference?.sandboxReference?.nativeId).toMatch(/^fork-/);
+    expect(diagnosticContext(forkCloudFail).recoveryAvailable).toBe(true);
+    expect((await client.recover(forkCloudFail.reference!)).reference.kind).toBe("sandbox_fork");
 
     // 3. snapshot.restore({ name }) uses caller-chosen name and rejects invalid/taken names.
     failing = "none";
@@ -2160,6 +2171,10 @@ test("fork({ name }) and snapshot.restore({ name }) share the name key model and
     expect(restoreCloudFail.message).toContain("restored");
     expect(restoreCloudFail.reference?.kind).toBe("snapshot_restore");
     expect(restoreCloudFail.reference?.sandboxReference?.nativeId).toMatch(/^restored-/);
+    expect(diagnosticContext(restoreCloudFail).recoveryAvailable).toBe(true);
+    expect((await client.recover(restoreCloudFail.reference!)).reference.kind).toBe(
+      "snapshot_restore",
+    );
 
     failing = "none";
     await restored.destroy();
@@ -2259,4 +2274,304 @@ test("permanent cloud registration refusals map to non-retryable BeachsideError 
     expect(diagnosticContext(error).errorCode, scenario.label).toBe(scenario.expectedCode);
     await client.close();
   }
+});
+
+test("reopened sandbox retries /fleet lookup on lifecycle precheck and fails closed when Cloud is unreachable", async () => {
+  const client = await connect();
+  const created = await client.sandboxes.create({ ...base, name: "reopen-outage" });
+  const ref = created.reference!;
+  const cloudId = storedRows.get("/api/orgs/org_one/state/sandbox/reopen-outage")!.id;
+  await client.close();
+
+  // New client where /fleet is initially unreachable (503).
+  let fleetDown = true;
+  let fleetCalls = 0;
+
+  const fleetRows = [
+    {
+      id: cloudId,
+      ref: "reopen-outage",
+      name: "reopen-outage",
+      provider: "fake",
+      status: "created",
+      user: { id: "u1", name: "dev" },
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      lastSeenAt: null,
+      archivedAt: null,
+      reference: ref,
+    },
+  ];
+
+  const outageFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+
+      if (url.pathname.endsWith("/fleet")) {
+        fleetCalls++;
+
+        if (fleetDown) {
+          return Response.json(
+            { error: { code: "unavailable", message: "fleet outage" } },
+            { status: 503 },
+          );
+        }
+
+        return Response.json({
+          sandboxes: fleetRows,
+          total: fleetRows.length,
+          pageSize: 100,
+        });
+      }
+
+      return cloudFetch(input, init);
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const reopenedClient = await Beachside.connect({
+    adapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: outageFetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    // sandboxes.get() succeeds (read-only), even though /fleet failed transiently.
+    const box = await reopenedClient.sandboxes.get(ref);
+    expect(fleetCalls).toBe(1);
+
+    // Mutating operations must retry /fleet and fail closed with UNAVAILABLE + effect: "none".
+    log = [];
+    const suspendErr = await refusal(box.suspend());
+    expect(suspendErr).toMatchObject({ code: "UNAVAILABLE", effect: "none", retryable: true });
+    expect(log).not.toContain("provider suspend");
+    expect(fleetCalls).toBe(2);
+
+    const destroyErr = await refusal(box.destroy());
+    expect(destroyErr).toMatchObject({ code: "UNAVAILABLE", effect: "none", retryable: true });
+    expect(log).not.toContain("provider destroy");
+    expect(fleetCalls).toBe(3);
+
+    // Explicit `cloud: false` opt-out bypasses /fleet lookup and destroys directly.
+    const optedOut = await reopenedClient.sandboxes.get(ref, { cloud: false });
+    const callsBeforeOptOut = fleetCalls;
+    await optedOut.destroy();
+    expect(fleetCalls).toBe(callsBeforeOptOut);
+    expect(log).toContain("provider destroy");
+
+    // Once /fleet recovers, the tracked reopened box resolves and deletes its Cloud record.
+    fleetDown = false;
+    log = [];
+    await box.destroy();
+    expect(log).toContain("provider destroy");
+    expect(log.some((entry) => entry.startsWith("cloud DELETE"))).toBe(true);
+  } finally {
+    await reopenedClient.close();
+  }
+
+  // Same-client reopen with `cloud: false` must NOT touch Cloud state even though `sync.tracked`
+  // already tracks this reference from `create()`.
+  const sameClient = await connect();
+
+  try {
+    const tracked = await sameClient.sandboxes.create({ ...base, name: "same-client-optout" });
+    const sameRef = tracked.reference!;
+    const optedOutSameClient = await sameClient.sandboxes.get(sameRef, { cloud: false });
+
+    log = [];
+    await optedOutSameClient.suspend();
+    await optedOutSameClient.destroy();
+
+    expect(log).toContain("provider suspend");
+    expect(log).toContain("provider destroy");
+    expect(log.filter((entry) => entry.startsWith("cloud "))).toEqual([]);
+    expect(storedRows.has("/api/orgs/org_one/state/sandbox/same-client-optout")).toBe(true);
+  } finally {
+    await sameClient.close();
+  }
+});
+
+test("recover(createErr.reference).observe() omits attempt.sandbox for create references with sandboxId", async () => {
+  let observedHasSandbox: boolean | undefined;
+
+  const observableAdapter = defineAdapter({
+    name: "fake-observable-create",
+    config: z.strictObject({}),
+    credentials: z.strictObject({}),
+    async connect() {
+      const scope = { authority: { kind: "account" as const, id: "one" }, partition: {} };
+      let createdRef: SandboxReference | undefined;
+
+      return {
+        scope,
+        supports: { images: ["prepared"], network: ["blocked"] },
+        create: {
+          async submit(_input, ctx) {
+            createdRef = sandboxReference("fake-observable-create", scope, "box-obs-1", {
+              operation: ctx.operationId,
+              submission: ctx.submissionId,
+            });
+
+            return { id: "box-obs-1", reference: createdRef, state: "running" as const };
+          },
+          async observe(attempt) {
+            observedHasSandbox = attempt.sandbox !== undefined;
+
+            return { id: "box-obs-1", reference: createdRef!, state: "running" as const };
+          },
+        },
+        async destroy() {
+          return { destroyed: true as const };
+        },
+        async exec() {
+          return { exitCode: 0, stdout: new Uint8Array(), stderr: new Uint8Array() };
+        },
+      };
+    },
+  });
+
+  failing = "confirm";
+
+  const client = await Beachside.connect({
+    adapter: observableAdapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: cloudFetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const createErr = await refusal(client.sandboxes.create({ ...base, name: "obs-create-fail" }));
+    expect(createErr.code).toBe("CLOUD_WRITE_FAILED");
+    expect(createErr.reference?.sandboxId).toBe("box-obs-1");
+
+    const recovered = await client.recover(createErr.reference!);
+    const box = await recovered.observe();
+
+    expect(box).toMatchObject({ id: "box-obs-1" });
+    expect(observedHasSandbox).toBe(false);
+  } finally {
+    await client.close();
+  }
+});
+
+test("BuiltInTracer retries isOrgTracingEnabled after transient failure instead of latching enabled forever", async () => {
+  let tokenAttempts = 0;
+  let exportedBatches = 0;
+
+  const cloudApiFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+
+      if (url.pathname === "/api/token") {
+        tokenAttempts++;
+
+        if (tokenAttempts === 1) {
+          return Response.json(
+            { error: { code: "unavailable", message: "transient" } },
+            { status: 503 },
+          );
+        }
+
+        return Response.json({
+          org: { id: "org_retry_trace", slug: "retry-trace", name: "Retry Trace" },
+          role: "developer",
+          name: "sdk",
+          traceDefault: false,
+        });
+      }
+
+      if (url.pathname.endsWith("/traces/tokens")) {
+        return Response.json({ token: "bsi_retry_trace_tok" }, { status: 201 });
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const otlpFetch: typeof fetch = Object.assign(
+    async (): Promise<Response> => {
+      exportedBatches++;
+
+      return new Response(null, { status: 200 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const sync = cloudSync(
+    {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: cloudApiFetch,
+      retries: 0,
+    },
+    "fake",
+  )!;
+
+  // First check fails transiently -> throwOnFailure rejects so BuiltInTracer doesn't latch true.
+  await expect(sync.isOrgTracingEnabled(undefined, { throwOnFailure: true })).rejects.toThrow();
+
+  // Wait past CloudSync's backoff only in a real clock, or verify via a fresh sync with BuiltInTracer:
+  const sync2 = cloudSync(
+    {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: cloudApiFetch,
+      retries: 0,
+    },
+    "fake",
+  )!;
+
+  tokenAttempts = 0;
+
+  let forceAllowRetry = false;
+
+  const tracer = new BuiltInTracer({
+    url: "https://otlp.beachside.sh/v1/traces",
+    token: "bsi_retry_trace_tok",
+    fetch: otlpFetch,
+    flushIntervalMs: 60_000,
+    enabledFailureTtlMs: 15,
+    isEnabled: () => {
+      if (forceAllowRetry) {
+        // Fresh sync simulates backoff window expiring after transient failure.
+        return cloudSync(
+          {
+            url: "https://cloud.beachsidecompute.com",
+            token: apiToken,
+            fetch: cloudApiFetch,
+            retries: 0,
+          },
+          "fake",
+        )!.isOrgTracingEnabled(undefined, { throwOnFailure: true });
+      }
+
+      return sync2.isOrgTracingEnabled(undefined, { throwOnFailure: true });
+    },
+  });
+
+  // First span: /api/token fails transiently -> fails open once, does NOT latch enabledResolved = true.
+  await tracer.runSpan("first.span", {}, async () => {});
+  await tracer.flush();
+  expect(exportedBatches).toBe(1);
+
+  // Wait past enabledFailureTtlMs; next flush re-checks isEnabled, sees traceDefault: false, drops spans.
+  forceAllowRetry = true;
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  await tracer.runSpan("second.span", {}, async () => {});
+  await tracer.flush();
+  expect(exportedBatches).toBe(1);
+  tracer.dispose();
 });
