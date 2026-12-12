@@ -1455,6 +1455,20 @@ test("traced CLI commands surface trace URL on stderr and traceId/traceUrl in --
       `trace: ${cloud.url.origin}/trace-org/operations/traces/${rootSpan!.traceId}`,
     );
 
+    // Piped remote-passthrough commands (exec/sh/run) keep remote stderr clean while still emitting spans.
+    spans.length = 0;
+
+    const pipedExec = await runCli(
+      ["exec", "surf-box", "--", "sh", "-c", "echo out; echo err >&2; exit 3"],
+      configPath,
+      { BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces` },
+    );
+
+    expect(pipedExec.exitCode).toBe(3);
+    expect(pipedExec.stdout).toBe("out\n");
+    expect(pipedExec.stderr).toBe("err\n");
+    expect(spans.find((s) => s.name === "beachside.cli.exec")).toBeDefined();
+
     // JSON mode attaches traceId and traceUrl to stdout JSON and keeps stderr clean.
     spans.length = 0;
 
