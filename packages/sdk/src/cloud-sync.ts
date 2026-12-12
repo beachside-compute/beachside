@@ -17,6 +17,8 @@ import {
   type BuiltInTracer,
   type CloudRetryEvent,
   type GitHubOidcTokenProvider,
+  type OperationSummary,
+  type OperationSummaryBatcher,
   type SandboxUsage,
   type StateRecordPayload,
 } from "./reporting";
@@ -132,6 +134,17 @@ export type CloudSyncOptions = {
    * Defaults to `true`. Set `false` when the host (such as the CLI) manages guest env itself.
    */
   autoGuestTrace?: boolean;
+  /**
+   * Send bounded operation summaries (`POST /api/orgs/:org/operations`) to Beachside Cloud.
+   * Defaults to `true` when connected to Cloud; set `false` or `BEACHSIDE_CLOUD_OPERATIONS=0`
+   * to disable summaries while keeping fleet reporting.
+   */
+  operations?: boolean;
+  /**
+   * Process-level `OperationSummaryBatcher` shared across SDK clients (e.g. from the CLI).
+   * Lifecycle (flush/dispose) remains owned by the caller.
+   */
+  operationSummaries?: OperationSummaryBatcher;
 };
 
 type StoredSandboxRecord = StateRecordPayload & { status: ObservedSandboxRecord["status"] };
@@ -183,6 +196,7 @@ const StoredCliConfig = z.looseObject({
       token: z.string().min(1),
       org: z.string().min(1).optional(),
       reporting: z.boolean().optional(),
+      operations: z.boolean().optional(),
     })
     .optional(),
 });
@@ -193,6 +207,7 @@ export type CliCloudSession = {
   token: string;
   org: string;
   trace?: boolean;
+  operations?: boolean;
 };
 
 const warnedCliSessionRefs = new Set<string>();
@@ -376,6 +391,7 @@ export async function readCliCloudSession(
     token: resolvedToken,
     org: stored.org,
     ...(parsed.data.trace !== undefined && { trace: parsed.data.trace }),
+    ...(stored.operations !== undefined && { operations: stored.operations }),
   };
 }
 
@@ -977,6 +993,16 @@ export class CloudSync {
     );
 
     return { record: updated.record, version: updated.version };
+  }
+
+  /** Fire-and-forget post of operation summaries; skips silently unless implicit OIDC is active. */
+  async postOperations(
+    operations: readonly OperationSummary[],
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<boolean> {
+    if (this.oidcState !== "active") return false;
+
+    return this.client.postOperations(operations, options);
   }
 
   /** Authoritatively deletes the sandbox record after the provider confirmed the destroy. */
@@ -1709,6 +1735,7 @@ export async function syncedCreate(
   signal: AbortSignal | undefined,
   create: (registration: CloudRegistration | null) => Promise<SyncedCreateOutcome>,
   action: SyncedCreateAction = "create",
+  onUsage?: (usage: SandboxUsage) => void,
 ): Promise<AdapterSandbox> {
   if (request?.name !== undefined) validateSandboxName(request.name);
 
@@ -1737,6 +1764,7 @@ export async function syncedCreate(
   const { box, operationReference } = outcome;
   const entry = trackSandbox(box, sync, registration);
   const usage = await observeUsage(box, sync, request?.region);
+  onUsage?.(usage);
 
   try {
     const settled = await sync.settle(registration, "created", box.reference, usage);

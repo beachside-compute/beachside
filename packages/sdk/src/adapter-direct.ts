@@ -130,8 +130,15 @@ import {
   parseTraceParent,
   recordedTraceId,
   type ObservabilityOptions,
+  type OperationMetadata,
 } from "./observability";
 import { resolveBuiltInTracer, type BuiltInTracer } from "./builtin-tracer";
+import {
+  OperationSummaryBatcher,
+  isOperationSummariesEnabled,
+  sandboxUsage,
+  type SandboxUsage,
+} from "./reporting";
 import {
   SandboxInfoSchema,
   LifecycleInput,
@@ -1083,8 +1090,46 @@ export class AdapterSandbox {
     controls?.delete(this.id);
   }
   #reference: SandboxReference | null;
+  #observedUsage?: SandboxUsage;
   get reference(): SandboxReference | null {
     return this.#reference;
+  }
+  /** Record observed or resolved sandbox sizing/region onto this handle and any active telemetry call. */
+  noteObservedUsage(usage: SandboxUsage): void {
+    const nextRegion = usage.region ?? this.#observedUsage?.region;
+    const nextResources = usage.resources ?? this.#observedUsage?.resources;
+
+    if (nextRegion !== undefined || nextResources !== undefined) {
+      this.#observedUsage = {
+        ...(nextRegion !== undefined && { region: nextRegion }),
+        ...(nextResources !== undefined && { resources: nextResources }),
+      };
+    }
+
+    this.client.telemetry.noteMetadata({
+      ...(nextRegion !== undefined && { region: nextRegion }),
+      ...(nextResources !== undefined && {
+        vcpus: nextResources.vcpus,
+        memoryMiB: nextResources.memoryMiB,
+      }),
+    });
+  }
+  private operationMetadata(): OperationMetadata {
+    const partition = this.#reference?.scope?.partition;
+
+    const region =
+      this.#observedUsage?.region ??
+      partition?.region ??
+      partition?.zone ??
+      this.client.defaultUsage?.region;
+
+    const resources = this.#observedUsage?.resources ?? this.client.defaultUsage?.resources;
+
+    return {
+      ...(region !== undefined && { region }),
+      ...(resources?.vcpus !== undefined && { vcpus: resources.vcpus }),
+      ...(resources?.memoryMiB !== undefined && { memoryMiB: resources.memoryMiB }),
+    };
   }
   constructor(
     private readonly client: AdapterDirectClient,
@@ -1101,57 +1146,96 @@ export class AdapterSandbox {
 
     this.#reference = reference ? freezeReference(reference) : null;
     const sandboxId = () => trackedSandboxRef(this);
+    const metadata = () => this.operationMetadata();
 
-    instrument(this, "capabilities", client.telemetry, "beachside.capabilities", { sandboxId });
-    instrument(this, "checkSnapshot", client.telemetry, "beachside.snapshot.check", { sandboxId });
-    instrument(this, "checkFork", client.telemetry, "beachside.sandbox.fork.check", { sandboxId });
+    instrument(this, "capabilities", client.telemetry, "beachside.capabilities", {
+      sandboxId,
+      metadata,
+    });
+    instrument(this, "checkSnapshot", client.telemetry, "beachside.snapshot.check", {
+      sandboxId,
+      metadata,
+    });
+    instrument(this, "checkFork", client.telemetry, "beachside.sandbox.fork.check", {
+      sandboxId,
+      metadata,
+    });
 
-    instrument(this, "preview", client.telemetry, "beachside.sandbox.preview", { sandboxId });
-    instrument(this, "sshTarget", client.telemetry, "beachside.sandbox.ssh_target", { sandboxId });
-    instrument(this, "inspect", client.telemetry, "beachside.sandbox.inspect", { sandboxId });
+    instrument(this, "preview", client.telemetry, "beachside.sandbox.preview", {
+      sandboxId,
+      metadata,
+    });
+    instrument(this, "sshTarget", client.telemetry, "beachside.sandbox.ssh_target", {
+      sandboxId,
+      metadata,
+    });
+    instrument(this, "inspect", client.telemetry, "beachside.sandbox.inspect", {
+      sandboxId,
+      metadata,
+    });
     instrument(this, "submitExec", client.telemetry, "beachside.exec.submit", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
-    instrument(this, "exec", client.telemetry, "beachside.exec", { effect: "applied", sandboxId });
-    instrument(this, "listFiles", client.telemetry, "beachside.file.list", { sandboxId });
-    instrument(this, "fileExists", client.telemetry, "beachside.file.exists", { sandboxId });
+    instrument(this, "exec", client.telemetry, "beachside.exec", {
+      effect: "applied",
+      sandboxId,
+      metadata,
+    });
+    instrument(this, "listFiles", client.telemetry, "beachside.file.list", {
+      sandboxId,
+      metadata,
+    });
+    instrument(this, "fileExists", client.telemetry, "beachside.file.exists", {
+      sandboxId,
+      metadata,
+    });
     instrument(this, "makeDirectory", client.telemetry, "beachside.file.mkdir", {
       effect: "applied",
       sandboxId,
+      metadata,
     });
     instrument(this, "removeFile", client.telemetry, "beachside.file.remove", {
       effect: "applied",
       sandboxId,
+      metadata,
     });
     instrument(this, "readDirectory", client.telemetry, "beachside.file.read_directory", {
       sandboxId,
+      metadata,
     });
-    instrument(this, "statFile", client.telemetry, "beachside.file.stat", { sandboxId });
+    instrument(this, "statFile", client.telemetry, "beachside.file.stat", { sandboxId, metadata });
     instrument(this, "copyFile", client.telemetry, "beachside.file.copy", {
       effect: "applied",
       sandboxId,
+      metadata,
     });
     instrument(this, "moveFile", client.telemetry, "beachside.file.move", {
       effect: "applied",
       sandboxId,
+      metadata,
     });
     instrument(this, "writeFileStream", client.telemetry, "beachside.file.write_stream", {
       effect: "applied",
       sandboxId,
+      metadata,
     });
-    instrument(this, "readFile", client.telemetry, "beachside.file.read", { sandboxId });
+    instrument(this, "readFile", client.telemetry, "beachside.file.read", { sandboxId, metadata });
     instrument(this, "writeFile", client.telemetry, "beachside.file.write", {
       effect: "applied",
       sandboxId,
+      metadata,
     });
     instrument(this, "submitDestroy", client.telemetry, "beachside.sandbox.submit_destroy", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
     instrument(this, "destroy", client.telemetry, "beachside.sandbox.destroy", {
       effect: "applied",
       sandboxId,
+      metadata,
     });
 
     for (const [method, name] of [
@@ -1164,30 +1248,37 @@ export class AdapterSandbox {
       instrument(this, `submit${method}`, client.telemetry, `beachside.sandbox.submit_${name}`, {
         effect: "possible",
         sandboxId,
+        metadata,
       });
       instrument(this, name, client.telemetry, `beachside.sandbox.${name}`, {
         effect: "applied",
         sandboxId,
+        metadata,
       });
     }
 
     instrument(this.processes, "reopen", client.telemetry, "beachside.process.reopen", {
       sandboxId,
+      metadata,
     });
     instrument(this.terminals, "start", client.telemetry, "beachside.terminal.start", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
     instrument(this.terminals, "reopen", client.telemetry, "beachside.terminal.reopen", {
       sandboxId,
+      metadata,
     });
     instrument(this.processes, "start", client.telemetry, "beachside.process.start", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
     instrument(this, "runSetup", client.telemetry, "beachside.sandbox.run_setup", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
   }
   /** Active or originating W3C trace ID for this sandbox, when tracing is enabled. */
@@ -1200,6 +1291,7 @@ export class AdapterSandbox {
   }
   private instrumentProcess(handle: ProcessHandle<ProcessOutputFormat>): void {
     const sandboxId = () => trackedSandboxRef(this);
+    const metadata = () => this.operationMetadata();
     let exited = false;
     const originalWait = handle.wait.bind(handle);
 
@@ -1215,25 +1307,32 @@ export class AdapterSandbox {
 
           return result;
         },
-        { sandboxId },
+        { sandboxId, metadata },
       );
     };
 
     instrument(handle, "terminate", this.client.telemetry, "beachside.process.terminate", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
     instrument(handle, "signal", this.client.telemetry, "beachside.process.signal", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
-    instrument(handle, "status", this.client.telemetry, "beachside.process.status", { sandboxId });
+    instrument(handle, "status", this.client.telemetry, "beachside.process.status", {
+      sandboxId,
+      metadata,
+    });
     instrument(handle, "disconnect", this.client.telemetry, "beachside.process.disconnect", {
       sandboxId,
+      metadata,
     });
   }
   private instrumentTerminal(handle: TerminalHandle): void {
     const sandboxId = () => trackedSandboxRef(this);
+    const metadata = () => this.operationMetadata();
     let exited = false;
     const originalWait = handle.wait.bind(handle);
 
@@ -1249,21 +1348,27 @@ export class AdapterSandbox {
 
           return result;
         },
-        { sandboxId },
+        { sandboxId, metadata },
       );
     };
 
     instrument(handle, "terminate", this.client.telemetry, "beachside.terminal.terminate", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
     instrument(handle, "signal", this.client.telemetry, "beachside.terminal.signal", {
       effect: "possible",
       sandboxId,
+      metadata,
     });
-    instrument(handle, "status", this.client.telemetry, "beachside.terminal.status", { sandboxId });
+    instrument(handle, "status", this.client.telemetry, "beachside.terminal.status", {
+      sandboxId,
+      metadata,
+    });
     instrument(handle, "disconnect", this.client.telemetry, "beachside.terminal.disconnect", {
       sandboxId,
+      metadata,
     });
   }
   readonly terminals = {
@@ -1644,6 +1749,8 @@ export class AdapterSandbox {
       );
     }
 
+    let observedUsage: SandboxUsage | undefined;
+
     const forked = await syncedCreate(
       this.client.cloudSync,
       { ...forkRequest, ...(name !== undefined && { name }) },
@@ -1657,6 +1764,18 @@ export class AdapterSandbox {
         return { box, operationReference: operation.reference };
       },
       "fork",
+      (usage) => {
+        observedUsage = usage;
+      },
+    );
+
+    forked.noteObservedUsage(
+      observedUsage ??
+        sandboxUsage({
+          requested: this.client.defaultUsage?.resources,
+          reference: forked.reference,
+          region: this.client.defaultUsage?.region,
+        }),
     );
 
     const parentCtx = getSandboxTraceContext(this);
@@ -1899,6 +2018,16 @@ export class AdapterSandbox {
         });
 
         if (this.reference) assertSandboxReference(info.reference, this.reference);
+      }
+
+      if (info.resources.status === "known") {
+        this.noteObservedUsage(
+          sandboxUsage({
+            observed: info.resources,
+            reference: info.reference ?? this.reference,
+            region: this.client.defaultUsage?.region,
+          }),
+        );
       }
 
       return info;
@@ -2282,6 +2411,7 @@ export class AdapterSandbox {
       this.#streamFile(path, options),
       options.signal ? AbortSignal.any([options.signal, this.client.signal]) : this.client.signal,
       () => trackedSandboxRef(this),
+      () => this.operationMetadata(),
     );
   }
   /** The uninstrumented stream, for calls such as a large `readFile` that own the telemetry. */
@@ -2972,6 +3102,8 @@ export class AdapterDirectClient {
     readonly defaultLifetimeSeconds?: number,
     /** Adapter setup egress allowlist, if configured. */
     readonly defaultNetworkAllowlist?: readonly string[],
+    /** Adapter setup requested resources/region, if configured. */
+    readonly defaultUsage?: { region?: string; resources?: { vcpus?: number; memoryMiB?: number } },
   ) {
     this.telemetry = telemetry ?? new Telemetry(observability, "direct", provider, builtInTracer);
     const managers = resourceManagers(this);
@@ -3251,6 +3383,8 @@ export class AdapterDirectClient {
           throw new BeachsideError("UNSUPPORTED", "Setup needs exec, which this adapter lacks");
         const resolved = await prepareSetup(setupOptions);
 
+        let observedUsage: SandboxUsage | undefined;
+
         const box = await syncedCreate(
           this.cloudSync,
           request,
@@ -3304,6 +3438,19 @@ export class AdapterDirectClient {
 
             return { box, operationReference: operation.reference };
           },
+          "create",
+          (usage) => {
+            observedUsage = usage;
+          },
+        );
+
+        box.noteObservedUsage(
+          observedUsage ??
+            sandboxUsage({
+              requested: this.defaultUsage?.resources,
+              reference: box.reference,
+              region: this.defaultUsage?.region,
+            }),
         );
 
         const explicitCreateTrace = request?.trace === true;
@@ -4607,18 +4754,6 @@ export async function connectDirect<
   const ownsBuiltInTracer = builtInTracer !== null && !injectedTracer;
   const explicitCloudTraces = Boolean(tracePolicy?.explicit);
 
-  const telemetry = new Telemetry(
-    connectOptions,
-    "direct",
-    "bound" in options ? options.name : options.adapter.name,
-    builtInTracer,
-    onTraceWarning,
-    explicitCloudTraces,
-    ownsBuiltInTracer,
-  );
-
-  if (builtInTracer) telemetry.noteExternalOtelWarning();
-
   const parsedConfig =
     "bound" in options ? undefined : RequestedConfig.safeParse(options.config).data;
 
@@ -4630,11 +4765,58 @@ export async function connectDirect<
   const defaultNetworkAllowlist =
     "bound" in options ? options.networkAllowlist : parsedConfig?.network?.allow;
 
-  if (sync) {
-    const requested = "bound" in options ? options : parsedConfig;
+  const requested = "bound" in options ? options : parsedConfig;
 
-    sync.requested = { resources: requested?.resources, region: requested?.region };
-  }
+  const defaultUsage =
+    requested?.resources || requested?.region
+      ? { resources: requested.resources, region: requested.region }
+      : undefined;
+
+  if (sync && defaultUsage) sync.requested = defaultUsage;
+
+  const summariesEnabled =
+    sync !== null &&
+    isOperationSummariesEnabled(
+      connectOptions.cloud,
+      processEnv,
+      cliSession?.operations !== undefined
+        ? { configOperations: cliSession.operations }
+        : undefined,
+    );
+
+  const injectedSummaryBatcher = summariesEnabled ? cloudOption?.operationSummaries : undefined;
+
+  const summaryBatcher = summariesEnabled
+    ? (injectedSummaryBatcher ??
+      new OperationSummaryBatcher({
+        send: async (operations, opts) => {
+          await sync.postOperations(operations, opts);
+        },
+      }))
+    : null;
+
+  const ownsSummaryBatcher = summaryBatcher !== null && !injectedSummaryBatcher;
+
+  const telemetry = new Telemetry(
+    connectOptions,
+    "direct",
+    "bound" in options ? options.name : options.adapter.name,
+    builtInTracer,
+    onTraceWarning,
+    explicitCloudTraces,
+    ownsBuiltInTracer,
+    summaryBatcher,
+    ownsSummaryBatcher,
+    defaultUsage
+      ? {
+          region: defaultUsage.region,
+          vcpus: defaultUsage.resources?.vcpus,
+          memoryMiB: defaultUsage.resources?.memoryMiB,
+        }
+      : undefined,
+  );
+
+  if (builtInTracer) telemetry.noteExternalOtelWarning();
 
   const budget = connectionBudget(connectOptions, "connect");
 
@@ -4662,6 +4844,7 @@ export async function connectDirect<
             telemetry,
             defaultLifetimeSeconds,
             defaultNetworkAllowlist,
+            defaultUsage,
           );
         }
 
@@ -4684,12 +4867,15 @@ export async function connectDirect<
           telemetry,
           defaultLifetimeSeconds,
           defaultNetworkAllowlist,
+          defaultUsage,
         );
       },
       { omitRootOnSuccess: true },
     );
   } catch (error) {
     if (ownsBuiltInTracer) builtInTracer?.dispose();
+
+    if (ownsSummaryBatcher) summaryBatcher?.dispose();
     throw error;
   } finally {
     budget.dispose();

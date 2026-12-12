@@ -188,6 +188,12 @@ export const CloudConfig = z.strictObject({
     .describe(
       'Legacy setting; use `"state": { "kind": "fs" }` or `--state-dir` to keep CLI state local',
     ),
+  operations: z
+    .boolean()
+    .optional()
+    .describe(
+      "Report bounded sandbox operation summaries to Beachside Cloud when signed in (default: true)",
+    ),
 });
 
 export type CloudConfig = z.infer<typeof CloudConfig>;

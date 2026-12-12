@@ -239,6 +239,7 @@ async function saveSignIn(
           token: saved,
           ...(org && { org: org.id, orgSlug: org.slug }),
           ...(previous?.reporting !== undefined && { reporting: previous.reporting }),
+          ...(previous?.operations !== undefined && { operations: previous.operations }),
         },
       };
     });

@@ -1,6 +1,7 @@
 import { setSandboxTraceContext, syncedCreate } from "./cloud-sync";
 import { freezeReference } from "./freeze-reference";
 import { instrument, internalMethod, waitFor } from "./observability";
+import { sandboxUsage, type SandboxUsage } from "./reporting";
 import { hasUserOtelEnv, mergeTraceEnv } from "./trace";
 import { type EnvValue, splitEnv } from "./secrets";
 import { applySetup, prepareSetup } from "./setup-flow";
@@ -372,6 +373,8 @@ export class AdapterSnapshot {
     const { setupOptions, rest } = splitSetup(input);
     const resolved = await prepareSetup(setupOptions);
 
+    let observedUsage: SandboxUsage | undefined;
+
     const box = await syncedCreate(
       this.client.cloudSync,
       rest,
@@ -441,6 +444,18 @@ export class AdapterSnapshot {
         return { box, operationReference: operation.reference };
       },
       "restore",
+      (usage) => {
+        observedUsage = usage;
+      },
+    );
+
+    box.noteObservedUsage(
+      observedUsage ??
+        sandboxUsage({
+          requested: this.client.defaultUsage?.resources,
+          reference: box.reference,
+          region: this.client.defaultUsage?.region,
+        }),
     );
 
     if (

@@ -608,7 +608,8 @@ test("inspect finds a recently cached sandbox without asking Beachside Cloud", a
 
   expect(inspected.code).toBe(0);
   expect(JSON.parse(inspected.stdout).data).toMatchObject({ name: "web" });
-  expect(seen).toEqual([]);
+  // Fire-and-forget operation summaries flush on exit; no Cloud state lookup should occur.
+  expect(seen.filter((call) => !call.path.endsWith("/operations"))).toEqual([]);
 });
 
 test("an old cached copy is never used, even when Beachside Cloud is unreachable", async () => {

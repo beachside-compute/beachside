@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { clampTraceTtlSeconds } from "./trace";
+import { DEFAULT_SUMMARY_TIMEOUT_MS, type OperationSummary } from "./operation-summaries";
 
 export {
   DEFAULT_CLOUD_URL,
@@ -32,6 +33,30 @@ export {
   type BuiltInTracerOptions,
   type ResolvedBuiltInToken,
 } from "./builtin-tracer";
+
+export {
+  DEFAULT_SUMMARY_FLUSH_COUNT,
+  DEFAULT_SUMMARY_FLUSH_INTERVAL_MS,
+  DEFAULT_SUMMARY_TIMEOUT_MS,
+  MAX_OPERATION_DURATION_MS,
+  MAX_SUMMARY_BATCH_BYTES,
+  MAX_SUMMARY_BATCH_ITEMS,
+  OperationSummaryBatcher,
+  activeOperationContext,
+  buildOperationSummary,
+  isOperationSummariesEnabled,
+  withOperationContext,
+  type OperationContextHint,
+  type OperationSummariesEnableOptions,
+  type OperationSummary,
+  type OperationSummaryBatcherOptions,
+  type OperationSummaryClient,
+  type OperationSummaryInput,
+  type OperationSummaryOutcome,
+  type OperationSummaryPhase,
+  type OperationSummaryPhaseDurations,
+  type OperationSummarySetupCache,
+} from "./operation-summaries";
 
 /** Maximum serialized byte length Beachside Cloud accepts for a state record payload (64 KiB). */
 export const MAX_STATE_RECORD_BYTES = 64 * 1024;
@@ -1061,6 +1086,52 @@ export class StateClient {
       async (response) => TraceIngestToken.parse(await response.json()),
       options,
     );
+  }
+
+  /**
+   * Fire-and-forget batch post of completed operation summaries (`POST /api/orgs/:org/operations`).
+   * Single attempt only (never retries); never throws.
+   */
+  async postOperations(
+    operations: readonly OperationSummary[],
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  ): Promise<boolean> {
+    if (operations.length === 0) return true;
+
+    const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_SUMMARY_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(timeoutMs);
+
+    const signals = [timeout];
+
+    if (this.options.signal) signals.push(this.options.signal);
+
+    if (options.signal) signals.push(options.signal);
+
+    const effectiveSignal = signals.length === 1 ? timeout : AbortSignal.any(signals);
+
+    try {
+      const address = new URL(await this.orgPath("/operations", effectiveSignal), this.options.url);
+      const token = await this.bearer(effectiveSignal);
+
+      const response = await (this.options.fetch ?? fetch)(address, {
+        method: "POST",
+        headers: {
+          accept: "application/json",
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          ...(this.options.userAgent && { "user-agent": this.options.userAgent }),
+        },
+        body: JSON.stringify({ operations }),
+        signal: effectiveSignal,
+        redirect: "error",
+      });
+
+      await response.body?.cancel?.().catch(() => undefined);
+
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 
   async list(
