@@ -1623,7 +1623,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         /* Analytics cannot affect the command result. */
       }
 
-      if (!out.json && out.trace)
+      if (!out.json && out.trace && (!command.remoteExit || io.stderrTerminal === true))
         io.streams.stderr(redact(`trace: ${out.trace.traceUrl ?? out.trace.traceId}\n`));
 
       if (!out.json && io.stderrTerminal === true && updateState.notice)
