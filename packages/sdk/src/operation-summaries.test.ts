@@ -1,4 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { trace } from "@opentelemetry/api";
 import {
   InMemorySpanExporter,
@@ -11,11 +14,13 @@ import { Beachside, Image } from "./index";
 import {
   DEFAULT_SUMMARY_FLUSH_COUNT,
   DEFAULT_SUMMARY_FLUSH_INTERVAL_MS,
+  MAX_OPERATION_DURATION_MS,
   MAX_SUMMARY_BATCH_BYTES,
   MAX_SUMMARY_BATCH_ITEMS,
   OperationSummaryBatcher,
   buildOperationSummary,
   isOperationSummariesEnabled,
+  sanitizeRegion,
   withOperationContext,
   type OperationSummary,
 } from "./operation-summaries";
@@ -300,6 +305,56 @@ test("buildOperationSummary enforces bounded allowlists and strips sensitive val
   expect(execSummary.memoryMiB).toBe(4096);
   expect(execSummary.sandbox).toBe("sbx_0123456789abcdefghij");
   expect(execSummary.client).toEqual({ kind: "cli", version: "0.32.3" });
+
+  // Tightened region validation rejects spaces, paths, query strings, leading punctuation, and >64 chars
+  for (const invalidRegion of [
+    "us east 1",
+    "us-east-1/extra",
+    "us-east-1?foo=bar",
+    "region=us-east-1",
+    "-us-east-1",
+    ".us-east-1",
+    "a".repeat(65),
+  ]) {
+    expect(sanitizeRegion(invalidRegion)).toBeUndefined();
+    expect(
+      buildOperationSummary({
+        name: "beachside.exec",
+        provider: "e2b",
+        region: invalidRegion,
+        outcome: "success",
+        durationMs: 1,
+      }).region,
+    ).toBeUndefined();
+  }
+
+  for (const validRegion of ["us-east-1", "eu_west.1", "iad", "a".repeat(64)]) {
+    expect(sanitizeRegion(validRegion)).toBe(validRegion);
+  }
+
+  // Clamps durationMs and phase durations to 24h (86_400_000 ms)
+  const clamped = buildOperationSummary({
+    at: "not-a-valid-timestamp",
+    name: "beachside.exec",
+    provider: "e2b",
+    outcome: "success",
+    durationMs: MAX_OPERATION_DURATION_MS + 123_456,
+    phases: {
+      prepare: MAX_OPERATION_DURATION_MS + 1,
+      submit: MAX_OPERATION_DURATION_MS + 50,
+      wait: MAX_OPERATION_DURATION_MS * 2,
+      observe: MAX_OPERATION_DURATION_MS + 999,
+    },
+  });
+
+  expect(clamped.durationMs).toBe(MAX_OPERATION_DURATION_MS);
+  expect(clamped.phases).toEqual({
+    prepare: MAX_OPERATION_DURATION_MS,
+    submit: MAX_OPERATION_DURATION_MS,
+    wait: MAX_OPERATION_DURATION_MS,
+    observe: MAX_OPERATION_DURATION_MS,
+  });
+  expect(Number.isNaN(Date.parse(clamped.at))).toBe(false);
 });
 
 test("OperationSummaryBatcher defaults match spec (100 items, 10s interval, 500 max, 256 KiB)", () => {
@@ -447,6 +502,79 @@ test("OperationSummaryBatcher is fire-and-forget: never retries, never throws, a
   expect(performance.now() - start).toBeLessThan(300);
 });
 
+test("OperationSummaryBatcher flushBounded abort drops remaining batches and dispose launches zero new fetches", async () => {
+  // Case 1: send rejects when signal aborts, with >1 batch queued (exceeds maxBatchBytes)
+  let sendCalls = 0;
+
+  const multiBatcher = new OperationSummaryBatcher({
+    flushCount: 500,
+    flushIntervalMs: 60_000,
+    maxBatchBytes: 1024,
+    send: (_ops, opts) => {
+      sendCalls++;
+
+      return new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    },
+  });
+
+  for (let i = 0; i < 20; i++) {
+    multiBatcher.record({
+      name: "beachside.sandbox.create",
+      type: "create",
+      provider: "e2b",
+      region: "us-east-1",
+      outcome: "success",
+      durationMs: 10 + i,
+      sandbox: "sbx_0123456789abcdefghij",
+    });
+  }
+
+  expect(multiBatcher.pendingCount).toBe(20);
+  await multiBatcher.flushBounded(50);
+  multiBatcher.dispose();
+
+  // Give microtasks/timers a chance to fire if anything wrongly re-entered flush()
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  expect(sendCalls).toBe(1);
+  expect(multiBatcher.pendingCount).toBe(0);
+
+  // Case 2: send ignores abort signal (never settles), with >1 batch queued
+  let hangingCalls = 0;
+
+  const hangingBatcher = new OperationSummaryBatcher({
+    flushCount: 500,
+    flushIntervalMs: 60_000,
+    maxBatchBytes: 1024,
+    send: () => {
+      hangingCalls++;
+
+      return new Promise(() => {});
+    },
+  });
+
+  for (let i = 0; i < 20; i++) {
+    hangingBatcher.record({
+      name: "beachside.sandbox.create",
+      type: "create",
+      provider: "e2b",
+      region: "us-east-1",
+      outcome: "success",
+      durationMs: 10 + i,
+      sandbox: "sbx_0123456789abcdefghij",
+    });
+  }
+
+  await hangingBatcher.flushBounded(50);
+  hangingBatcher.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  expect(hangingCalls).toBe(1);
+  expect(hangingBatcher.pendingCount).toBe(0);
+});
+
 test("isOperationSummariesEnabled honors cloud options and env vars", () => {
   expect(isOperationSummariesEnabled(undefined, {})).toBe(true);
   expect(isOperationSummariesEnabled(true, {})).toBe(true);
@@ -462,6 +590,28 @@ test("isOperationSummariesEnabled honors cloud options and env vars", () => {
   expect(
     isOperationSummariesEnabled({ operations: true }, { BEACHSIDE_CLOUD_REPORTING: "0" }),
   ).toBe(false);
+  expect(isOperationSummariesEnabled(undefined, {}, { configOperations: false })).toBe(false);
+  expect(
+    isOperationSummariesEnabled(
+      undefined,
+      { BEACHSIDE_CLOUD_OPERATIONS: "0" },
+      { configOperations: true },
+    ),
+  ).toBe(false);
+  expect(
+    isOperationSummariesEnabled(
+      undefined,
+      { BEACHSIDE_CLOUD_OPERATIONS: "1" },
+      { configOperations: false },
+    ),
+  ).toBe(true);
+  expect(
+    isOperationSummariesEnabled(
+      { operations: true },
+      { BEACHSIDE_CLOUD_OPERATIONS: "0" },
+      { configOperations: false },
+    ),
+  ).toBe(true);
 });
 
 test("SDK emits bounded operation summaries and span metadata end-to-end, including with BYO OTel and BEACHSIDE_TRACES=0", async () => {
@@ -775,4 +925,71 @@ test("POST /operations failures never block, retry, or fail SDK calls", async ()
 
   // Exactly 1 POST for the flushed batch (no retries on 500)
   expect(stub.operationPosts).toHaveLength(1);
+});
+
+test("SDK honors cloud.operations: false from beachside.json when using CLI login session, and lets BEACHSIDE_CLOUD_OPERATIONS override it", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "beachside-sdk-cli-ops-"));
+  const configPath = join(dir, "beachside.json");
+
+  try {
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        cloud: {
+          url: "https://cloud.example.test",
+          token: "bst_cli_session_token",
+          org: "org_summary_test",
+          operations: false,
+        },
+      }),
+    );
+
+    setEnv({
+      BEACHSIDE_CONFIG: configPath,
+      BEACHSIDE_TOKEN: undefined,
+      BEACHSIDE_ORG: undefined,
+      BEACHSIDE_CLOUD_URL: undefined,
+      BEACHSIDE_CLOUD_OPERATIONS: undefined,
+      CI: undefined,
+      GITHUB_ACTIONS: undefined,
+      ACTIONS_ID_TOKEN_REQUEST_URL: undefined,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: undefined,
+    });
+
+    const stub1 = createCloudStub();
+
+    const client1 = await Beachside.connect({
+      adapter: makeTestAdapter({ name: "e2b" }),
+      config: {},
+      credentials: {},
+      cloud: { fetch: stub1.fetchStub },
+    });
+
+    const box1 = await client1.sandboxes.create({ environment: Image.oci("node:22") });
+    await box1.destroy();
+    await client1.close();
+
+    expect(stub1.stateWrites.length).toBeGreaterThan(0);
+    expect(stub1.operationPosts).toHaveLength(0);
+
+    // BEACHSIDE_CLOUD_OPERATIONS=1 overrides beachside.json cloud.operations: false
+    setEnv({ BEACHSIDE_CLOUD_OPERATIONS: "1" });
+    const stub2 = createCloudStub();
+
+    const client2 = await Beachside.connect({
+      adapter: makeTestAdapter({ name: "e2b" }),
+      config: {},
+      credentials: {},
+      cloud: { fetch: stub2.fetchStub },
+    });
+
+    const box2 = await client2.sandboxes.create({ environment: Image.oci("node:22") });
+    await box2.destroy();
+    await client2.close();
+
+    expect(stub2.stateWrites.length).toBeGreaterThan(0);
+    expect(stub2.operationPosts.length).toBeGreaterThan(0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -4775,7 +4775,14 @@ export async function connectDirect<
   if (sync && defaultUsage) sync.requested = defaultUsage;
 
   const summariesEnabled =
-    sync !== null && isOperationSummariesEnabled(connectOptions.cloud, processEnv);
+    sync !== null &&
+    isOperationSummariesEnabled(
+      connectOptions.cloud,
+      processEnv,
+      cliSession?.operations !== undefined
+        ? { configOperations: cliSession.operations }
+        : undefined,
+    );
 
   const injectedSummaryBatcher = summariesEnabled ? cloudOption?.operationSummaries : undefined;
 

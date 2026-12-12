@@ -11,11 +11,12 @@ import {
   type SandboxReference,
 } from "@beachside/adapter";
 import { Beachside, BeachsideError, Image, SandboxCleanupError, diagnosticContext } from "./index";
-import { cloudSync, readCliCloudSession } from "./cloud-sync";
+import { CloudSync, cloudSync, readCliCloudSession } from "./cloud-sync";
 import {
   BuiltInTracer,
   StateClient,
   StateRecordPayload,
+  createGitHubOidcTokenProvider,
   fleetStatus,
   observedReference,
   sandboxUsage,
@@ -2578,4 +2579,53 @@ test("BuiltInTracer retries isOrgTracingEnabled after transient failure instead 
   await tracer.flush();
   expect(exportedBatches).toBe(1);
   tracer.dispose();
+});
+
+test("CloudSync.postOperations skips silently while implicit OIDC is pending", async () => {
+  let fetchCalls = 0;
+
+  const spyFetch: typeof fetch = Object.assign(
+    async () => {
+      fetchCalls++;
+
+      return new Response(null, { status: 202 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const oidcProvider = createGitHubOidcTokenProvider({
+    url: "https://cloud.beachsidecompute.com",
+    env: {
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.github.test/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "gh-req-token",
+    },
+    fetch: spyFetch,
+  });
+
+  const client = new StateClient({
+    url: "https://cloud.beachsidecompute.com",
+    findOrg: async () => (await oidcProvider.exchange()).org.id,
+    token: async () => (await oidcProvider.exchange()).token,
+    fetch: spyFetch,
+    retry: { attempts: 1 },
+  });
+
+  const sync = new CloudSync(client, "fake", { provider: oidcProvider, explicit: false });
+
+  const posted = await sync.postOperations([
+    {
+      at: "2026-12-12T00:00:00.000Z",
+      name: "beachside.connect",
+      type: "connect",
+      mode: "direct",
+      provider: "custom",
+      outcome: "success",
+      durationMs: 1,
+      phases: {},
+      client: { kind: "sdk", version: "0.0.0" },
+    },
+  ]);
+
+  expect(posted).toBe(false);
+  expect(fetchCalls).toBe(0);
 });

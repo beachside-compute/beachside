@@ -68,6 +68,7 @@ export const MAX_SUMMARY_BATCH_ITEMS = 500;
 export const MAX_SUMMARY_BATCH_BYTES = 256 * 1024;
 export const MAX_SUMMARY_QUEUE_SIZE = 2048;
 export const DEFAULT_SUMMARY_TIMEOUT_MS = 5000;
+export const MAX_OPERATION_DURATION_MS = 86_400_000;
 
 export const ALLOWED_ERROR_CODES: ReadonlySet<string> = new Set([
   "CREDENTIAL_REVOCATION_FAILED",
@@ -222,7 +223,7 @@ const ALLOWED_OUTCOMES: ReadonlySet<OperationSummaryOutcome> = new Set([
 ]);
 
 const CLOUD_SANDBOX_ID_PATTERN = /^sbx_[0-9a-zA-Z_-]{16,32}$/;
-const REGION_PATTERN = /^[ -~]{1,128}$/;
+const REGION_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VERSION_PATTERN = /^[A-Za-z0-9._+-]{1,64}$/;
 
 const MAX_VCPUS = 4096;
@@ -253,7 +254,7 @@ export function sanitizeRegion(value: string | undefined): string | undefined {
   if (!value) return undefined;
   const trimmed = value.trim();
 
-  if (!trimmed || trimmed.includes("://") || !REGION_PATTERN.test(trimmed)) return undefined;
+  if (!trimmed || !REGION_PATTERN.test(trimmed)) return undefined;
 
   return trimmed;
 }
@@ -287,7 +288,7 @@ export function sanitizeCloudSandboxId(value: string | undefined): string | unde
 function roundMs(value: number): number {
   if (!Number.isFinite(value) || value < 0) return 0;
 
-  return Math.round(value * 100) / 100;
+  return Math.min(MAX_OPERATION_DURATION_MS, Math.round(value * 100) / 100);
 }
 
 function sanitizeClient(client: OperationSummaryClient | undefined): OperationSummaryClient {
@@ -353,8 +354,13 @@ export function buildOperationSummary(input: OperationSummaryInput): OperationSu
 
   const setupCache = allowSetupCache ? sanitizeSetupCache(input.setupCache) : undefined;
 
+  const at =
+    input.at !== undefined && !Number.isNaN(Date.parse(input.at))
+      ? input.at
+      : new Date().toISOString();
+
   return {
-    at: input.at ?? new Date().toISOString(),
+    at,
     name,
     type,
     mode,
@@ -379,14 +385,21 @@ function readProcessEnv(): Record<string, string | undefined> {
   );
 }
 
+export type OperationSummariesEnableOptions = {
+  /** Fallback from local `beachside.json` (`cloud.operations`); overridden by env and explicit SDK options. */
+  configOperations?: boolean;
+};
+
 /**
  * Whether operation summaries are enabled for a Cloud-connected client.
- * Defaults to ON when connected to Cloud; disabled by `cloud: false`, `BEACHSIDE_CLOUD_REPORTING=0`,
- * `cloud.operations: false`, or `BEACHSIDE_CLOUD_OPERATIONS=0` (unless overridden by `cloud.operations: true`).
+ * Defaults to ON when connected to Cloud; disabled by `cloud: false` or `BEACHSIDE_CLOUD_REPORTING=0`.
+ * Precedence: explicit SDK option (`cloud.operations`) > `BEACHSIDE_CLOUD_OPERATIONS` env >
+ * `beachside.json` `cloud.operations` (`options.configOperations`) > default `true`.
  */
 export function isOperationSummariesEnabled(
   cloud: boolean | { operations?: boolean } | undefined,
   env: Readonly<Record<string, string | undefined>> = readProcessEnv(),
+  options?: OperationSummariesEnableOptions,
 ): boolean {
   if (cloud === false) return false;
 
@@ -394,11 +407,13 @@ export function isOperationSummariesEnabled(
 
   const explicit = cloud === undefined || cloud === true ? undefined : cloud.operations;
 
-  if (explicit === false) return false;
+  if (explicit !== undefined) return explicit;
 
-  if (explicit === true) return true;
+  const envValue = parseTraceEnvValue(env.BEACHSIDE_CLOUD_OPERATIONS);
 
-  if (parseTraceEnvValue(env.BEACHSIDE_CLOUD_OPERATIONS) === false) return false;
+  if (envValue !== undefined) return envValue;
+
+  if (options?.configOperations !== undefined) return options.configOperations;
 
   return true;
 }
@@ -553,8 +568,16 @@ export class OperationSummaryBatcher {
     }
 
     const work = this.drain().then(
-      () => {
+      (aborted) => {
         this.inFlight = undefined;
+
+        if (aborted) {
+          this.pendingFlush = false;
+          this.queue.length = 0;
+          untrackPendingBatcher(this);
+
+          return;
+        }
 
         if (this.pendingFlush || this.queue.length >= this.flushCount) {
           this.pendingFlush = false;
@@ -589,7 +612,10 @@ export class OperationSummaryBatcher {
     const timeout = new Promise<void>((resolve) => {
       timer = setTimeout(
         () => {
+          this.pendingFlush = false;
+          this.queue.length = 0;
           this.inFlightController?.abort();
+          untrackPendingBatcher(this);
           resolve();
         },
         Math.max(0, maxWaitMs),
@@ -662,7 +688,7 @@ export class OperationSummaryBatcher {
     return batch;
   }
 
-  private async drain(): Promise<void> {
+  private async drain(): Promise<boolean> {
     while (this.queue.length > 0) {
       const batch = this.takeBatch();
 
@@ -679,7 +705,9 @@ export class OperationSummaryBatcher {
         if (this.inFlightController === controller) this.inFlightController = undefined;
       }
 
-      if (controller.signal.aborted) break;
+      if (controller.signal.aborted) return true;
     }
+
+    return false;
   }
 }

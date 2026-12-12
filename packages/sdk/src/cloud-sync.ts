@@ -196,6 +196,7 @@ const StoredCliConfig = z.looseObject({
       token: z.string().min(1),
       org: z.string().min(1).optional(),
       reporting: z.boolean().optional(),
+      operations: z.boolean().optional(),
     })
     .optional(),
 });
@@ -206,6 +207,7 @@ export type CliCloudSession = {
   token: string;
   org: string;
   trace?: boolean;
+  operations?: boolean;
 };
 
 const warnedCliSessionRefs = new Set<string>();
@@ -389,6 +391,7 @@ export async function readCliCloudSession(
     token: resolvedToken,
     org: stored.org,
     ...(parsed.data.trace !== undefined && { trace: parsed.data.trace }),
+    ...(stored.operations !== undefined && { operations: stored.operations }),
   };
 }
 
@@ -992,12 +995,12 @@ export class CloudSync {
     return { record: updated.record, version: updated.version };
   }
 
-  /** Fire-and-forget post of operation summaries; skips silently when implicit OIDC is disabled. */
+  /** Fire-and-forget post of operation summaries; skips silently unless implicit OIDC is active. */
   async postOperations(
     operations: readonly OperationSummary[],
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<boolean> {
-    if (this.oidcState === "disabled") return false;
+    if (this.oidcState !== "active") return false;
 
     return this.client.postOperations(operations, options);
   }

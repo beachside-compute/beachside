@@ -320,6 +320,30 @@ test("cloud.operations: false in beachside.json disables CLI operation summaries
   expect(operationPosts).toHaveLength(0);
 });
 
+test("BEACHSIDE_CLOUD_OPERATIONS=0 overrides cloud.operations: true in beachside.json", async () => {
+  const configPath = await writeConfig({
+    cloud: {
+      url: cloud.url.origin,
+      token: orgToken,
+      org: "org_cli_ops",
+      operations: true,
+    },
+  });
+
+  const created = await runCli(
+    ["create", "--name", "ops-env-override", "--prepared", "fake-starter"],
+    configPath,
+    {
+      BEACHSIDE_TOKEN: undefined,
+      BEACHSIDE_CLOUD_OPERATIONS: "0",
+    },
+  );
+
+  expect(created.exitCode).toBe(0);
+  expect(stateWrites).toBeGreaterThan(0);
+  expect(operationPosts).toHaveLength(0);
+});
+
 test("slow /operations endpoint does not hang CLI exit", async () => {
   const configPath = await writeConfig();
   operationsDelayMs = 4000;
