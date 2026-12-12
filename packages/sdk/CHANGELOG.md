@@ -1,5 +1,11 @@
 # beachside
 
+## 0.31.0
+
+### Minor Changes
+
+- [#434](https://github.com/beachside-compute/beachside/pull/434) [`6e6aead`](https://github.com/beachside-compute/beachside/commit/6e6aead18d59d99ee39729d406c20f446d99ac3a) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Signed-in CLIs and SDK processes with a `BEACHSIDE_TOKEN` now report how long each sandbox operation took and how it ended to Beachside Cloud (no commands, file names or output). Turn it off with `BEACHSIDE_CLOUD_OPERATIONS=0` or `cloud.operations: false`.
+
 ## 0.30.1
 
 ### Patch Changes
