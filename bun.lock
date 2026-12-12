@@ -89,7 +89,7 @@
     },
     "packages/cli": {
       "name": "@beachside/cli",
-      "version": "0.32.3",
+      "version": "0.32.4",
       "bin": {
         "beachside": "./dist/main.js",
       },
@@ -273,7 +273,7 @@
     },
     "packages/sdk": {
       "name": "beachside",
-      "version": "0.30.0",
+      "version": "0.30.1",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
         "@opentelemetry/api": "1.10.0",
