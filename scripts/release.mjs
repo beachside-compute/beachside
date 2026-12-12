@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -365,19 +365,60 @@ function registryTags(name) {
   throw new Error(`Cannot check npm dist-tags for ${name}: ${result.stderr}`);
 }
 
+function runAsync(command, args) {
+  return new Promise((resolveRun, rejectRun) => {
+    const child = spawn(command, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    const stdout = [];
+    const stderr = [];
+
+    child.stdout.on("data", (chunk) => stdout.push(chunk));
+    child.stderr.on("data", (chunk) => stderr.push(chunk));
+    child.on("error", rejectRun);
+    child.on("close", (status) =>
+      resolveRun({
+        status,
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8"),
+      }),
+    );
+  });
+}
+
+async function registryIntegrityAsync(name, version) {
+  const result = await runAsync("npm", ["view", `${name}@${version}`, "dist.integrity", "--json"]);
+
+  if (result.status === 0) return JSON.parse(result.stdout.trim());
+
+  if (/E404/.test(result.stderr)) return null;
+  throw new Error(`Cannot check registry state for ${name}@${version}: ${result.stderr}`);
+}
+
+async function registryTagsAsync(name) {
+  const result = await runAsync("npm", ["view", name, "dist-tags", "--json"]);
+
+  if (result.status === 0) return JSON.parse(result.stdout.trim());
+
+  if (/E404/.test(result.stderr)) return {};
+  throw new Error(`Cannot check npm dist-tags for ${name}: ${result.stderr}`);
+}
+
 // npm reads lag publishes by minutes, so wait for the whole batch against one deadline.
 async function verifyRegistry(items) {
   const pending = new Set(items);
   const deadline = Date.now() + 10 * 60 * 1000;
 
   while (true) {
-    for (const item of pending) {
-      if (
-        registryIntegrity(item.name, item.version) === item.integrity &&
-        registryTags(item.name)[item.npmTag] === item.version
-      )
-        pending.delete(item);
-    }
+    await Promise.all(
+      [...pending].map(async (item) => {
+        const [integrity, tags] = await Promise.all([
+          registryIntegrityAsync(item.name, item.version),
+          registryTagsAsync(item.name),
+        ]);
+
+        if (integrity === item.integrity && tags[item.npmTag] === item.version)
+          pending.delete(item);
+      }),
+    );
 
     if (!pending.size) return;
 

@@ -4,10 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Json } from "@beachside/adapter";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
+import { runCli, type CliResult } from "./run-cli";
 
 const token = "local-test-token-setup";
-
-const main = join(import.meta.dir, "..", "src", "main.ts");
 
 const fixture = join(import.meta.dir, "fake-adapter.ts");
 
@@ -67,14 +66,14 @@ async function writeConfig(extra: Record<string, Json>) {
   );
 }
 
-type Result = { code: number; stdout: string; stderr: string };
+type Result = CliResult;
 
 async function cli(args: string[], extraEnv: Record<string, string> = {}): Promise<Result> {
   // The fake has no default image, so new sandboxes start from its prepared starter.
   const [command, ...rest] = args;
   const image = command === "create" || command === "run" ? ["--prepared", "fake-starter"] : [];
 
-  const child = Bun.spawn(["bun", main, command!, ...image, ...rest], {
+  return runCli([command!, ...image, ...rest], {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
@@ -87,18 +86,7 @@ async function cli(args: string[], extraEnv: Record<string, string> = {}): Promi
       BEACHSIDE_FAKE_HOMES: join(dir, "homes"),
       ...extraEnv,
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-
-  return { code, stdout, stderr };
 }
 
 function envelope(result: Result) {

@@ -8,15 +8,20 @@ permissions:
   contents: read
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 jobs:
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       full: ${{ steps.scope.outputs.full }}
       docs: ${{ steps.scope.outputs.docs }}
       tests: ${{ steps.scope.outputs.tests }}
+      reused: ${{ steps.pr.outputs.verified || 'false' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,13 +31,22 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bash .github/scripts/ci-scope.sh
+      - name: Look for passing PR verification of this tree
+        id: pr
+        if: github.event_name == 'push' && steps.scope.outputs.full == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/find-pr-verification.sh
   quality:
+    needs: scope
+    if: needs.scope.outputs.reused != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - run: bash .github/scripts/test-find-pr-verification.sh
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
@@ -51,7 +65,7 @@ jobs:
         run: bun scripts/check-pr-changeset.mjs
   build:
     needs: scope
-    if: needs.scope.outputs.full == 'true'
+    if: needs.scope.outputs.full == 'true' && needs.scope.outputs.reused != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -122,7 +136,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
   typecheck:
-    needs: build
+    needs: [scope, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -137,7 +151,11 @@ jobs:
           path: ${{ runner.temp }}
       - name: Restore this run's build outputs
         run: tar -xzf "$RUNNER_TEMP/beachside-build.tar.gz"
-      - run: bun run check:built
+      # When the docs job runs in parallel, it already executes `apps/docs check`.
+      - if: needs.scope.outputs.docs == 'true'
+        run: bun scripts/run-workspace-tasks.mjs check --skip-docs
+      - if: needs.scope.outputs.docs != 'true'
+        run: bun run check:built
   offline:
     needs: [scope, build]
     runs-on: ubuntu-latest
@@ -221,7 +239,7 @@ jobs:
         run: bun run release:fixture
   docs:
     needs: [scope, build]
-    if: always() && needs.scope.result == 'success' && needs.scope.outputs.docs == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: always() && needs.scope.result == 'success' && needs.scope.outputs.reused != 'true' && needs.scope.outputs.docs == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -252,7 +270,7 @@ jobs:
     if: ${{ always() && !(cancelled() && github.event_name != 'pull_request') }}
     needs: [scope, quality, build, typecheck, offline, packed, release, docs]
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 2
     steps:
       - name: Require selected validation jobs
         env:
@@ -260,22 +278,66 @@ jobs:
         run: |
           echo "$RESULTS" | jq -e '
             .scope.result == "success" and
-            .quality.result == "success" and
-            (if .scope.outputs.docs == "true" then .docs.result == "success"
-             elif .scope.outputs.docs == "false" then .docs.result == "skipped"
-             else false end) and
-            (if .scope.outputs.full == "false" then
-              .build.result == "skipped" and .typecheck.result == "skipped" and
-              .offline.result == "skipped" and .packed.result == "skipped" and
-              .release.result == "skipped"
-            elif .scope.outputs.full == "true" then
-              .build.result == "success" and .typecheck.result == "success" and
-              .offline.result == "success" and
-              (if .build.outputs.packed == "false" then .packed.result == "skipped"
-               elif .build.outputs.packed == "true" then .packed.result == "success"
+            (if .scope.outputs.reused == "true" then
+              .quality.result == "skipped" and .build.result == "skipped" and
+              .typecheck.result == "skipped" and .offline.result == "skipped" and
+              .packed.result == "skipped" and .release.result == "skipped" and
+              .docs.result == "skipped"
+            else
+              .quality.result == "success" and
+              (if .scope.outputs.docs == "true" then .docs.result == "success"
+               elif .scope.outputs.docs == "false" then .docs.result == "skipped"
                else false end) and
-              (if .build.outputs.release == "false" then .release.result == "skipped"
-               elif .build.outputs.release == "true" then .release.result == "success"
-               else false end)
-            else false end)
+              (if .scope.outputs.full == "false" then
+                .build.result == "skipped" and .typecheck.result == "skipped" and
+                .offline.result == "skipped" and .packed.result == "skipped" and
+                .release.result == "skipped"
+              elif .scope.outputs.full == "true" then
+                .build.result == "success" and .typecheck.result == "success" and
+                .offline.result == "success" and
+                (if .build.outputs.packed == "false" then .packed.result == "skipped"
+                 elif .build.outputs.packed == "true" then .packed.result == "success"
+                 else false end) and
+                (if .build.outputs.release == "false" then .release.result == "skipped"
+                 elif .build.outputs.release == "true" then .release.result == "success"
+                 else false end)
+              else false end)
+            end)
           '
+      - uses: actions/checkout@v7
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          needs.scope.outputs.full == 'true' &&
+          needs.scope.outputs.docs == 'true' &&
+          needs.scope.outputs.tests == 'all'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Record the tree that passed verification
+        id: tree
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          needs.scope.outputs.full == 'true' &&
+          needs.scope.outputs.docs == 'true' &&
+          needs.scope.outputs.tests == 'all'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD --
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "sha=$tree" >> "$GITHUB_OUTPUT"
+          echo "$tree" > "$RUNNER_TEMP/verified-tree"
+      - name: Publish the verified tree
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          needs.scope.outputs.full == 'true' &&
+          needs.scope.outputs.docs == 'true' &&
+          needs.scope.outputs.tests == 'all'
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-tree-${{ github.run_attempt }}-${{ steps.tree.outputs.sha }}
+          path: ${{ runner.temp }}/verified-tree
+          if-no-files-found: error
+          retention-days: 30

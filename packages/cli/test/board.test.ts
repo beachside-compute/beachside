@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { startFakeProviderServer } from "@beachside-internal/provider-fake/server";
 import { beachbarArguments } from "../src/board";
 import { boardToken, startFakeBoard, tokenId } from "./fake-board";
+import { runCli } from "./run-cli";
 
 const token = "local-test-token-12345";
-const main = join(import.meta.dir, "..", "src", "main.ts");
 const fixture = join(import.meta.dir, "fake-adapter.ts");
 
 let root: string;
@@ -71,7 +71,7 @@ beforeEach(async () => {
 });
 
 async function cli(args: string[], env: Record<string, string> = {}, input?: string) {
-  const child = Bun.spawn(["bun", main, ...args], {
+  const { code, stdout, stderr } = await runCli(args, {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
@@ -85,16 +85,8 @@ async function cli(args: string[], env: Record<string, string> = {}, input?: str
       NO_PROXY: "127.0.0.1,localhost",
       ...env,
     },
-    stdin: input === undefined ? "ignore" : new Blob([input]),
-    stdout: "pipe",
-    stderr: "pipe",
+    stdin: input,
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
 
   // The board token never reaches the terminal.
   expect(stdout).not.toContain(boardToken);

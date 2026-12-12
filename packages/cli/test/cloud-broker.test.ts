@@ -7,6 +7,7 @@ import { revokeRecordedGrant } from "../src/broker";
 import { Output } from "../src/output";
 import { Session } from "../src/session";
 import type { SandboxRecord } from "../src/store";
+import { runCli } from "./run-cli";
 
 const providerToken = "local-test-token-12345";
 const cloudSessionToken = "cloud-session-token-0123456789abcdef";
@@ -17,7 +18,6 @@ const hostedJwtA = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEiLCJ0ZW5hbnQiOiJhIn0
 const hostedJwtB = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEiLCJ0ZW5hbnQiOiJiIn0.sig-org-b-secret";
 const grantToken = `bsg_${"b".repeat(64)}`;
 const grantId = "de07c688-48d2-4073-bb20-c6e5c2893f19";
-const main = join(import.meta.dir, "..", "src", "main.ts");
 const fixture = join(import.meta.dir, "fake-adapter.ts");
 
 let root: string;
@@ -307,7 +307,7 @@ function signedInConfig(org = "org_alpha") {
 }
 
 async function cli(args: string[], env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", main, ...args], {
+  const { code, stdout, stderr } = await runCli(args, {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
@@ -321,16 +321,7 @@ async function cli(args: string[], env: Record<string, string> = {}) {
       NO_PROXY: "127.0.0.1,localhost",
       ...env,
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
 
   // Neither Cloud session tokens, workflow tokens, minted broker JWTs, issuer keys nor grant tokens leak.
   for (const secret of [

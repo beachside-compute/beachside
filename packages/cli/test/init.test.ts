@@ -29,10 +29,9 @@ import { descriptor } from "../src/providers";
 import { PromptCancelled, runWizard, type Choice, type Prompter } from "../src/init-wizard";
 import { Output } from "../src/output";
 import { Session } from "../src/session";
+import { runCli } from "./run-cli";
 
 const token = "init-test-token-12345";
-
-const main = join(import.meta.dir, "..", "src", "main.ts");
 
 const fixture = join(import.meta.dir, "init-adapter.ts");
 
@@ -119,21 +118,11 @@ function baseEnv(extra: Record<string, string> = {}) {
 }
 
 async function cli(args: string[], env: Record<string, string> = {}, stdin?: string) {
-  const child = Bun.spawn(["bun", main, ...args], {
+  return runCli(args, {
     cwd: dir,
     env: baseEnv(env),
-    stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
-    stdout: "pipe",
-    stderr: "pipe",
+    stdin,
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-
-  return { code, stdout, stderr };
 }
 
 const fake = ["init", "--module", fixture, "--export", "initable", "--profile", "fk"];

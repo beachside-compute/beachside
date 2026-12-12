@@ -10,11 +10,11 @@ import { cloudStateClient } from "../src/cloud-state";
 import { Output } from "../src/output";
 import { Session } from "../src/session";
 import { z } from "zod";
+import { runCli } from "./run-cli";
 
-// Failing cloud calls wait out the retry backoff in each CLI process.
+// Failing cloud calls wait out the retry backoff in each CLI run.
 setDefaultTimeout(30_000);
 
-const main = join(import.meta.dir, "..", "src", "main.ts");
 const fixture = join(import.meta.dir, "fake-adapter.ts");
 const providerToken = "local-test-token-12345";
 const sessionToken = "cloud-session-token-0123456789abcdef";
@@ -360,7 +360,7 @@ async function writeConfig(options: {
 }
 
 async function cli(args: string[], env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", main, ...args], {
+  const { code, stdout, stderr } = await runCli(args, {
     cwd: dir,
     env: {
       PATH: process.env.PATH ?? "",
@@ -373,16 +373,7 @@ async function cli(args: string[], env: Record<string, string> = {}) {
       NO_PROXY: "127.0.0.1,localhost",
       ...env,
     },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
   });
-
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
 
   expect(stdout + stderr).not.toContain(sessionToken);
   expect(stdout + stderr).not.toContain(workflowToken);

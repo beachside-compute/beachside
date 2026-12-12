@@ -16,16 +16,35 @@ import { AdapterImage } from "beachside";
 import { createFakeAdapter } from "@beachside-internal/provider-fake";
 import { z } from "zod";
 
-const url = process.env.BEACHSIDE_FAKE_URL;
+function fakeCredentials() {
+  const url = process.env.BEACHSIDE_FAKE_URL;
+  const token = process.env.BEACHSIDE_FAKE_TOKEN;
 
-const token = process.env.BEACHSIDE_FAKE_TOKEN;
+  if (!url || !token) throw new Error("BEACHSIDE_FAKE_URL and BEACHSIDE_FAKE_TOKEN are required");
 
-if (!url || !token) throw new Error("BEACHSIDE_FAKE_URL and BEACHSIDE_FAKE_TOKEN are required");
+  return { url, token };
+}
 
-const definition = createFakeAdapter({ url, token });
+function baseDefinition() {
+  return createFakeAdapter(fakeCredentials());
+}
+
+function deferredFake(factory: () => ReturnType<typeof createFakeAdapter>) {
+  return bindAdapter(
+    defineAdapter({
+      name: "fake",
+      displayName: "Fake test provider",
+      config: z.strictObject({}),
+      credentials: z.strictObject({}),
+      connect: ({ host }) => factory().connect({ config: {}, credentials: {}, host }),
+    }),
+    {},
+    {},
+  );
+}
 
 /** A bound fake adapter so CLI processes in tests reach the test's fake provider server. */
-export const fake = bindAdapter(definition, {}, {});
+export const fake = deferredFake(baseDefinition);
 
 /** The fake adapter behind a token credential, to prove how the CLI resolves credentials. */
 export const guarded = defineAdapter({
@@ -34,9 +53,11 @@ export const guarded = defineAdapter({
   config: z.strictObject({}),
   credentials: z.strictObject({ token: z.string() }),
   async connect({ credentials, host }) {
+    const { token } = fakeCredentials();
+
     if (credentials.token !== token) throw new Error(`wrong token ${credentials.token}`);
 
-    return definition.connect({ config: {}, credentials: {}, host });
+    return baseDefinition().connect({ config: {}, credentials: {}, host });
   },
 });
 
@@ -48,7 +69,7 @@ export const withoutCreateEnv = bindAdapter(
     config: z.strictObject({}),
     credentials: z.strictObject({}),
     async connect({ host }) {
-      const session = await definition.connect({ config: {}, credentials: {}, host });
+      const session = await baseDefinition().connect({ config: {}, credentials: {}, host });
 
       return { ...session, supports: { ...session.supports, createEnv: false } };
     },
@@ -65,7 +86,7 @@ export const withSsh = bindAdapter(
     config: z.strictObject({}),
     credentials: z.strictObject({}),
     async connect({ host }) {
-      const session = await definition.connect({ config: {}, credentials: {}, host });
+      const session = await baseDefinition().connect({ config: {}, credentials: {}, host });
 
       return {
         ...session,
@@ -114,7 +135,7 @@ export const suspending = defineAdapter({
   }),
   credentials: z.strictObject({}),
   async connect({ host }) {
-    const session = await definition.connect({ config: {}, credentials: {}, host });
+    const session = await baseDefinition().connect({ config: {}, credentials: {}, host });
 
     return {
       ...session,
@@ -190,7 +211,7 @@ export const plain = bindAdapter(
         imageListCoverage: _coverage,
         imageDelete: _delete,
         ...session
-      } = await definition.connect({ config: {}, credentials: {}, host });
+      } = await baseDefinition().connect({ config: {}, credentials: {}, host });
 
       return session;
     },
@@ -199,16 +220,8 @@ export const plain = bindAdapter(
   {},
 );
 
-const terminations = process.env.BEACHSIDE_FAKE_TERMINATIONS;
-
 /** The fake adapter with its byte-streaming process transport; BEACHSIDE_FAKE_TERMINATIONS logs terminations. */
 function streamingAdapter(holdMs: number, textOnly = false) {
-  const processing = createFakeAdapter({
-    url: url!,
-    token: token!,
-    processes: { holdMs, textOnly },
-  });
-
   return bindAdapter(
     defineAdapter({
       name: "fake",
@@ -216,6 +229,11 @@ function streamingAdapter(holdMs: number, textOnly = false) {
       config: z.strictObject({}),
       credentials: z.strictObject({}),
       async connect({ host }) {
+        const processing = createFakeAdapter({
+          ...fakeCredentials(),
+          processes: { holdMs, textOnly },
+        });
+
         const session = await processing.connect({ config: {}, credentials: {}, host });
         const processes = session.processes!;
 
@@ -232,6 +250,8 @@ function streamingAdapter(holdMs: number, textOnly = false) {
 
               return Object.assign(native, {
                 async terminate(context: Parameters<typeof terminate>[0]) {
+                  const terminations = process.env.BEACHSIDE_FAKE_TERMINATIONS;
+
                   if (terminations) await appendFile(terminations, "terminate\n");
 
                   return terminate(context);
@@ -256,12 +276,11 @@ export const hanging = streamingAdapter(60_000);
 /** Streams text only and keeps running, like Boat. */
 export const hangingText = streamingAdapter(60_000, true);
 
-const builds = process.env.BEACHSIDE_FAKE_BUILDS;
-
-const building = createFakeAdapter({ url, token, imageBuild: true });
-
 /** The fake session with its simulated image build; BEACHSIDE_FAKE_BUILDS logs every build. */
-async function buildingSession(host: Parameters<typeof building.connect>[0]["host"]) {
+async function buildingSession(
+  host: Parameters<ReturnType<typeof createFakeAdapter>["connect"]>[0]["host"],
+) {
+  const building = createFakeAdapter({ ...fakeCredentials(), imageBuild: true });
   const session = await building.connect({ config: {}, credentials: {}, host });
   const build = session.imageBuild;
 
@@ -275,6 +294,8 @@ async function buildingSession(host: Parameters<typeof building.connect>[0]["hos
         input: Parameters<typeof build.submit>[0],
         ctx: Parameters<typeof build.submit>[1],
       ) {
+        const builds = process.env.BEACHSIDE_FAKE_BUILDS;
+
         if (builds) await appendFile(builds, `${input.source.value}\n`);
 
         return build.submit(input, ctx);
@@ -356,10 +377,12 @@ export const otherAccount = bindAdapter(
   {},
 );
 
-const snapshottingDefinition = createFakeAdapter({ url, token, snapshots: true });
+function snapshottingDefinition() {
+  return createFakeAdapter({ ...fakeCredentials(), snapshots: true });
+}
 
 /** The fake adapter with simulated filesystem snapshots, like Daytona, E2B or Modal. */
-export const snapshotting = bindAdapter(snapshottingDefinition, {}, {});
+export const snapshotting = deferredFake(snapshottingDefinition);
 
 /**
  * Snapshots whose capture completes but leaves the source restart unsent, like a Daytona capture
@@ -371,7 +394,7 @@ const restartPendingDefinition = defineAdapter({
   config: z.strictObject({}),
   credentials: z.strictObject({}),
   async connect({ host }) {
-    const session = await snapshottingDefinition.connect({ config: {}, credentials: {}, host });
+    const session = await snapshottingDefinition().connect({ config: {}, credentials: {}, host });
     const capture = session.snapshotCapture;
     const observe = capture && "observe" in capture ? capture.observe : undefined;
 
@@ -416,10 +439,10 @@ const restartPendingDefinition = defineAdapter({
 
 export const restartPending = bindAdapter(restartPendingDefinition, {}, {});
 
-const streamedFiles = process.env.BEACHSIDE_FAKE_FILES;
-
 /** Sandbox paths of the file-streaming fake live under BEACHSIDE_FAKE_FILES on the test host. */
 function hostPath(path: string): string {
+  const streamedFiles = process.env.BEACHSIDE_FAKE_FILES;
+
   if (!streamedFiles) throw new Error("BEACHSIDE_FAKE_FILES is required");
 
   return join(streamedFiles, path);
@@ -433,7 +456,7 @@ export const fileStreaming = bindAdapter(
     config: z.strictObject({}),
     credentials: z.strictObject({}),
     async connect({ host }) {
-      const session = await definition.connect({ config: {}, credentials: {}, host });
+      const session = await baseDefinition().connect({ config: {}, credentials: {}, host });
 
       return {
         ...session,
@@ -489,13 +512,6 @@ export const fileStreaming = bindAdapter(
   {},
 );
 
-const stdinLog = process.env.BEACHSIDE_FAKE_STDIN;
-
-/** With BEACHSIDE_FAKE_STDIN_FAIL_AFTER, writes past that many bytes fail like a dropped link. */
-const failAfter = process.env.BEACHSIDE_FAKE_STDIN_FAIL_AFTER
-  ? Number(process.env.BEACHSIDE_FAKE_STDIN_FAIL_AFTER)
-  : undefined;
-
 /**
  * Streams output and takes incremental stdin, like Daytona, E2B or Vercel. Each command appends
  * its input to BEACHSIDE_FAKE_STDIN and exits once its stdin is closed; a buffered exec captures
@@ -508,9 +524,14 @@ export const stdinStreaming = bindAdapter(
     config: z.strictObject({}),
     credentials: z.strictObject({}),
     async connect({ host }) {
-      const processing = createFakeAdapter({ url: url!, token: token!, processes: { holdMs: 0 } });
+      const processing = createFakeAdapter({ ...fakeCredentials(), processes: { holdMs: 0 } });
       const session = await processing.connect({ config: {}, credentials: {}, host });
       const processes = session.processes!;
+      const stdinLog = process.env.BEACHSIDE_FAKE_STDIN;
+
+      const failAfter = process.env.BEACHSIDE_FAKE_STDIN_FAIL_AFTER
+        ? Number(process.env.BEACHSIDE_FAKE_STDIN_FAIL_AFTER)
+        : undefined;
 
       return {
         ...session,
@@ -604,7 +625,7 @@ export const localShell = bindAdapter(
       const base =
         process.env.BEACHSIDE_FAKE_RESTART_PENDING === "1"
           ? restartPendingDefinition
-          : snapshottingDefinition;
+          : snapshottingDefinition();
 
       const session = await base.connect({ config: {}, credentials: {}, host });
 
@@ -614,6 +635,8 @@ export const localShell = bindAdapter(
         await mkdir(home, { recursive: true });
 
         // The sandbox's create-time env lives on the fake server, as it would on a provider.
+        const { url, token } = fakeCredentials();
+
         const state = await fetch(new URL("/_test/state", url), {
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -717,7 +740,11 @@ export const localShell = bindAdapter(
 );
 
 /** The fake adapter with a token the fake provider refuses, like a revoked API key. */
-export const rejected = bindAdapter(createFakeAdapter({ url, token: `${token}-revoked` }), {}, {});
+export const rejected = deferredFake(() => {
+  const { url, token } = fakeCredentials();
+
+  return createFakeAdapter({ url, token: `${token}-revoked` });
+});
 
 /** The fake adapter whose connect refuses the key outright, like a provider checking it up front. */
 export const refusing = defineAdapter({
@@ -738,7 +765,7 @@ export const rexAddons = bindAdapter(
     config: z.strictObject({}),
     credentials: z.strictObject({}),
     async connect({ host }) {
-      const { processes: _processes, ...session } = await definition.connect({
+      const { processes: _processes, ...session } = await baseDefinition().connect({
         config: {},
         credentials: {},
         host,
