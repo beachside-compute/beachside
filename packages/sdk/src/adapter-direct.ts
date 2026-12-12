@@ -872,9 +872,11 @@ export class AdapterOperation<T, K extends OperationKind = OperationKind> {
           {
             operationId: this.reference.operationId,
             submissionId: this.reference.submissionId,
-            sandbox: this.reference.sandboxId
-              ? sandboxInput(this.reference.sandboxId, this.reference.sandboxReference)
-              : undefined,
+            sandbox:
+              this.reference.sandboxId &&
+              !["create", "snapshot_restore", "sandbox_fork"].includes(this.reference.kind)
+                ? sandboxInput(this.reference.sandboxId, this.reference.sandboxReference)
+                : undefined,
             resource: this.reference.resource,
             mounts: this.reference.mounts,
             lifecycle: this.reference.lifecycle,

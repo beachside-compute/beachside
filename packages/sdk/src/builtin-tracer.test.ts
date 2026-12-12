@@ -2250,23 +2250,24 @@ test("BuiltInTracer.flush() awaits a chained batch started while an earlier batc
     flushIntervalMs: 60_000,
   });
 
-  // Start Batch 1 and hold its POST open.
-  await tracer.runSpan("batch.1", { token: "bsi_chained_flush" }, async () => {
+  // Start Batch 1 (with a scoped token so drain() pops synchronously without awaiting ensureToken)
+  // and hold its POST open.
+  const run1 = tracer.runSpan("batch.1", { token: "bsi_chained_flush", flushTimeoutMs: 0 }, () => {
     // span recorded on exit
   });
 
-  const flush1 = tracer.flush();
   await waitBatch1Started;
 
-  // Release Batch 1 so its drain() finishes its while loop, then enqueue Batch 2 and call flush()
-  // before Batch 1's outer `.then()` runs and chains Batch 2 synchronously.
+  // Release Batch 1 so its drain() exits its while loop, then enqueue Batch 2 (without awaiting
+  // runSpan) and call flush() while Batch 1 is still in-flight so Batch 1's completion handler
+  // synchronously chains Batch 2 and empties this.queue before flush2's .then() runs.
+  let flush2Resolved = false;
+
   releaseBatch1();
   await Promise.resolve();
   await Promise.resolve();
 
-  let flush2Resolved = false;
-
-  await tracer.runSpan("batch.2", { token: "bsi_chained_flush" }, async () => {
+  const run2 = tracer.runSpan("batch.2", { token: "bsi_chained_flush", flushTimeoutMs: 0 }, () => {
     // span recorded on exit
   });
 
@@ -2283,7 +2284,7 @@ test("BuiltInTracer.flush() awaits a chained batch started while an earlier batc
   expect(flush2Resolved).toBe(false);
 
   releaseBatch2();
-  await Promise.all([flush1, flush2]);
+  await Promise.all([run1, run2, flush2]);
 
   expect(postCount).toBe(2);
   expect(batch2Completed).toBe(true);

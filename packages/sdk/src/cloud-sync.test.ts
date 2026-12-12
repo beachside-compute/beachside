@@ -2374,6 +2374,95 @@ test("reopened sandbox retries /fleet lookup on lifecycle precheck and fails clo
   } finally {
     await reopenedClient.close();
   }
+
+  // Same-client reopen with `cloud: false` must NOT touch Cloud state even though `sync.tracked`
+  // already tracks this reference from `create()`.
+  const sameClient = await connect();
+
+  try {
+    const tracked = await sameClient.sandboxes.create({ ...base, name: "same-client-optout" });
+    const sameRef = tracked.reference!;
+    const optedOutSameClient = await sameClient.sandboxes.get(sameRef, { cloud: false });
+
+    log = [];
+    await optedOutSameClient.suspend();
+    await optedOutSameClient.destroy();
+
+    expect(log).toContain("provider suspend");
+    expect(log).toContain("provider destroy");
+    expect(log.filter((entry) => entry.startsWith("cloud "))).toEqual([]);
+    expect(storedRows.has("/api/orgs/org_one/state/sandbox/same-client-optout")).toBe(true);
+  } finally {
+    await sameClient.close();
+  }
+});
+
+test("recover(createErr.reference).observe() omits attempt.sandbox for create references with sandboxId", async () => {
+  let observedHasSandbox: boolean | undefined;
+
+  const observableAdapter = defineAdapter({
+    name: "fake-observable-create",
+    config: z.strictObject({}),
+    credentials: z.strictObject({}),
+    async connect() {
+      const scope = { authority: { kind: "account" as const, id: "one" }, partition: {} };
+      let createdRef: SandboxReference | undefined;
+
+      return {
+        scope,
+        supports: { images: ["prepared"], network: ["blocked"] },
+        create: {
+          async submit(_input, ctx) {
+            createdRef = sandboxReference("fake-observable-create", scope, "box-obs-1", {
+              operation: ctx.operationId,
+              submission: ctx.submissionId,
+            });
+
+            return { id: "box-obs-1", reference: createdRef, state: "running" as const };
+          },
+          async observe(attempt) {
+            observedHasSandbox = attempt.sandbox !== undefined;
+
+            return { id: "box-obs-1", reference: createdRef!, state: "running" as const };
+          },
+        },
+        async destroy() {
+          return { destroyed: true as const };
+        },
+        async exec() {
+          return { exitCode: 0, stdout: new Uint8Array(), stderr: new Uint8Array() };
+        },
+      };
+    },
+  });
+
+  failing = "confirm";
+
+  const client = await Beachside.connect({
+    adapter: observableAdapter,
+    config: {},
+    credentials: {},
+    cloud: {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: cloudFetch,
+      retries: 0,
+    },
+  });
+
+  try {
+    const createErr = await refusal(client.sandboxes.create({ ...base, name: "obs-create-fail" }));
+    expect(createErr.code).toBe("CLOUD_WRITE_FAILED");
+    expect(createErr.reference?.sandboxId).toBe("box-obs-1");
+
+    const recovered = await client.recover(createErr.reference!);
+    const box = await recovered.observe();
+
+    expect(box).toMatchObject({ id: "box-obs-1" });
+    expect(observedHasSandbox).toBe(false);
+  } finally {
+    await client.close();
+  }
 });
 
 test("BuiltInTracer retries isOrgTracingEnabled after transient failure instead of latching enabled forever", async () => {

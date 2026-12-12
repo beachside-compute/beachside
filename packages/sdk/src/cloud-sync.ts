@@ -1538,6 +1538,7 @@ export function seedTrackedSandbox(
 }
 
 function trackedEntry(box: AdapterSandbox): Tracked | undefined {
+  if (untrackedHandles.has(box)) return undefined;
   const sync = box.syncClient;
 
   if (!sync) return undefined;
@@ -1556,6 +1557,7 @@ export async function resolveTrackedSandbox(
   box: AdapterSandbox,
   signal?: AbortSignal,
 ): Promise<Tracked | undefined> {
+  if (untrackedHandles.has(box)) return undefined;
   const existing = trackedEntry(box);
 
   if (existing) return existing;
@@ -1576,12 +1578,13 @@ export async function precheckSandboxCloud(
   action: LifecyclePrecheckAction,
   signal?: AbortSignal,
 ): Promise<CloudPrecheckResult | undefined> {
+  if (untrackedHandles.has(box)) return undefined;
   let entry = trackedEntry(box);
 
   if (!entry) {
     const sync = box.syncClient;
 
-    if (!sync || !sync.syncEnabled || !box.reference || untrackedHandles.has(box)) return undefined;
+    if (!sync || !sync.syncEnabled || !box.reference) return undefined;
 
     entry = await sync.lookupByReference(box.reference, signal, { strict: true, action });
 
@@ -1664,6 +1667,7 @@ export async function untrackSandbox(
   precheck?: CloudPrecheckResult,
   operationReference?: RecoveryReference,
 ): Promise<void> {
+  if (untrackedHandles.has(box)) return;
   const sync = box.syncClient;
 
   if (!sync) return;
