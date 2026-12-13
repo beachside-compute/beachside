@@ -45,7 +45,7 @@ Names must match `^[a-z0-9][a-z0-9-]{0,62}$` (1 to 63 lowercase ASCII letters, d
 When [Beachside Cloud sync](/docs/direct-quickstart/#beachside-cloud-sync) is active:
 
 - `name` is the org-unique active key shared across the SDK, fleet views, and the CLI (`beachside exec api-worker-1`).
-- Omitting `name` auto-generates `sdk-<rand>` (for example `sdk-a1b2c3d4`).
+- Omitting `name` auto-generates `sdk-<rand>` (for example `sdk-a1b2c3d4`). A `beachside.name` label is no longer used as a sandbox name; pass `name` directly instead.
 - If another active sandbox in the org already holds that `name`, creation fails before contacting the provider with `BeachsideError` (`code: "CONFLICT"`, `effect: "none"`, `retryable: false`). Destroying the sandbox (or a failed provider create settling) frees the name for reuse.
 - If the provider succeeds but Beachside Cloud fails to record the outcome, the SDK throws `BeachsideError` with `code: "CLOUD_WRITE_FAILED"`, `effect: "applied"`, `retryable: false`, and `reference`. See [Beachside Cloud sync failures](/docs/guides/recovery/#beachside-cloud-sync-failures) for reconciliation.
 

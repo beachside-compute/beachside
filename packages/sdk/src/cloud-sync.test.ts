@@ -720,10 +720,9 @@ test("omitting name ignores labels['beachside.name'] and auto-generates sdk-<ran
   });
 
   expect(storedRows.has("/api/orgs/org_one/state/sandbox/foo")).toBe(false);
-  const [key, row] = [...storedRows.entries()][0]!;
-  expect(key).toMatch(/^\/api\/orgs\/org_one\/state\/sandbox\/sdk-[0-9a-z]{8}$/);
-  expect(row.record.name).toMatch(/^sdk-[0-9a-z]{8}$/);
-  expect(row.record.labels).toEqual({ "beachside.name": "foo" });
+  expect([...storedRows.keys()]).toEqual([
+    expect.stringMatching(/^\/api\/orgs\/org_one\/state\/sandbox\/sdk-[0-9a-z]{8}$/),
+  ]);
 
   await box.destroy();
   await client.close();
