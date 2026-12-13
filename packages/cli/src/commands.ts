@@ -501,6 +501,7 @@ type Created = {
   client: BeachsideClient<true>;
   box: SandboxHandle<true>;
   record: SandboxRecord;
+  ref?: string;
   existing: boolean;
   /** Set when the sandbox exists but its store record could not be written. */
   unrecorded?: Error;
@@ -584,14 +585,18 @@ const RETRY_CAP_MS = 30_000;
  * limit, capacity, timeout, unavailable) before any effect. An uncertain outcome is never retried,
  * since the first sandbox may exist.
  */
-async function createSandbox(session: Session, request: CreateRequest): Promise<Created> {
-  if (request.retrySeconds === undefined) return createOnce(session, request);
+async function createSandbox(
+  session: Session,
+  request: CreateRequest,
+  options?: { reopenUnrecorded?: boolean },
+): Promise<Created> {
+  if (request.retrySeconds === undefined) return createOnce(session, request, options);
   const deadline = Date.now() + request.retrySeconds * 1000;
   const { out, signal } = session.ctx;
 
   for (let attempt = 0; ; attempt++) {
     try {
-      return await createOnce(session, request);
+      return await createOnce(session, request, options);
     } catch (cause) {
       const report = describeError(cause);
       const ceiling = Math.min(RETRY_CAP_MS, RETRY_FIRST_MS * 2 ** attempt);
@@ -645,7 +650,11 @@ function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-async function createOnce(session: Session, request: CreateRequest): Promise<Created> {
+async function createOnce(
+  session: Session,
+  request: CreateRequest,
+  options?: { reopenUnrecorded?: boolean },
+): Promise<Created> {
   const store = await session.store();
   const cloudBacked = store instanceof CloudStateStore;
   const source = request.snapshot ? await snapshotSource(session, request.snapshot) : null;
@@ -925,6 +934,22 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
         ...(customOtel && { customOtel: true }),
       };
 
+      if (options?.reopenUnrecorded && failedRecord.reference) {
+        try {
+          const leakedBox = await client.sandboxes.get(failedRecord.reference, { cloud: false });
+
+          return {
+            client,
+            box: leakedBox,
+            record: failedRecord,
+            existing: false,
+            unrecorded: cause,
+          };
+        } catch {
+          // Could not reopen the leaked sandbox; fall through to report the unrecorded error.
+        }
+      }
+
       throw unrecordedError({ record: failedRecord, unrecorded: cause });
     }
 
@@ -1060,7 +1085,13 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       );
     }
 
-    return { client, box, record, existing: false };
+    return {
+      client,
+      box,
+      record,
+      ...(tracked && tracked.ref !== record.name && { ref: tracked.ref }),
+      existing: false,
+    };
   }
 
   // Read in the background: the record is written with the requested size first, never held up.
@@ -1494,10 +1525,11 @@ async function createCached(
   session: Session,
   request: CreateRequest,
   caching: Caching | null,
+  options?: { reopenUnrecorded?: boolean },
 ): Promise<Created> {
   try {
     return await withOperationContext({ setupCache: setupCacheStatus(caching) }, () =>
-      createSandbox(session, request),
+      createSandbox(session, request, options),
     );
   } catch (cause) {
     if (caching?.lookup.kind !== "hit" || describeError(cause).code !== "NOT_FOUND") throw cause;
@@ -1524,7 +1556,7 @@ async function createCached(
     );
 
     return withOperationContext({ setupCache: setupCacheStatus(caching) }, () =>
-      createSandbox(session, request),
+      createSandbox(session, request, options),
     );
   }
 }
@@ -1811,8 +1843,24 @@ async function setUp(
 
   if (cwd) run.cwd = cwd;
 
-  if (request.trace === false && !caching?.deferredTrace) run.trace = false;
-  else if (request.trace === true && !caching?.deferredTrace) run.trace = true;
+  if (!caching?.deferredTrace) {
+    if (request.trace === false) {
+      run.trace = false;
+    } else if (request.trace === true) {
+      const setupProfile =
+        caching?.profile ??
+        (await session
+          .profileNamed(created.record.profile, created.record.provider)
+          .catch(() => undefined));
+
+      if (
+        (await shouldTrace(session, request.trace, setupProfile)) &&
+        (await isExplicitTrace(session, request.trace, setupProfile))
+      ) {
+        run.trace = true;
+      }
+    }
+  }
 
   let cacheTouch: Promise<void> | undefined;
 
@@ -1848,8 +1896,8 @@ async function setUp(
     await created.box.destroy();
     const store = await session.store();
 
-    if (store instanceof CloudStateStore) {
-      await store.cache?.drop(name);
+    if (store instanceof CloudStateStore && created.record.cloudId) {
+      await store.cache?.drop(created.ref ?? name);
     } else {
       await store.remove("sandbox", name);
     }
@@ -2205,10 +2253,12 @@ function cacheCapture(
           () => false,
         );
 
-        if (store instanceof CloudStateStore && destroyed) {
-          await store.cache?.drop(created.record.name).catch(() => undefined);
-        } else {
-          await store.remove("sandbox", created.record.name).catch(() => undefined);
+        if (destroyed) {
+          if (store instanceof CloudStateStore && created.record.cloudId) {
+            await store.cache?.drop(created.ref ?? created.record.name).catch(() => undefined);
+          } else {
+            await store.remove("sandbox", created.record.name).catch(() => undefined);
+          }
         }
 
         throw new CliError(
@@ -2273,10 +2323,12 @@ function cacheCapture(
         () => false,
       );
 
-      if (store instanceof CloudStateStore && destroyed) {
-        await store.cache?.drop(created.record.name).catch(() => undefined);
-      } else {
-        await store.remove("sandbox", created.record.name).catch(() => undefined);
+      if (destroyed) {
+        if (store instanceof CloudStateStore && created.record.cloudId) {
+          await store.cache?.drop(created.ref ?? created.record.name).catch(() => undefined);
+        } else {
+          await store.remove("sandbox", created.record.name).catch(() => undefined);
+        }
       }
     };
 
@@ -3216,7 +3268,7 @@ async function removeOne(
     let box: SandboxHandle<true>;
 
     try {
-      box = await session.reopen(record, undefined, { ref: target.ref });
+      box = await session.reopen(record, undefined, { ref: target.ref, autoGuestTrace: false });
     } catch (cause) {
       if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
 
@@ -3958,7 +4010,7 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
   let destroyFailure: unknown;
 
   const runBody = async () => {
-    created = await createCached(session, request, caching);
+    created = await createCached(session, request, caching, { reopenUnrecorded: !keep });
 
     // An unrecorded sandbox still runs nothing and is still destroyed below.
     if (created.unrecorded) failure = unrecordedError(created);
@@ -4063,8 +4115,11 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
   try {
     if (destroyFailure) throw destroyFailure;
 
-    if (store instanceof CloudStateStore) {
-      await store.cache?.drop(created.record.name);
+    if (store instanceof CloudStateStore && created.record.cloudId) {
+      await store.cache?.drop(created.ref ?? created.record.name);
+    } else if (store instanceof CloudStateStore && created.unrecorded) {
+      await store.remove("sandbox", created.record.name).catch(() => undefined);
+      await store.cache?.drop(created.ref ?? created.record.name).catch(() => undefined);
     } else {
       await store.remove("sandbox", created.record.name);
     }

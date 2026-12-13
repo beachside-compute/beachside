@@ -137,6 +137,11 @@ export type CloudSyncOptions = {
    */
   knownSandboxes?: readonly KnownCloudSandbox[];
   /**
+   * Whether Cloud reporting and tracing are disabled (e.g. `--offline`, `cloud.reporting: false`,
+   * or `BEACHSIDE_CLOUD_REPORTING=0`) while authoritative Cloud state sync remains active.
+   */
+  reportingDisabled?: boolean;
+  /**
    * Whether the SDK automatically injects guest OTLP env vars on implicit create/restore/exec/process.
    * Defaults to `true`. Set `false` when the host (such as the CLI) manages guest env itself.
    */
@@ -484,6 +489,7 @@ export class CloudSync {
   private orgTraceFailureUntilMs = 0;
   private readonly onTraceToken?: (token: string) => void;
   readonly syncEnabled: boolean;
+  readonly reportingDisabled: boolean;
   readonly autoGuestTrace: boolean;
   /** The size and region the connection's config asks for; reported when the sandbox's own are unknown. */
   requested?: Requested;
@@ -498,6 +504,7 @@ export class CloudSync {
     private readonly loadTokenTraceDefault?: (signal?: AbortSignal) => Promise<boolean>,
     options: {
       syncEnabled?: boolean;
+      reportingDisabled?: boolean;
       autoGuestTrace?: boolean;
       orgTraceDefault?: boolean;
       onTraceToken?: (token: string) => void;
@@ -505,6 +512,7 @@ export class CloudSync {
   ) {
     this.oidcState = oidc && !oidc.explicit ? "pending" : "active";
     this.syncEnabled = options.syncEnabled !== false;
+    this.reportingDisabled = Boolean(options.reportingDisabled);
     this.autoGuestTrace = options.autoGuestTrace !== false;
     this.orgTraceDefault = options.orgTraceDefault;
     this.onTraceToken = options.onTraceToken;
@@ -1224,11 +1232,16 @@ export function cloudSync(
   const cloudOption = option === undefined || option === true ? undefined : option;
   const env = environment();
 
-  if (cloudReportingDisabledReason(env)) return null;
+  const reportingDisabled = Boolean(
+    cloudOption?.reportingDisabled || cloudReportingDisabledReason(env),
+  );
+
+  if (reportingDisabled && !cloudOption?.client) return null;
 
   const syncModeOptions = {
     syncEnabled: cloudOption?.sync !== false,
-    autoGuestTrace: cloudOption?.autoGuestTrace !== false,
+    reportingDisabled,
+    autoGuestTrace: !reportingDisabled && cloudOption?.autoGuestTrace !== false,
     ...(cloudOption?.orgTraceDefault !== undefined && {
       orgTraceDefault: cloudOption.orgTraceDefault,
     }),
@@ -1241,7 +1254,9 @@ export function cloudSync(
     return sync;
   };
 
-  const configuredTracesUrl = cloudOption?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
+  const configuredTracesUrl = reportingDisabled
+    ? undefined
+    : (cloudOption?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined));
 
   if (cloudOption?.client) {
     const client = cloudOption.client;
