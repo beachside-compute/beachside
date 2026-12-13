@@ -1,5 +1,19 @@
 # beachside
 
+## 0.32.0
+
+### Minor Changes
+
+- [#441](https://github.com/beachside-compute/beachside/pull/441) [`a753601`](https://github.com/beachside-compute/beachside/commit/a753601893e6deae0dd1c5bdcdb05e402016f764) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Support per-call `cloud` sync options (`false` or `{ fields }`) on `sandboxes.create` and `snapshots.restore`, preserve recovery references on unknown create outcomes, export Cloud tracking helpers on `beachside/reporting`, and delegate CLI Cloud sandbox lifecycle writes to the SDK's `CloudSync`.
+
+- [#437](https://github.com/beachside-compute/beachside/pull/437) [`98a0328`](https://github.com/beachside-compute/beachside/commit/98a032885e603d7c16f0d01534beda794c42fafb) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Remove the `labels["beachside.name"]` fallback for Beachside Cloud sandbox naming; pass the explicit `name` option on `sandboxes.create()`, `sandboxes.with()`, `fork()`, or `snapshot.restore()`, or omit it to auto-generate `sdk-<rand>`.
+
+### Patch Changes
+
+- [#440](https://github.com/beachside-compute/beachside/pull/440) [`a484156`](https://github.com/beachside-compute/beachside/commit/a4841560726371740ef8f2f48cf1f18f9bd48c56) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Delegate CLI guest OTLP trace environment injection to the SDK (`autoGuestTrace: true`), add `cloud.onTraceToken` and `runSetup({ trace })` to the SDK, and collapse `packages/cli/src/trace.ts` to thin CLI span and policy wiring.
+
+- [#442](https://github.com/beachside-compute/beachside/pull/442) [`d216f89`](https://github.com/beachside-compute/beachside/commit/d216f895c427bfd0ec171e6789cedc7fe306b8cc) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Fix Cloud sandbox sync, cleanup, and tracing edge cases: keep authoritative Cloud state sync working when `state.kind: "cloud"` is paired with `BEACHSIDE_CLOUD_REPORTING=0`, `cloud.reporting: false`, or `--offline` (with tracing and reporting disabled), clean up ephemeral sandboxes and their stale `creating` Cloud rows in `beachside run` and `beachside init --try` on post-create `CLOUD_WRITE_FAILED`, avoid binding cancellable `session.ctx.signal` client-wide on `StateClient` so SIGINT cleanup still reaches Cloud, respect `trace: false` config/profile defaults and `rm --no-trace` for guest trace env injection, and guard Cloud record removals/cache drops on `destroyed` and `created.record.cloudId`.
+
 ## 0.31.0
 
 ### Minor Changes

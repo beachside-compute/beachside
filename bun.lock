@@ -89,7 +89,7 @@
     },
     "packages/cli": {
       "name": "@beachside/cli",
-      "version": "0.33.0",
+      "version": "0.33.1",
       "bin": {
         "beachside": "./dist/main.js",
       },
@@ -260,7 +260,7 @@
     },
     "packages/providers/vercel": {
       "name": "@beachside/vercel",
-      "version": "0.28.1",
+      "version": "0.28.2",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
         "tar-stream": "3.2.2",
@@ -273,7 +273,7 @@
     },
     "packages/sdk": {
       "name": "beachside",
-      "version": "0.31.0",
+      "version": "0.32.0",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
         "@opentelemetry/api": "1.10.0",
