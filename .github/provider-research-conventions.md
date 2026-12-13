@@ -18,7 +18,7 @@ Record the recommendation, its dependency/runtime evidence, and unresolved trade
 
 - **`target:external`**: a separately installed adapter, the current distribution policy for all new integrations. Record whether it is officially maintained or third-party, and assess dependency size, runtime/platform requirements, licensing and transport stability.
 - **`target:unknown`**: insufficient evidence to choose the implementation or maintenance arrangement. List what would resolve it.
-- **`target:builtin`**: legacy label retained for existing issues. It does not authorize SDK bundling; follow [package conventions](../specs/package-conventions.md).
+- **`target:builtin`**: legacy label retained for existing issues. It does not authorize SDK bundling; follow [AGENTS.md](../AGENTS.md).
 
 Official maintenance and experimental status are independent of installation. Applying a research label does not migrate an adapter or authorize publication.
 

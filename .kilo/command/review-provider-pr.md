@@ -25,7 +25,7 @@ Review a pull request that adds a net-new sandbox provider to Beachside. Argumen
 
 Load and follow the `review-provider-pr` skill from `.agents/skills/review-provider-pr/SKILL.md` exactly. In particular:
 
-- Read `.agents/skills/add-provider/SKILL.md`, `packages/adapter/src/index.ts`, the capability checklist, the state-portability and recovery specs, and `specs/package-conventions.md`.
+- Read `.agents/skills/add-provider/SKILL.md`, `packages/adapter/src/index.ts`, the capability checklist, the snapshots and recovery guides in `apps/docs/src/content/docs/docs/guides/`, and `AGENTS.md`.
 - Read the linked provider research issue, the provider's official docs, and the exact pinned native SDK version before judging native calls.
 - Build the completeness coverage table and the native-mapping table.
 - Treat the PR description as unverified; match every claim to code and provider evidence.

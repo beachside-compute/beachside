@@ -41,8 +41,8 @@ output bounds, and atomic no-clobber semantics where advertised. Confirm
 compute termination before reporting success. Release owned clients on
 close without implying that close destroys compute.
 
-When snapshot capture is in scope, follow the current state-portability
-spec at https://github.com/beachside-compute/beachside/blob/main/specs/provider-state-portability.md:
+When snapshot capture is in scope, follow the snapshots guide at
+https://beachside.run/docs/guides/snapshots-and-volumes/:
 no-argument snapshot() uses sensible native defaults, with required
 lifecycle orchestration owned by the adapter. Expose options only for real
 choices. Document each provider's capture scope, memory inclusion, source

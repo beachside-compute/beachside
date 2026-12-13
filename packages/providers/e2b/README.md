@@ -1,152 +1,32 @@
-# Official E2B adapter
+# @beachside/e2b
 
-Install `beachside` and `@beachside/e2b`, then import the official adapter:
+Beachside adapter for E2B: template-based sandboxes with commands, files, streaming, pause/resume, snapshots and public or protected previews.
+
+```sh
+npm install beachside @beachside/e2b
+```
 
 ```ts
-import { Beachside, Image } from "beachside";
+import { Beachside } from "beachside";
 import { e2bAdapter } from "@beachside/e2b";
 
 const client = await Beachside.connect({
   adapter: e2bAdapter,
   credentials: { apiKey: process.env.E2B_API_KEY! },
-  config: {},
+  config: { lifecycle: { lifetimeSeconds: 600 } },
 });
 
-const box = await client.sandboxes.create({
-  environment: Image.prepared("base"),
-  network: "blocked",
-});
-
-await box.writeFile("/home/user/data.bin", Uint8Array.from([0, 255, 129]), { overwrite: false });
-const data = await box.readFile("/home/user/data.bin");
-const result = await box.exec({ command: { kind: "argv", argv: ["wc", "-c", "/home/user/data.bin"] } });
-await box.destroy();
-await client.close();
-```
-
-To build an OCI image as a separate, recoverable operation, use the common image API and pass its scoped prepared result to create:
-
-```ts
-const built = await client.images.build({ source: Image.oci("node:24") });
-const box = await client.sandboxes.create({
-  environment: Image.prepared(built.prepared),
-  network: "blocked",
-});
-```
-
-`built.retainedResources` identifies the E2B template and reports ownership as `unknown` with manual cleanup disposition. This metadata does not grant deletion authority. The prepared handle is bound to the verified E2B provider and connection scope. A handle from another scope is rejected before provider IO; a raw owned template ID still requires authenticated readiness/access verification. Image-build observation reads the correlated E2B build name and never retries a native allocation or trigger stage. If either native POST is interrupted before readiness can be confirmed, the outcome remains unknown and may retain a template.
-
-The factory performs no provider IO. `Beachside.connect` validates the API key with a bounded authenticated template-list read (or verifies `teamId` when configured). An E2B API key belongs to exactly one project and E2B authorizes every call with it, so scope is the service (`api.e2b.app`) plus its endpoint; it never contains the key or a fingerprint of it. Saved references and prepared handles keep working after a key rotation, as long as the new key belongs to the same project. A key for another project gets `NOT_FOUND`. References and sandboxes saved before 0.18.0 do not reopen; recreate them. An API-key ID (`E2B_API_ID`) is not a team ID and is not required.
-
-`teamId` is optional and does not change scope: when set, Beachside verifies it through an authenticated E2B team metrics read and uses it to route template API calls. `templateId` defaults to `base`. Set `resources: { vcpus, memoryMiB }` to require a minimum size: E2B fixes a template's size when it is built, so OCI builds (create-time and `images.build`) pass it as `cpuCount` (rounded up) and `memoryMB` (rounded up to an even number), and a prepared template's listed size is checked before create, rejecting a smaller or unlisted one, including `base`. `inspect().resources` reports the sandbox's `cpuCount` and `memoryMB`. Snapshot restores keep the captured sandbox's size. To use an owned template, pass its canonical ID or untagged name (optionally namespaced or suffixed `:default`); connect and create verify a ready owned template and resolve it to its canonical ID. Other named tags and arbitrary public aliases are outside this slice. The scope partition is the fixed API endpoint only; the configured template is not part of it. Alias selection does not promise an immutable build version.
-
-The native default `base` is supported without requiring it to appear in the team's owned-template listing. Its preparation checks syntax and authenticated scope; the single native create request validates current public access/readiness after the submission marker. There is no probe sandbox or claim that read-only preparation verified public readiness. Authenticated sandbox reads bind the returned canonical template ID to the exact Beachside scope, operation and submission metadata. Recovery observes those markers and never resolves an alias to submit another create. The adapter uses only the public `@beachside/adapter` contract.
-
-Owned prepared images use the verified template ID; `base` retains the native selector until submission. An OCI reference runs E2B's `Template().fromImage(reference)` build inside the create submission, then creates a sandbox from the ready E2B template. OCI builds are paid effects and retain the built template after sandbox destruction; the destroy result names it as a retained resource. Public registry images are the supported input; private registry credentials have no common Beachside input yet. Network modes are `internet` and `blocked` through E2B's `allowInternetAccess` control, or an allowlist (`network: { allow }`) sent as `allowOut` over a deny-all `denyOut` and checked on the created sandbox. Region selection is unsupported. Create-time `env` maps to native `Sandbox.create({ envs })`, which E2B's envd applies to every command and process, including after reopening; per-call `env` overrides a name. Values never enter recovery tokens and are redacted from native error text. Command forms are argv and Bash shell, with cwd and environment. E2B's command API decodes process output as text, so the adapter redirects each stream to a sandbox file and reads the bytes through E2B's streaming file API. Combined stdout and stderr are capped at 1 MiB; buffered file reads and writes default to 1 MiB and accept a `maxBytes` override up to 16 MiB. Streaming APIs handle larger files. A no-clobber write uploads to a temporary file in the destination directory and links it to the exact destination atomically with GNU `ln -T --`. Images without that utility fail without a fallback write; this path has not been qualified live across custom E2B images.
-
-Ordinary `box.exec` accepts an optional finite stdin payload up to 1 MiB. Strings become UTF-8; byte arrays are preserved exactly. E2B reserves a private directory using one foreground `mkdir -m 700`, uploads and verifies the staged bytes, and redirects the command's stdin from the staged file. Omitted input redirects from `/dev/null`; explicit empty input still establishes EOF. The file is seekable in the guest, but Beachside promises byte and EOF behavior rather than a pipe type. A staging acknowledgement/readback failure prevents command dispatch, and neither upload nor command start is replayed. If launch or local observation is interrupted, the stage can remain until the wrapper cleanup or sandbox removal. Existing execution receipts recover output/status read-only. Deterministic native fixtures and packed consumer checks cover this path; its maintained live finite-input scenario has not run.
-
-The pinned `e2b@2.63.0` SDK retries rate limited control requests by default. This adapter passes `retries: 0` for sandbox and build mutations. Creation embeds Beachside submission and operation IDs in E2B metadata. After a lost create response, observation searches that metadata without creating another sandbox. OCI builds use a name derived from the submission ID. If a build succeeds but sandbox creation is not confirmed, observation reports the retained template and the original create remains unknown; reconnecting with that template ID and issuing a new prepared-image create is the recovery path. Exec completion is recorded in sandbox files for observation after a lost response. Uncertain file writes retain a bounded digest token and sanitized native failure classification (connection, upload or link stage, allowlisted error class and HTTP status when available). Native exception messages, URLs, trace IDs and bodies are discarded. A failed readback includes the original classification and bounded length, truncation and digest-match facts. Matching bytes still confirm a lost-response write without resubmission. Older tokens without failure classification remain recoverable. In recovery, observation checks the final bytes, and for no-clobber it also checks that the staged file and destination have the same inode. Observation does not remove the staged file; the sandbox TTL bounds its lifetime. Destroy checkpoints retained template identity and observed volume names before termination dispatch, then checkpoints acknowledgement before readback. Custody that exceeds the 4096-byte recovery-token bound rejects with `CAPACITY` before native termination. Uncertain outcomes confirm sandbox absence without retrying termination. Applications must durably persist each checkpoint for cross-process recovery; an unavailable persistence callback blocks dispatch. Aborting local waits or closing the client does not terminate remote compute; destroy confirms absence before reporting `computeStopped`.
-
-Deterministic fixtures and packed Node/Bun consumers cover this integration. Bounded API-key/public-base live runs confirmed sandbox lifecycle and exposed overwrite failure for a file directly in sticky `/tmp`; no-clobber remained blocked. A documentation-led unmerged retest in `/home/user` passed all 13 baseline checks, including overwrite and no-clobber, with confirmed cleanup. A September 28, 2026 rerun against merged SDK `3be54464` also passed all 13 baseline checks in `/home/user`, with cleanup confirmed. See the [tested support matrix](https://beachside.run/docs/providers/support/). This qualifies the recorded workflow, not arbitrary-path overwrite. Blocked internet was requested, but egress was not measured. The native upload failed while opening a user-owned file in root-owned sticky `/tmp` under Linux protected-regular restrictions. Detailed debugging records stay private. E2B documents `user` and `/home/user` as its default user/workdir and uses `/home/user` in its [upload example](https://docs.e2b.dev/quickstart/upload-download-files). The qualification profile now records that file root explicitly. This does not repair or qualify overwrite of arbitrary paths, other users or custom template workdirs.
-
-Reusable capture tokens checkpoint the raw native template ID and first acknowledged build UUID before checking the source's final state. Once generation is verified, they retain the snapshot resource reference and application-owned native history. If the source expires or is destroyed, capture completion remains unknown, but the saved reference can be reopened through `client.snapshots.get(reference)` for independent inspection and cleanup. Treat serialized references and their history as application-owned custody records, not provider authorization.
-
-Snapshot restore submits `templateId:buildUUID` with the requested network policy in the original create request. Native retained build assignments and the captured generation must still match. Snapshot deletion targets the dedicated containing template after authenticated scope, native identity, generation, containing-template membership and compute-dependency checks. Snapshot and volume deletion persist a dispatch-uncertain checkpoint before DELETE and acknowledgement afterward. A fresh connection can reconcile authenticated exact-ID absence from the last durable uncertain checkpoint without replay; this confirms the requested absent state, not actor attribution or billing completion. Legacy tokens without dispatch evidence and failed inventory reads remain unknown. The native delete API has no generation compare-and-delete condition, so a concurrent external change between validation and deletion remains a provider boundary limitation.
-
-Create-time mounts remain unsupported in this pinned integration. Volume mounts are submitted and observed by reusable name, so the acknowledged volume ID cannot be enforced atomically. Capability discovery and request checks reject mount submission before allocation. Private-beta volume artifact management remains independent. Successful inventory does not establish create eligibility; native create may still reject the account. Volume creation preserves HTTP 400/401/403 as durable no-effect rejection, while transport, rate-limit and server failures remain uncertain and cannot be replayed or adopted by name. Existing mounted compute can be explicitly cleaned up with `storage: "allow-unconfirmed"`; unavailable volume inventory does not prevent compute cleanup, and retained volume names remain reported as unconfirmed identity.
-
-
-## Reopen Beachside-created compute
-
-Direct SDK sandbox handles expose `reference: SandboxReference | null`. Save that reference in an application-owned trusted store and configure a fresh connection with the same native binding:
-
-```ts
-const reference = sandbox.reference ?? (await sandbox.inspect()).reference;
-if (!reference) throw new Error("Verified sandbox identity is unavailable");
-const saved = JSON.parse(JSON.stringify(reference));
-await client.close();
-const reopened = await freshClient.sandboxes.get(saved);
-const info = await reopened.inspect();
-if (info.state === "running") {
-  const bytes = await reopened.readFile("/tmp/work.txt");
-  const output = await reopened.exec(["/bin/sh", "-c", "printf reopened"]);
+try {
+  const box = await client.sandboxes.create();
+  try {
+    await box.exec(["/bin/sh", "-c", "printf ready"]);
+    await box.renew();
+  } finally {
+    await box.destroy();
+  }
+} finally {
+  await client.close();
 }
 ```
 
-References contain native identity, provider/scope and the native creation selectors required for verification; no credentials, observations or workflow journal. Successful create, snapshot restore and recovered results issue references after native verification. Legacy adapters may return null; a failed optional identity read after confirmed Daytona creation also returns a usable handle with null reference rather than hiding completed creation. A later `inspect().reference` can supply verified identity when native metadata becomes readable. Do not save null or synthesize a reference from the display ID.
-
-`get` reads native detail and never creates, resumes or extends lifetime. Stopped/suspended resources remain inactive. `inspect` supplies current `nativeState`, local receipt `observedAt`, hard expiry, idle-stop policy and stopped-retention facts. Unknown facts remain unknown; an elapsed deadline alone does not establish deletion. Missing/expired/deleted resources fail `NOT_FOUND`, native authorization fails `FORBIDDEN`, transport/detail access fails `UNAVAILABLE`, and identity/configuration mismatch fails `CONFLICT`. A destroyed tombstone can be inspected but cannot be reopened.
-
-Applications own persistence, fresh credentials and serialization of competing operations. There is a crash window before the reference is saved. Existing operation recovery remains separate and read-only; reopening compute does not replay a command or recover a mutation. Configured renewal and native suspend/resume are available through explicit calls. Deterministic/packed tests cover this slice; fresh-process `lifecycle-reopen` passed at `3188e33` in #68 with confirmed owned cleanup, for the recorded configuration.
-
-E2B references keep the service/endpoint scope and restored-template provenance. A rotated key for the same project reopens them; a key for another project gets `NOT_FOUND`. Guest exec/files use authenticated detail plus a locally constructed pinned `e2b@2.63.0` client, without `Sandbox.connect`. New create/restore explicitly requests kill-on-timeout and `autoResume: false`. Guest access requires current running state, explicit auto-resume-off, envd version/token and trusted domain (omitted/null native domain uses the fixed `e2b.app` default); unsupported/missing detail makes guest access unavailable while control-plane inspection remains usable. External actors can change policy between the check and guest IO; no transactional native guard is claimed. Paused state reports suspended, no active-session deadline, and documented indefinite paused retention; stale `endAt` is ignored. Running `endAt` remains an absolute session deadline, or unknown when absent/invalid. Tokens are never saved in references.
-
-## Sustained processes and input
-
-`box.processes.start({ command, output: { mode: "stream" }, stdin: "pipe" })` uses an adapter-owned public Connect JSON process transport. It never constructs the pinned client's transcript-retaining `CommandHandle`. Omit `stdin` to close input at launch. Pipe input requires envd 0.5.2 or later; older guests reject before Start. `write` sends exact bytes through native `SendInput`; `closeStdin` acknowledges native EOF through `CloseStdin`. Acknowledgement proves native acceptance, not program consumption. The SDK bounds and serializes writes, snapshots admitted bytes, and does not retry uncertain delivery.
-
-Sustained text has no cumulative lifetime cap. The SDK retains at most its 64 KiB/256-chunk queue and emits 16 KiB chunks. The adapter allocates at most a 1 MiB Connect envelope payload after validating the length prefix. A fetch read can arrive already allocated by the runtime; there is no bound promised on that allocation or guest-level backpressure. Native data is decoded in at most 16 KiB byte segments with a scheduler yield after each delivery, so coalesced frames and large events allow a ready consumer to drain the bounded SDK queue. UTF-8 decoding is incremental and separate for stdout/stderr; invalid guest bytes preserve native replacement-text behavior. Oversized frames, malformed framing and disconnects fail observation explicitly. Output capacity failure detaches delivery while draining the bounded transport to preserve independent exit observation. No full transcript or hidden log file is retained.
-
-`wait()` confirms an EndEvent independently of output completion. Final output may follow exit; native end/trailer and consumer drain are required for `outputComplete: true`. The adapter bounds drain after confirmed exit to one second and reports incomplete output if the transport fails to finish. Quiet running servers have no output idle or total deadline. Setup retains its separate 30-second budget. The raw Start transport omits the Connect timeout header; it does not promise remote runtime deadlines.
-
-`status()` reads the native process list or preserves confirmed exit. Matching Beachside tag presence reports running; absence without exit evidence reports unknown. Starts receive a random Beachside-owned tag. Input, EOF, SIGTERM/SIGKILL, resize and reattachment use that native tag selector directly, without looking up a PID first. Tags are ordinary native selectors: other sandbox actors can duplicate or reuse them, so they do not prove immutable process generation. Output failure alone preserves input, status, wait and termination while the event transport remains usable. Once the process event transport fails or the full handle detaches, writes and EOF reject locally before sending to the retained PID. Local `detach()` aborts the event transport and never sends a remote signal. Remote continuation after disconnect depends on native behavior and sandbox lifetime.
-
-`box.exec(input, { onOutput })` uses the same single-dispatch transport when requested and captures original stdout/stderr bytes within the finite aggregate output budget. Callback text is decoded separately; captured bytes are never reconstructed from text. This convenience requires the adapter byte-capture hook.
-
-Deterministic native-boundary tests cover more than 32 MiB with a fast consumer, exact NUL/non-UTF-8 input, EOF, status, final output after exit, overflow, framing limits and cleanup. Sustained behavior has not yet been qualified live. PTYs and reconnection remain separate extensions.
-
-## Byte output
-
-`box.processes.start({ command, output: { mode: "stream", format: "bytes" } })` returns a handle whose `output()` yields `{ stream, bytes }`. E2B delivers original decoded native base64 bytes, including NUL, invalid UTF-8 and multi-byte sequences split across frames. No text decoding or re-encoding occurs in this profile. Stdout/stderr stay separate, with ordering within each stream. Chunk boundaries are transport boundaries, not lines or characters.
-
-Byte chunks are copied and bounded to 16 KiB, with the same fair scheduling, bounded SDK queue, explicit slow-consumer failure and independent exit observation as sustained text. The 1 MiB native envelope limit applies to both profiles. Default and `format: "text"` starts preserve the existing incremental UTF-8 replacement behavior. This binary extension has deterministic native-boundary coverage and a live pass at `5f2bd13`; owned sandbox destruction and client closure were confirmed.
-
-## Signals, terminals and reattachment
-
-`process.signal("SIGTERM")` requests graceful termination and `process.signal("SIGKILL")` requests forceful termination. `terminate()` retains its existing SIGKILL meaning. Native acknowledgement confirms acceptance, never exit or process-tree termination. Unsupported signals reject before dispatch. Uncertain signal delivery is not retried.
-
-`box.terminals.start({ command, columns: 120, rows: 40 })` launches the requested command in an explicit native PTY. The raw Start request supplies the same command and a PTY size; it does not start an interactive shell and type the command into it. Terminal output is one combined byte stream; terminal line discipline may transform input/output. `write()` sends native PTY bytes and `resize({ columns, rows })` maps to native Update. Terminals have no `closeStdin()` pipe EOF method: control bytes are ordinary terminal input. Terminal cleanup is explicit termination or local disposal.
-
-Save the handle's `reference()` in an application-owned trusted store and use `box.processes.reopen(reference)` or `box.terminals.reopen(reference)` with the matching profile. The opaque native reference includes the random tag, sandbox, adapter configuration/authority binding, profile and a maximum 24-hour local expiry. No credentials or PID selector are serialized. Expiry is a reference acceptance bound, not a guarantee of sandbox or process lifetime. Reopening verifies the saved sandbox identity and current running/auto-resume-off guest policy, then issues one native Connect by tag. It never starts a replacement, resumes compute, renews lifetime or retries the command. Configuration mismatch and expired references reject before guest Connect.
-
-`disconnect()` parks the local observer without sending EOF or a signal, so a caller can save the reference and reattach explicitly. `detach()` retains local-disposal behavior. Client close releases local transports. Writes, EOF, signals and resize reject on the old handle after disconnection or observation loss. Output-only cancellation preserves independent process observation and controls while the native stream remains healthy.
-
-Reattached output has no retained transcript replay; native buffers may deliver bytes emitted before attachment, with no exact emission-time cutoff. Reattached output is live-only: `outputGap: true` and `outputComplete: false` explicitly preserve the missing interval. There is no historical replay, cursor or durable transcript promise. Native Connect supports concurrent observers; Beachside does not claim an exclusive lease or fence other clients' controls. A random tag avoids ordinary PID reuse targeting but is not authenticated immutable process identity; trusted sandbox actors must not duplicate or reuse Beachside tags. Native continuation remains subject to sandbox lifetime and provider behavior.
-
-## Finite text streaming
-
-`sandbox.processes.start({ command, cwd?, env?, maxOutputBytes? })` retains finite decoded stdout/stderr and closed stdin by default. It now uses the same bounded raw process transport as sustained starts, avoiding the pinned client's accumulating transcript. Cumulative UTF-8 text defaults to 1 MiB (configurable 1–1,048,576), queue 64 KiB/256 chunks, and emitted chunks 16 KiB on code-point boundaries. Overflow releases local observation with `OUTPUT_CAPACITY`; an established consumer can drain the admitted prefix before the error. Confirmed exit survives later output failure. Setup retains its separate 30-second bound; requested runtime `deadlineSeconds` remains unsupported before dispatch.
-
-Deterministic fixtures cover finite and sustained observation, signals, byte-faithful output, PTY dimensions/input/resize, direct tag reattachment and local cleanup. The historical maintained finite-streaming live case passed at `3188e33` in #68 on borrowed base with confirmed owned cleanup; it predates these P4 mappings and does not qualify them live.
-
-## Configured renewal
-
-Set `lifecycle: { lifetimeSeconds: 600 }` at adapter setup, then use `await box.renew()` or `await box.renew({ forSeconds: 61 })`. The setting controls initial lifetime and the default renewal window; supplying it with the deprecated `timeoutSeconds` option rejects before connection IO. `create({ lifecycle: { lifetimeSeconds } })` overrides it for one sandbox. Renewal requires running compute and a verified sandbox reference. E2B resolves positive seconds below 60 upward to 60 with an 86,400-second ceiling (E2B Pro's 24-hour limit; E2B enforces lower plan limits itself, such as Hobby's 1 hour); omitted configuration retains 900 seconds. Active-session expiry kills compute; paused retention is separate and indefinite. A reset can shorten an existing longer deadline and is not a guaranteed execution period. Native limits may be tighter. ACK survives failed metadata reads (`observation: null`); lost ACK remains uncertain and recovery never resets again. See the provider setup guide for expiry/clock/recovery details. Deterministic and packed coverage; `lifecycle-renew` passed at `3188e33` in #68 with confirmed owned cleanup, for the recorded configuration. Native suspend/resume is implemented for eligible compute; its live evidence is described below.
-
-## Native suspension
-
-**Live confirmation passed.** The maintained Bun `lifecycle-suspend-resume` case passed at `26f516d` on October 2, 2026 with confirmed owned cleanup and client close. It verified inactive fresh-process reopening without implicit wake, the same identity/files, preserved RAM nonce and an advancing counter after explicit resume. Earlier failures at `6796b30` (guest routing) and `cb39884` (missing mount facts) remain recorded. This pass covers the private-state mapping, not external storage or remote connection continuity.
-
-Use no-argument `box.suspend()` and `box.resume()`, or their submit forms, with setup-time `lifecycle.suspension.preserve` as a minimum. The result reports native preservation and process/socket effects. Saved sandbox references reopen inactive without waking or renewal; explicit resume keeps the same identity. Known nonempty native mounts are unsupported; absent mount metadata stays unknown and does not block private filesystem/RAM preservation. External storage flush, durability, atomic consistency and remote connection continuity are excluded. Each mutation dispatches once; lost acknowledgements remain unknown even when a later state matches, and recovery never replays. ACK and confirmed partial facts survive observation or checkpoint failure.  See the public provider guide and `apps/docs/examples/sandbox-suspend-resume.ts`.
-
-E2B maps memory pause and one explicit v2 connect with the resolved configured initial lifetime, no reboot override or hidden renewal. Filesystem-plus-memory satisfies a filesystem minimum. Resume reports execution unknown because current native detail does not establish pause provenance. Paused retention is indefinite and requires owned explicit kill cleanup; active session expiry is separate. Filesystem-only mode is deferred.
-
-## Preview access
-
-`box.preview(port, { signal? })` resolves ephemeral HTTP access to existing running compute, without server start, readiness polling or outbound policy changes. Public preview never resumes compute; protected E2B preview may, in one race, described below. See the [preview guide](https://beachside.run/docs/guides/preview-access/) for setup, token authority/lifetime and unsupported modes. Daytona implements protected sandbox-wide header access; E2B defaults to public access, matching its native default; explicit `protected` creates/restores compute closed to inbound traffic, and its preview returns the native traffic token as an `e2b-traffic-access-token` header, read from native connect after a running/private/auto-resume-off check. The connect timeout is the observed remaining lifetime, so a running sandbox's lifetime is unchanged; if it paused after the check, E2B resumes it with that remaining lifetime and `preview()` rejects with `CONFLICT` rather than returning access. A sandbox without a known remaining lifetime is refused before connect. This slice has deterministic native/packed coverage. Daytona protected and E2B explicit public preview passed at `3188e33` in #68 with confirmed owned cleanup; E2B protected-mode ingress denial remains unqualified.
-
-## Filesystem and transfers
-
-`fileExists` uses pinned native lstat-backed Stat: false only for confirmed guest absence, including true for dangling entries. Recursive mkdir/remove retain native MakeDir/Remove; default nonrecursive requests use adapter-owned Python 3 `mkdir`, `unlink` and `rmdir` with checked outcomes. Existing directories (including links to directories) succeed; nonempty-directory removal requires recursion. Final/descendant links are not walked, while intermediate parent links follow the guest namespace. Absolute directory paths are normalized and root removal is refused.
-
-`listFiles` and `readDirectory` use bounded Python 3 `scandir` with final-link identity and visible unknown types, rather than the pinned SDK's filtered list. `statFile` uses lstat or explicit follow. The helper receives exact quoted argv, has checked output/exit bounds and installs nothing. Images need Python 3. One semantic operation dispatches once; ordinary mkdir/remove recovery retains intent and never replays uncertain acknowledgements.
-
-Streams use pinned `e2b@2.63.0` response-body reads and octet-stream request bodies, with backpressure. Upload requires envd >=0.5.7; older guests reject before staging because the native SDK otherwise buffers a whole-file Blob. Publication checks source EOF, receipt path and staged regular-file size before changing the destination. Writes/copy reserve same-directory stages and publish through hardlink/no-clobber or overwrite rename. Only correlated artifacts are cleanup targets; uncertain results preserve paths and byte counts in typed errors. Copy opens the source without following its final link and checks the opened descriptor; operands must be regular files. Move uses same-filesystem native rename, with Linux libc renameat2 for no-clobber and no cross-filesystem copy/delete fallback.
-
-Buffered file IO preserves its 1 MiB default; explicit maxBytes permits up to 16 MiB. Larger files use streams. SDK transfer policy separates setup, active IO inactivity and optional overall deadlines; native reader inactivity is disabled so slow consumer processing does not time out. The helper/stream tests are deterministic fixtures, including 32 MiB hash verification and short-upload refusal. The expanded `file-directories` case passed live at `2f6afe8` on borrowed base/Bun 1.3.14, including the compiled artifact recipe and a 32 MiB SHA-256 roundtrip; owned sandbox destruction and client close were confirmed. Other templates and guest versions remain unqualified.
-
-
-`walkFiles` and `readTextLines` are SDK compositions over this adapter's directory and byte-stream hooks, with bounded traversal/line lengths and shared artifact-recipe fixture/packed coverage. They add no provider transport or image prerequisite. Historical `2f6afe8` live artifact evidence predates these helpers and does not qualify F4; consult current provider support for separate live evidence. Range reads and batch transfers remain deferred.
-
-The expanded F4 artifact recipe passed live at `e91f2d5`, including nested traversal, UTF-8/CRLF text lines and the 32 MiB SHA-256 roundtrip. The one owned sandbox was destroyed and the client closed. This covers the same borrowed-image configuration as the dated baseline; other images remain unqualified.
+See the [provider guide](https://beachside.run/docs/providers/e2b/) for setup, defaults, limits and recovery, and the [support matrix](https://beachside.run/docs/providers/support/) for live test results.

@@ -27,7 +27,7 @@ Completeness and native fidelity are the highest-value axes. Do not let a passin
 Before reviewing, read:
 
 - `.agents/skills/add-provider/SKILL.md` (the implementation contract) and `packages/adapter/src/index.ts` (the actual public surface).
-- `apps/docs/src/content/docs/docs/guides/adapter-capabilities.md`, `specs/provider-state-portability.md`, `specs/sdk-recovery-dx.md`, `specs/package-conventions.md`.
+- `apps/docs/src/content/docs/docs/guides/adapter-capabilities.md`, `apps/docs/src/content/docs/docs/guides/snapshots-and-volumes.md`, `apps/docs/src/content/docs/docs/guides/recovery.md`, `AGENTS.md`.
 - The provider research issue linked from the PR, and the provider's official docs plus the **exact pinned native SDK version** from `package.json`/lockfile. Inspect that version's source when docs are thin.
 - `.agents/skills/qualify-provider/SKILL.md` for what live evidence does and does not prove.
 - `AGENTS.md` for repo-wide expectations.
@@ -70,7 +70,7 @@ Build a coverage table for the Beachside surface below. For each row choose one 
 | `preview` | Access mode (`protected`/`public`) matches what is actually enforced; unsupported access rejected; ports and headers correct. |
 | `renew` / `suspend` / `resume` | Present only when native semantics match; `renew` reports resolved limits honestly; suspension reports whether processes and connections survive. |
 | `images` | Prepared/OCI declared only as supported; inspect/list/delete wired if inherited by the capability surface; image-build recovery honest. |
-| `snapshots` | Follows `specs/provider-state-portability.md`: no-argument default, typed options only for real choices, capture/restore/inspect/list/delete, source restoration and partial-failure handling, advertised preservation and freshness. |
+| `snapshots` | Follows the snapshots and volumes guide: no-argument default, typed options only for real choices, capture/restore/inspect/list/delete, source restoration and partial-failure handling, advertised preservation and freshness. |
 | `volumes` | Create/inspect/mount/reopen/delete only when native storage guarantees exist; absence is `unsupported`, not emulated. |
 | Recovery | `prepare` is read-only; `submit` is the only effect; `observe` is read-only and never retries; `ctx.unknown` for lost responses/timeouts; `ctx.reject` only for definitive no-effect rejection; versioned bounded tokens with no secrets, clients, or functions. |
 | Setup options | Shared names `image`, `network`, `resources`, `lifecycle`, `preview`; `smallestSize(...)` used; `resources` minimums rejected before IO; network defaults to `"blocked"` only when egress is really blocked; provider-specific keys only for real choices. |

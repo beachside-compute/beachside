@@ -19,7 +19,7 @@ Read the [issue conventions](../../../.github/provider-research-conventions.md) 
 
 Read supplied issues/discussion, preserve user decisions, and search the selected repository for prior research before proposing a duplicate. If instructed not to consult earlier research, state that limitation rather than claiming none exists.
 
-Read current `packages/adapter/src/index.ts`, the [capability guide](../../../apps/docs/src/content/docs/docs/guides/adapter-capabilities.md), [package conventions](../../../specs/package-conventions.md), and [add-provider](../add-provider/SKILL.md). For state features, consult the relevant [state portability](../../../specs/provider-state-portability.md) sections and implemented types; [recovery DX](../../../specs/sdk-recovery-dx.md) is planned direction. Record the Beachside revision. Native support, current exports and proposals are separate facts.
+Read current `packages/adapter/src/index.ts`, the [capability guide](../../../apps/docs/src/content/docs/docs/guides/adapter-capabilities.md), [AGENTS.md](../../../AGENTS.md), and [add-provider](../add-provider/SKILL.md). For state features, consult the [snapshots and volumes guide](../../../apps/docs/src/content/docs/docs/guides/snapshots-and-volumes.md) and implemented types. Record the Beachside revision. Native support, current exports and proposals are separate facts.
 
 ## Research to the needed depth
 

@@ -14,7 +14,7 @@ Always audit first and gather evidence before editing code. Live provider calls,
 - Adapter authoring contract: `.agents/skills/add-provider/SKILL.md`
 - Qualification & live evidence rules: `.agents/skills/qualify-provider/SKILL.md`
 - Public adapter surface: `packages/adapter/src/index.ts`
-- Repo conventions: `AGENTS.md` and `specs/package-conventions.md`
+- Repo conventions: `AGENTS.md`
 
 ## Phase 1 — Audit current state and upstream truth
 
