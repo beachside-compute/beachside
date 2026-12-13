@@ -32,6 +32,23 @@ Use `sandboxes.create()` and `box.destroy()` when you need to manage the sandbox
 
 **`close()` does not destroy a sandbox.** It releases local client resources. Destroy compute you no longer need, and close the client after your work and cleanup finish.
 
+### Name a sandbox
+
+Pass `name` to `sandboxes.create({ name })`, `sandboxes.with({ name }, ...)`, `box.fork({ name })`, or `snapshot.restore({ name })` to give the sandbox an explicit, org-unique name:
+
+```ts
+const box = await beachside.sandboxes.create({ name: "api-worker-1" });
+```
+
+Names must match `^[a-z0-9][a-z0-9-]{0,62}$` (1 to 63 lowercase ASCII letters, digits, or hyphens, starting with a letter or digit). An invalid `name` fails locally with `INVALID_ARGUMENT` (`effect: "none"`, `retryable: false`) before any Cloud or provider call.
+
+When [Beachside Cloud sync](/docs/direct-quickstart/#beachside-cloud-sync) is active:
+
+- `name` is the org-unique active key shared across the SDK, fleet views, and the CLI (`beachside exec api-worker-1`).
+- Omitting `name` auto-generates `sdk-<rand>` (for example `sdk-a1b2c3d4`).
+- If another active sandbox in the org already holds that `name`, creation fails before contacting the provider with `BeachsideError` (`code: "CONFLICT"`, `effect: "none"`, `retryable: false`). Destroying the sandbox (or a failed provider create settling) frees the name for reuse.
+- If the provider succeeds but Beachside Cloud fails to record the outcome, the SDK throws `BeachsideError` with `code: "CLOUD_WRITE_FAILED"`, `effect: "applied"`, `retryable: false`, and `reference`. See [Beachside Cloud sync failures](/docs/guides/recovery/#beachside-cloud-sync-failures) for reconciliation.
+
 ### Choose a sandbox size
 
 Set `resources` in adapter setup to ask for at least a number of vCPUs and MiB of memory. The adapter picks the smallest native size that meets both, so you may get more than you asked for, never less:

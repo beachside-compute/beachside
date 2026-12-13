@@ -47,6 +47,13 @@ If compute cleanup is uncertain, `outcome.retainedVolumes` keeps known volume re
 
 The [compiled recovery example](https://github.com/beachside-compute/beachside/blob/main/apps/docs/examples/recovery-outcomes.ts) shows how to save references, reopen resources and use partial capture results.
 
+## Beachside Cloud sync failures
+
+When [Beachside Cloud sync](/docs/direct-quickstart/#beachside-cloud-sync) is enabled, the SDK registers or pre-checks Beachside Cloud before mutating compute and records the outcome afterward:
+
+- **Name already taken (`CONFLICT`)**: if a caller-chosen `name` on `sandboxes.create({ name })`, `sandboxes.with({ name }, ...)`, `fork({ name })`, or `snapshot.restore({ name })` is already held by an active sandbox in the org, the call rejects before touching the provider with `BeachsideError` (`code: "CONFLICT"`, `effect: "none"`, `retryable: false`). Choose another name, omit `name` to auto-generate `sdk-<rand>`, or destroy the existing sandbox first.
+- **Post-provider Cloud write failure (`CLOUD_WRITE_FAILED`)**: if the provider call succeeds (`create`, `fork`, `restore`, `suspend`, `resume`, or `destroy`) but Beachside Cloud fails to record the outcome, the SDK throws `BeachsideError` with `code: "CLOUD_WRITE_FAILED"`, `effect: "applied"`, `retryable: false`, and `reference` (carrying the provider `sandboxReference` and `sandboxId`). Because the provider mutation already took place, do not blindly retry; use `error.reference` to inspect, reopen (`sandboxes.get(error.reference.sandboxReference)`), or clean up the sandbox.
+
 ## Reopen compute and recover lifecycle changes
 
 Save `sandbox.reference` and pass it to `client.sandboxes.get(reference)` to reopen the same compute. Reopening checks identity and current access. It does not resume the sandbox, extend its lifetime or prove that a previous mutation succeeded. A reference can be `null` if the adapter could not verify identity; do not construct one from the display ID. When a reference was not saved, [`sandboxes.list()`](/docs/guides/resources/#list-sandboxes) can supply one for a listed sandbox, but a listing alone does not show which request created it.

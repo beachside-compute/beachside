@@ -1,7 +1,6 @@
 import {
   DEFAULT_CLOUD_URL,
   ObservedSandboxRecord,
-  RecordName,
   boundedLabels,
   cloudCause,
   cloudReportingDisabledReason,
@@ -825,14 +824,7 @@ export class CloudSync {
     signal?: AbortSignal,
   ): Promise<CloudRegistration | null> {
     const labels = input.labels ?? {};
-    const labelName = labels["beachside.name"];
-
-    const explicitName =
-      input.name !== undefined
-        ? validateSandboxName(input.name)
-        : labelName && RecordName.safeParse(labelName).success
-          ? labelName
-          : undefined;
+    const explicitName = input.name !== undefined ? validateSandboxName(input.name) : undefined;
 
     if (this.oidcState === "disabled") return null;
 

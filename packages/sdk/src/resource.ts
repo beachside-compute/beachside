@@ -71,7 +71,7 @@ export type CreateInput = {
   /**
    * Optional org-unique sandbox name (`^[a-z0-9][a-z0-9-]{0,62}$`). Used as the Beachside Cloud
    * active key so CLI commands (`beachside exec <name>`) and fleet views find it by name.
-   * Omitted uses a valid `beachside.name` label when present, else auto-generates `sdk-<rand>`.
+   * Omitted auto-generates `sdk-<rand>`.
    */
   name?: string;
   /**
