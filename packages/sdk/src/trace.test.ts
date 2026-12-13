@@ -1824,3 +1824,43 @@ test("readCliCloudSession reads top-level trace from beachside.json so SDK honor
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test("cloud.onTraceToken fires on mint and runSetup forwards per-call trace override", async () => {
+  const captured: Captured = {};
+  const cloud = fakeCloud();
+  const observedTokens: string[] = [];
+
+  const client = await Beachside.connect({
+    adapter: makeAdapter(captured),
+    config: {},
+    credentials: {},
+    cloud: {
+      sync: false,
+      url: DEFAULT_CLOUD_URL,
+      token: orgToken,
+      fetch: cloud.fetch,
+      retries: 0,
+      onTraceToken: (token) => observedTokens.push(token),
+    },
+  });
+
+  try {
+    const box = await client.sandboxes.create({ trace: false });
+    expect(observedTokens).toEqual([]);
+
+    // Explicit trace: true on runSetup overrides create({ trace: false }) and fires onTraceToken.
+    await box.runSetup({ setup: ["echo traced"], record: false, trace: true });
+    expect(observedTokens).toContain(ingestToken);
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(DEFAULT_OTLP_ENDPOINT);
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_HEADERS).toBe(
+      `Authorization=Bearer ${ingestToken}`,
+    );
+
+    // Explicit trace: false on runSetup injects disableTraceEnv.
+    await box.runSetup({ setup: ["echo untraced"], record: false, trace: false });
+    expect(captured.execEnv?.OTEL_SDK_DISABLED).toBe("true");
+    expect(captured.execEnv?.OTEL_EXPORTER_OTLP_ENDPOINT).toBe("");
+  } finally {
+    await client.close();
+  }
+});

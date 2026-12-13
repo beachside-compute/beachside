@@ -612,11 +612,18 @@ export async function restoreSnapshot(
   input: CreateInput,
 ): Promise<SandboxHandle<true>> {
   const snapshot = await client.snapshots.get(SnapshotReference.parse(record.reference));
-  const { network, env, labels, lifecycle } = input;
+  const { network, env, labels, lifecycle, trace } = input;
 
   // The CLI runs the snapshot's recorded startup itself once the sandbox is on record.
   return snapshot.restore(
-    { network, env, labels, lifecycle, recordedStartup: "skip" },
+    {
+      network,
+      env,
+      labels,
+      lifecycle,
+      ...(trace !== undefined && { trace }),
+      recordedStartup: "skip",
+    },
     { signal: session.ctx.signal },
   );
 }

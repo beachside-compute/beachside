@@ -92,6 +92,8 @@ export type CloudSyncOptions = {
   onRetry?: (event: CloudRetryEvent) => void;
   /** Called when `trace: true` cannot mint an ingest token or runs on a restricted network. */
   onTraceWarning?: (message: string) => void;
+  /** Called whenever a trace ingest token is minted (e.g. for secret redaction or span export). */
+  onTraceToken?: (token: string) => void;
   /**
    * Send Beachside SDK operation and phase spans to Beachside Cloud (`otlp.beachside.sh`) when
    * no application OpenTelemetry tracer provider is registered. Defaults to `true` when Beachside
@@ -474,6 +476,7 @@ export class CloudSync {
   private oidcState: "pending" | "active" | "disabled";
   private orgTraceDefault: boolean | undefined;
   private orgTraceFailureUntilMs = 0;
+  private readonly onTraceToken?: (token: string) => void;
   readonly syncEnabled: boolean;
   readonly autoGuestTrace: boolean;
   /** The size and region the connection's config asks for; reported when the sandbox's own are unknown. */
@@ -487,12 +490,18 @@ export class CloudSync {
     readonly cloudUrl?: string,
     readonly tracesUrl?: string,
     private readonly loadTokenTraceDefault?: (signal?: AbortSignal) => Promise<boolean>,
-    options: { syncEnabled?: boolean; autoGuestTrace?: boolean; orgTraceDefault?: boolean } = {},
+    options: {
+      syncEnabled?: boolean;
+      autoGuestTrace?: boolean;
+      orgTraceDefault?: boolean;
+      onTraceToken?: (token: string) => void;
+    } = {},
   ) {
     this.oidcState = oidc && !oidc.explicit ? "pending" : "active";
     this.syncEnabled = options.syncEnabled !== false;
     this.autoGuestTrace = options.autoGuestTrace !== false;
     this.orgTraceDefault = options.orgTraceDefault;
+    this.onTraceToken = options.onTraceToken;
   }
 
   /** Seed known sandbox metadata from a caller (e.g. CLI store) to avoid `/fleet` lookups on reopen. */
@@ -749,7 +758,7 @@ export class CloudSync {
    * auto-detection finds that the workflow is not trusted by Beachside Cloud.
    */
   async mintTraceToken(
-    input: { sandboxId?: string; ttlSeconds?: number; refresh?: boolean } = {},
+    input: { sandboxId?: string; ttlSeconds?: number; refresh?: boolean; quiet?: boolean } = {},
     signal?: AbortSignal,
   ) {
     if (this.oidcState === "disabled") return null;
@@ -764,6 +773,8 @@ export class CloudSync {
       (input.ttlSeconds === undefined ||
         cached.expiresAtMs - now >= input.ttlSeconds * 1000 - 60_000)
     ) {
+      this.notifyTraceToken(cached.token);
+
       return {
         id: cached.id,
         token: cached.token,
@@ -788,7 +799,19 @@ export class CloudSync {
       }
     }
 
-    const minted = await this.client.mintTraceToken(input, signal ? { signal } : undefined);
+    const mintOptions =
+      signal || input.quiet
+        ? { ...(signal && { signal }), ...(input.quiet && { quiet: true }) }
+        : undefined;
+
+    const minted = await this.client.mintTraceToken(
+      {
+        ...(input.sandboxId && { sandboxId: input.sandboxId }),
+        ...(input.ttlSeconds !== undefined && { ttlSeconds: input.ttlSeconds }),
+      },
+      mintOptions,
+    );
+
     const expiresAtMs = Date.parse(minted.expiresAt);
 
     if (Number.isFinite(expiresAtMs)) {
@@ -812,7 +835,17 @@ export class CloudSync {
       });
     }
 
+    this.notifyTraceToken(minted.token);
+
     return minted;
+  }
+
+  private notifyTraceToken(token: string): void {
+    try {
+      this.onTraceToken?.(token);
+    } catch {
+      // A failing callback must not fail trace token minting.
+    }
   }
 
   /**
@@ -1180,6 +1213,7 @@ export function cloudSync(
     ...(cloudOption?.orgTraceDefault !== undefined && {
       orgTraceDefault: cloudOption.orgTraceDefault,
     }),
+    ...(cloudOption?.onTraceToken && { onTraceToken: cloudOption.onTraceToken }),
   };
 
   const seedKnown = (sync: CloudSync) => {

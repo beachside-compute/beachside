@@ -10,7 +10,7 @@ import {
   resolveTracePolicy,
 } from "beachside/reporting";
 import { z } from "zod";
-import { prepareTraceEnv, resolveTraceStatus, shouldTrace } from "../src/trace";
+import { resolveTraceStatus, shouldTrace, withCliTrace } from "../src/trace";
 import { Session } from "../src/session";
 import { Output } from "../src/output";
 import { defaultPushDir, scripts } from "../src/transfer";
@@ -1056,7 +1056,7 @@ test("beachside setup injects per-call trace env and respects --no-trace", async
   expect(seenOff.stdout).toBe("true|");
 });
 
-test("implicit tracing suppresses retry chatter and failed re-mint reports continuing with unscoped token", async () => {
+test("implicit tracing suppresses retry chatter and run --trace mints a single sandbox-scoped token", async () => {
   const configPath = await writeConfig();
 
   // L2: implicit tracing with transient 503 retries silently without retry chatter.
@@ -1084,30 +1084,34 @@ test("implicit tracing suppresses retry chatter and failed re-mint reports conti
   expect(attempts).toBeGreaterThanOrEqual(2);
   expect(implicitRetry.stderr).not.toContain("retrying");
 
-  // L3: explicit `run --trace` where initial unscoped mint succeeds but nested sandbox-scoped
-  // re-mint fails prints "continuing with unscoped token" instead of "running untraced".
+  // L3: explicit `run --trace` mints a sandbox-scoped token once (no redundant unscoped pre-mint)
+  // and warns while running untraced if minting is denied.
   mintCalls = [];
+  mintHandler = null;
 
-  mintHandler = (callIndex) => {
-    if (callIndex === 2) {
-      return Response.json(
-        { error: { code: "forbidden", message: "scoped mint denied" } },
-        { status: 403 },
-      );
-    }
-
-    return null;
-  };
-
-  const remintFail = await runCli(
+  const singleMint = await runCli(
     ["run", "--prepared", "fake-starter", "--trace", "--", "sh", "-c", "printf ok"],
     configPath,
   );
 
-  expect(remintFail.exitCode).toBe(0);
-  expect(remintFail.stdout).toBe("ok");
-  expect(remintFail.stderr).toContain("continuing with unscoped token");
-  expect(remintFail.stderr).not.toContain("running untraced");
+  expect(singleMint.exitCode).toBe(0);
+  expect(singleMint.stdout).toBe("ok");
+  expect(mintCalls).toHaveLength(1);
+  expect(MintRequestBody.parse(mintCalls[0]?.body).sandboxId).toMatch(/^sbx_0{19}\d$/);
+
+  mintCalls = [];
+
+  mintHandler = () =>
+    Response.json({ error: { code: "forbidden", message: "scoped mint denied" } }, { status: 403 });
+
+  const deniedRun = await runCli(
+    ["run", "--prepared", "fake-starter", "--trace", "--", "sh", "-c", "printf ok"],
+    configPath,
+  );
+
+  expect(deniedRun.exitCode).toBe(0);
+  expect(deniedRun.stdout).toBe("ok");
+  expect(deniedRun.stderr).toContain("running untraced");
 });
 
 test("cache-build create preserves explicit --trace warnings on restore and nests setup under a single beachside.cli.create root", async () => {
@@ -2034,7 +2038,7 @@ test("run --snapshot --no-trace scrubs inherited OTLP env vars", async () => {
   expect(ran.stdout.split("|")).toEqual(["true", "", "", ""]);
 });
 
-test("prepareTraceEnv and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL and reportingOff", async () => {
+test("withCliTrace and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL and reportingOff", async () => {
   const configPath = await writeConfig();
 
   const makeSession = (env: Record<string, string | undefined>, notes: string[]) => {
@@ -2069,8 +2073,12 @@ test("prepareTraceEnv and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL a
     invalidUrlNotes,
   );
 
-  expect(await prepareTraceEnv(invalidUrlSession, { explicit: true })).toBeNull();
-  expect(await prepareTraceEnv(invalidUrlSession, { explicit: true })).toBeNull();
+  expect(
+    await withCliTrace(invalidUrlSession, "beachside.cli.test", { explicit: true }, async () => 1),
+  ).toBe(1);
+  expect(
+    await withCliTrace(invalidUrlSession, "beachside.cli.test", { explicit: true }, async () => 2),
+  ).toBe(2);
   expect(invalidUrlNotes).toHaveLength(1);
   expect(invalidUrlNotes.join("\n")).toContain("invalid BEACHSIDE_TRACES_URL");
   expect(invalidUrlNotes.join("\n")).not.toContain("custom BEACHSIDE_CLOUD_URL");
@@ -2086,7 +2094,9 @@ test("prepareTraceEnv and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL a
     customCloudNotes,
   );
 
-  expect(await prepareTraceEnv(customCloudSession, { explicit: true })).toBeNull();
+  expect(
+    await withCliTrace(customCloudSession, "beachside.cli.test", { explicit: true }, async () => 3),
+  ).toBe(3);
   expect(customCloudNotes.join("\n")).toContain(
     "set BEACHSIDE_TRACES_URL when using a custom BEACHSIDE_CLOUD_URL",
   );
@@ -2120,7 +2130,14 @@ test("prepareTraceEnv and shouldTrace distinguish invalid BEACHSIDE_TRACES_URL a
     directReportingOffNotes,
   );
 
-  expect(await prepareTraceEnv(directReportingOffSession, { explicit: true })).toBeNull();
+  expect(
+    await withCliTrace(
+      directReportingOffSession,
+      "beachside.cli.test",
+      { explicit: true },
+      async () => 4,
+    ),
+  ).toBe(4);
   expect(directReportingOffNotes.join("\n")).toContain("BEACHSIDE_CLOUD_REPORTING=0");
   expect(directReportingOffNotes.join("\n")).not.toContain("not signed in");
 
@@ -2429,6 +2446,8 @@ test("--offline disables tracing, mints no trace tokens, exports no spans, and r
   expect(await shouldTrace(offlineSession, true)).toBe(false);
 
   mintCalls = [];
-  expect(await prepareTraceEnv(offlineSession, { explicit: true })).toBeNull();
+  expect(
+    await withCliTrace(offlineSession, "beachside.cli.test", { explicit: true }, async () => "ok"),
+  ).toBe("ok");
   expect(mintCalls).toHaveLength(0);
 });
