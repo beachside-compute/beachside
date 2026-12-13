@@ -2291,6 +2291,24 @@ test("cp and push trace by default on RecordCache hits when signed in", async ()
   const pushed = await runCli(["push", "cached-cp-box", pushDir], configPath);
   expect({ exitCode: pushed.exitCode, stderr: pushed.stderr }).toMatchObject({ exitCode: 0 });
   expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+
+  // --no-trace on cp and push mints zero trace tokens (even for helper exec calls in transfer).
+  mintCalls = [];
+
+  const copiedOff = await runCli(
+    ["cp", "--no-trace", localFile, "cached-cp-box:/work/hello-off.txt"],
+    configPath,
+  );
+
+  expect(copiedOff.exitCode).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+
+  await seedScript(scripts.prepare(defaultPushDir), `${staging}\nnone\n`);
+  await seedScript(scripts.unpack(staging, defaultPushDir), "/home/user/work\n");
+
+  const pushedOff = await runCli(["push", "--no-trace", "cached-cp-box", pushDir], configPath);
+  expect({ exitCode: pushedOff.exitCode, stderr: pushedOff.stderr }).toMatchObject({ exitCode: 0 });
+  expect(mintCalls).toHaveLength(0);
 });
 
 test("CLI create/exec/rm never write duplicate sdk-<rand> records or re-scan /fleet on reopen", async () => {

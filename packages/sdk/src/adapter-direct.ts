@@ -1787,7 +1787,12 @@ export class AdapterSandbox {
     );
 
     const parentCtx = getSandboxTraceContext(this);
-    const networkPolicy = parentCtx?.networkPolicy ?? this.client.session.defaultNetworkPolicy;
+
+    const networkPolicy =
+      parentCtx?.networkPolicy ??
+      (this.client.defaultNetworkAllowlist !== undefined
+        ? "allow"
+        : this.client.session.defaultNetworkPolicy);
 
     const traceDisabled =
       traceOption === false || (traceOption !== true && parentCtx?.traceDisabled);

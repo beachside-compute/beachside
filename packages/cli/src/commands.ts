@@ -1055,11 +1055,14 @@ export async function onSandbox<T>(
   explicitOnly?: boolean,
   connectOptions?: { autoGuestTrace?: boolean },
 ): Promise<T> {
+  const effectiveConnectOptions =
+    connectOptions ?? (traceSpan ? { autoGuestTrace: false } : undefined);
+
   const run = async () => {
     let box: SandboxHandle<true> | undefined;
 
     try {
-      box = await session.reopen(target.record, undefined, connectOptions);
+      box = await session.reopen(target.record, undefined, effectiveConnectOptions);
 
       return await action(box);
     } catch (cause) {
