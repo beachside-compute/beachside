@@ -21,8 +21,14 @@ import {
   type SandboxUsage,
   type StateRecordPayload,
 } from "./reporting";
-import { BeachsideError, validateSandboxName, type RecoveryReference } from "./resource";
-import type { SandboxReference } from "@beachside/adapter";
+import {
+  BeachsideError,
+  validateSandboxName,
+  type RecoveryReference,
+  type SandboxCreateCloudOptions,
+  type SandboxHandle,
+} from "./resource";
+import type { Json, SandboxReference } from "@beachside/adapter";
 import { z } from "zod";
 import type { AdapterSandbox } from "./adapter-direct";
 import { internalMethod } from "./observability";
@@ -154,6 +160,7 @@ export type CloudRegistration = {
   id: string;
   ref: string;
   record: ObservedSandboxRecord;
+  fields?: Record<string, Json>;
   version: string;
 };
 
@@ -505,7 +512,7 @@ export class CloudSync {
 
   /** Seed known sandbox metadata from a caller (e.g. CLI store) to avoid `/fleet` lookups on reopen. */
   seedKnownSandbox(known: KnownCloudSandbox): void {
-    const key = identity(known.reference);
+    const key = referenceIdentity(known.reference);
 
     if (!key) return;
 
@@ -536,7 +543,7 @@ export class CloudSync {
 
   /** Known trace context seeded for a sandbox reference, even if it has no Cloud sandbox id. */
   knownTraceContext(reference: SandboxReference | null): SandboxTraceContext | undefined {
-    const key = identity(reference);
+    const key = referenceIdentity(reference);
 
     return key ? this.knownContexts.get(key) : undefined;
   }
@@ -644,7 +651,7 @@ export class CloudSync {
     options?: { strict?: boolean; action?: LifecyclePrecheckAction },
   ): Promise<Tracked | undefined> {
     if (this.oidcState === "disabled") return undefined;
-    const key = identity(reference);
+    const key = referenceIdentity(reference);
 
     if (!key) return undefined;
     const existing = this.tracked.get(key);
@@ -688,7 +695,7 @@ export class CloudSync {
         );
 
         for (const row of fleet.sandboxes) {
-          if (row.reference && identity(row.reference) === key) {
+          if (row.reference && referenceIdentity(row.reference) === key) {
             const entry: Tracked = {
               sync: this,
               id: row.id,
@@ -853,7 +860,11 @@ export class CloudSync {
    * when implicit GitHub Actions OIDC auto-detection finds that the workflow is not trusted.
    */
   async register(
-    input: { name?: string; labels?: Record<string, string> } = {},
+    input: {
+      name?: string;
+      labels?: Record<string, string>;
+      fields?: Record<string, Json>;
+    } = {},
     signal?: AbortSignal,
   ): Promise<CloudRegistration | null> {
     const labels = input.labels ?? {};
@@ -882,7 +893,7 @@ export class CloudSync {
     for (let attempt = 0; ; attempt++) {
       const name = explicitName ?? `sdk-${random(8)}`;
 
-      const record: ObservedSandboxRecord = {
+      const record: ObservedSandboxRecord = ObservedSandboxRecord.parse({
         format: 1,
         kind: "sandbox",
         name,
@@ -891,16 +902,28 @@ export class CloudSync {
         createdAt: new Date().toISOString(),
         labels: bounded,
         reference: null,
-      };
+      });
+
+      const fields = input.fields && Object.keys(input.fields).length ? input.fields : undefined;
 
       try {
-        const registered = await this.client.register(
-          name,
-          record,
-          signal ? { signal } : undefined,
-        );
+        const registered = fields
+          ? await this.client.putRecord(
+              "sandbox",
+              name,
+              { ...fields, ...record },
+              { create: true },
+              signal ? { signal } : undefined,
+            )
+          : await this.client.register(name, record, signal ? { signal } : undefined);
 
-        return { id: registered.id, ref: name, record, version: registered.version };
+        return {
+          id: registered.id,
+          ref: name,
+          record,
+          ...(fields && { fields }),
+          version: registered.version,
+        };
       } catch (cause) {
         if (
           !explicitName &&
@@ -983,18 +1006,22 @@ export class CloudSync {
     status: "created" | "failed" | "unknown",
     reference: SandboxReference | null = null,
     usage: SandboxUsage = {},
-  ): Promise<{ record: ObservedSandboxRecord; version: string }> {
-    const record: ObservedSandboxRecord = ObservedSandboxRecord.parse({
+    extra?: { recovery?: RecoveryReference },
+  ): Promise<{ record: StateRecordPayload; version: string }> {
+    const core: ObservedSandboxRecord = ObservedSandboxRecord.parse({
       ...registration.record,
       ...usage,
       status,
       reference: observedReference(reference),
     });
 
+    const payload: StateRecordPayload =
+      registration.fields || extra ? { ...registration.fields, ...extra, ...core } : core;
+
     const updated = await this.client.updateRecord(
       "sandbox",
       registration.ref,
-      record,
+      payload,
       registration.version,
       { expectedId: registration.id },
     );
@@ -1501,9 +1528,37 @@ const trackedHandles = new WeakMap<AdapterSandbox, Tracked>();
 /** Reopened sandboxes explicitly opted out of Cloud tracking via `sandboxes.get(ref, { cloud: false })`. */
 const untrackedHandles = new WeakSet<AdapterSandbox>();
 
-/** Mark a reopened sandbox handle as explicitly opted out of Beachside Cloud tracking. */
-export function markSandboxUntracked(box: AdapterSandbox): void {
-  untrackedHandles.add(box);
+function asAdapterSandbox(box: SandboxHandle): AdapterSandbox {
+  // SAFETY: Every SDK SandboxHandle returned by Beachside is an AdapterSandbox instance.
+  return box as AdapterSandbox;
+}
+
+/** Mark a sandbox handle as explicitly opted out of Beachside Cloud tracking. */
+export function markSandboxUntracked(box: SandboxHandle): void {
+  const adapterBox = asAdapterSandbox(box);
+  untrackedHandles.add(adapterBox);
+  const sync = adapterBox.syncClient;
+  const key = referenceIdentity(adapterBox.reference);
+
+  if (sync && key) sync.tracked.delete(key);
+  trackedHandles.delete(adapterBox);
+}
+
+/** Seed in-memory Cloud tracking on a sandbox handle without performing a Cloud state write. */
+export function trackSandboxHandle(
+  box: SandboxHandle,
+  info: {
+    id: string;
+    ref: string;
+    name: string;
+    record?: StateRecordPayload;
+    version?: string;
+  },
+): void {
+  const adapterBox = asAdapterSandbox(box);
+
+  if (!adapterBox.syncClient) return;
+  seedTrackedSandbox(adapterBox, adapterBox.syncClient, info);
 }
 
 /** Per-sandbox trace context captured at create/restore/fork, even when Cloud sync is off. */
@@ -1533,7 +1588,7 @@ function canonicalReferenceScope(scope: SandboxReference["scope"]) {
   };
 }
 
-function identity(reference: SandboxReference | null): string | null {
+function referenceIdentity(reference: SandboxReference | null): string | null {
   return reference
     ? JSON.stringify([
         reference.provider,
@@ -1548,11 +1603,15 @@ export function trackSandbox(
   sync: CloudSync,
   registration: CloudRegistration,
 ): Tracked {
+  const record: StateRecordPayload = registration.fields
+    ? { ...registration.fields, ...registration.record }
+    : registration.record;
+
   return seedTrackedSandbox(box, sync, {
     id: registration.id,
     ref: registration.ref,
     name: registration.record.name,
-    record: registration.record,
+    record,
     version: registration.version,
   });
 }
@@ -1570,7 +1629,7 @@ export function seedTrackedSandbox(
   },
 ): Tracked {
   untrackedHandles.delete(box);
-  const key = identity(box.reference);
+  const key = referenceIdentity(box.reference);
 
   const entry: Tracked = {
     sync,
@@ -1594,14 +1653,38 @@ function trackedEntry(box: AdapterSandbox): Tracked | undefined {
   const sync = box.syncClient;
 
   if (!sync) return undefined;
-  const key = identity(box.reference);
+  const key = referenceIdentity(box.reference);
 
   return key ? sync.tracked.get(key) : trackedHandles.get(box);
 }
 
+/** Full Beachside Cloud tracking metadata for a sandbox handle. */
+export type TrackedSandboxInfo = {
+  id: string;
+  ref: string;
+  name: string;
+  record?: StateRecordPayload;
+  version?: string;
+};
+
 /** The Beachside Cloud sandbox id recorded for `box` when created through this client, if any. */
 export function trackedSandboxRef(box: AdapterSandbox): string | undefined {
   return trackedEntry(box)?.id;
+}
+
+/** Full Beachside Cloud tracking metadata for `box`, if tracked by this client. */
+export function trackedSandboxInfo(box: SandboxHandle): TrackedSandboxInfo | undefined {
+  const entry = trackedEntry(asAdapterSandbox(box));
+
+  if (!entry) return undefined;
+
+  return {
+    id: entry.id,
+    ref: entry.ref,
+    name: entry.name,
+    ...(entry.record !== undefined && { record: entry.record }),
+    ...(entry.version !== undefined && { version: entry.version }),
+  };
 }
 
 /** Resolve and cache the Beachside Cloud record for a reopened sandbox, failing open on errors. */
@@ -1723,7 +1806,7 @@ export async function untrackSandbox(
   const sync = box.syncClient;
 
   if (!sync) return;
-  const key = identity(box.reference);
+  const key = referenceIdentity(box.reference);
   const entry = precheck?.entry ?? (key ? sync.tracked.get(key) : trackedHandles.get(box));
 
   if (!entry) return;
@@ -1757,13 +1840,27 @@ export type SyncedCreateOutcome = {
 /** Register, create, confirm via CAS: `failed` when the provider refused, `unknown` when it may exist. */
 export async function syncedCreate(
   sync: CloudSync | null | undefined,
-  request: { name?: string; labels?: Record<string, string>; region?: string } | undefined,
+  request:
+    | {
+        name?: string;
+        labels?: Record<string, string>;
+        region?: string;
+        cloud?: SandboxCreateCloudOptions;
+      }
+    | undefined,
   signal: AbortSignal | undefined,
   create: (registration: CloudRegistration | null) => Promise<SyncedCreateOutcome>,
   action: SyncedCreateAction = "create",
   onUsage?: (usage: SandboxUsage) => void,
 ): Promise<AdapterSandbox> {
   if (request?.name !== undefined) validateSandboxName(request.name);
+
+  if (request?.cloud === false) {
+    const { box } = await create(null);
+    markSandboxUntracked(box);
+
+    return box;
+  }
 
   if (!sync || !sync.syncEnabled) return (await create(null)).box;
 
@@ -1772,7 +1869,11 @@ export async function syncedCreate(
     throw new BeachsideError("WAIT_ABORTED", "Waiting stopped before submission", "none");
 
   const registration = await sync.register(
-    { name: request?.name, labels: request?.labels },
+    {
+      name: request?.name,
+      labels: request?.labels,
+      ...(request?.cloud?.fields && { fields: request.cloud.fields }),
+    },
     signal,
   );
 
@@ -1783,7 +1884,28 @@ export async function syncedCreate(
     outcome = await create(registration);
   } catch (error) {
     const refused = error instanceof BeachsideError && error.effect === "none";
-    await sync.settle(registration, refused ? "failed" : "unknown").catch(() => undefined);
+
+    if (refused) {
+      await sync.settle(registration, "failed").catch(() => undefined);
+    } else {
+      let sandboxRef: SandboxReference | null = null;
+      let recovery: RecoveryReference | undefined;
+
+      if (error instanceof BeachsideError) {
+        if (error.outcome && "sandbox" in error.outcome && error.outcome.sandbox) {
+          sandboxRef = error.outcome.sandbox;
+        } else if (error.reference?.sandboxReference) {
+          sandboxRef = error.reference.sandboxReference;
+        }
+
+        if (error.reference) recovery = error.reference;
+      }
+
+      await sync
+        .settle(registration, "unknown", sandboxRef, undefined, recovery ? { recovery } : undefined)
+        .catch(() => undefined);
+    }
+
     throw error;
   }
 

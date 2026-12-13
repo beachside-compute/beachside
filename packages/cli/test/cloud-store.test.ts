@@ -253,21 +253,17 @@ test("CloudStateStore supports full CRUD, CAS, and listing across sandbox, image
   expect(await store.get("sandbox", "web")).toBeNull();
 });
 
-test("CloudStateStore settles a rejected creating claim to failed, freeing the name immediately", async () => {
+test("CloudStateStore.remove deletes a sandbox record directly and frees the name immediately", async () => {
   const fake = fakeCloudFetch();
   const store = makeStore(fake.fetch);
 
-  const { version } = await store.create("sandbox", "web", sandbox("web", "creating"));
+  const { version } = await store.create("sandbox", "web", sandbox("web", "created"));
   await store.remove("sandbox", "web", version);
 
-  expect(fake.failed).toHaveLength(1);
-  expect(fake.failed[0]?.record).toMatchObject({ name: "web", status: "failed" });
-  expect("id" in (fake.failed[0]?.record ?? {})).toBe(false);
-  expect("cloudId" in (fake.failed[0]?.record ?? {})).toBe(false);
   expect(await store.get("sandbox", "web")).toBeNull();
 
   // Name is immediately reusable.
-  const reused = await store.create("sandbox", "web", sandbox("web", "creating"));
+  const reused = await store.create("sandbox", "web", sandbox("web", "created"));
 
   expect(reused.version).toBeTruthy();
 });

@@ -37,6 +37,7 @@ import {
   validateSandboxName,
   type NetworkPolicy,
   type ReadOptions,
+  type SandboxCreateCloudOptions,
   type SandboxHandle,
   type SnapshotHandle,
   type ImageHandle,
@@ -109,6 +110,11 @@ export type RestoreInput = Omit<RestoreRequest, "networkPolicy" | "lifetimeSecon
      * sandbox-scoped Beachside Cloud ingest token.
      */
     trace?: boolean;
+    /**
+     * Per-call Beachside Cloud sync control: set `false` to skip Cloud registration/settlement for
+     * this restore, or `{ fields }` to merge additional metadata onto the Cloud sandbox record.
+     */
+    cloud?: SandboxCreateCloudOptions;
   };
 
 export type WaitOptions = ReadOptions & { pollMs?: number };
@@ -217,11 +223,19 @@ export class AdapterSnapshot {
         name: z.string().optional(),
         network: z.string().min(1).max(128).optional(),
         trace: z.boolean().optional(),
+        cloud: z
+          .union([
+            z.literal(false),
+            z.strictObject({
+              fields: z.record(z.string(), z.json()).optional(),
+            }),
+          ])
+          .optional(),
       })
       .safeParse(normalized);
 
     if (!selection.success) throw new BeachsideError("INVALID_ARGUMENT", "Invalid restore request");
-    const { name: _name, network, lifecycle, trace, ...rest } = selection.data;
+    const { name: _name, network, lifecycle, trace, cloud: _cloud, ...rest } = selection.data;
     // SAFETY: splitEnv passes anything that is not a plain object through for validation below.
     const split = splitEnv(rest.env as RestoreInput["env"]);
 

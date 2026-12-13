@@ -3,6 +3,13 @@ import { clampTraceTtlSeconds } from "./trace";
 import { DEFAULT_SUMMARY_TIMEOUT_MS, type OperationSummary } from "./operation-summaries";
 
 export {
+  markSandboxUntracked,
+  trackSandboxHandle,
+  trackedSandboxInfo,
+  type TrackedSandboxInfo,
+} from "./cloud-sync";
+
+export {
   DEFAULT_CLOUD_URL,
   DEFAULT_OTLP_ENDPOINT,
   applyGuestTraceEnv,

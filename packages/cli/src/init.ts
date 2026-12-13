@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import type { AdapterSetup, Json } from "@beachside/adapter";
-import { NonzeroExitError, type BeachsideClient } from "beachside";
+import { BeachsideError, NonzeroExitError, type BeachsideClient } from "beachside";
 import { z } from "zod";
 import { installAdapters } from "./adapters";
 import { CloudStateStore } from "./cloud-store";
@@ -477,13 +477,16 @@ export async function trySandbox(
   const command = TRY_COMMAND_DISPLAY;
 
   let store: StateStore;
+  let cloudBacked = false;
   let recordedInCloud = false;
-  let claimed: { record: SandboxRecord; version: string };
+  let claimed: { record: SandboxRecord; version: string } | undefined;
 
   try {
     store = await session.store();
-    recordedInCloud = store instanceof CloudStateStore;
-    claimed = await claimTrySandbox(store, draft, client.provider);
+    cloudBacked = store instanceof CloudStateStore;
+    recordedInCloud = cloudBacked;
+
+    if (!cloudBacked) claimed = await claimTrySandbox(store, draft, client.provider);
   } catch (cause) {
     if (signal.aborted) throw cause;
     const report = describeError(cause);
@@ -501,21 +504,70 @@ export async function trySandbox(
     };
   }
 
-  const sandboxName = claimed.record.name;
-  let version = claimed.version;
+  const sandboxName = claimed ? claimed.record.name : trySandboxName(draft.name);
+  let version = claimed?.version;
   let box: Awaited<ReturnType<typeof client.sandboxes.create>>;
 
   onPhase?.("creating", sandboxName);
 
   try {
-    box = await client.sandboxes.create({}, { signal });
+    box = await client.sandboxes.create(
+      cloudBacked ? { name: sandboxName, cloud: { fields: { profile: draft.name } } } : {},
+      { signal },
+    );
   } catch (cause) {
     if (signal.aborted) {
-      await store.remove("sandbox", sandboxName, version).catch(() => undefined);
+      if (!cloudBacked) await store.remove("sandbox", sandboxName, version).catch(() => undefined);
       throw cause;
     }
 
     const report = describeError(cause);
+
+    if (cloudBacked) {
+      if (
+        cause instanceof BeachsideError &&
+        cause.code === "CLOUD_WRITE_FAILED" &&
+        cause.effect === "applied"
+      ) {
+        return {
+          status: "failed",
+          phase: "create",
+          sandbox: sandboxName,
+          command,
+          code: report.code,
+          reason: report.message,
+          leftover: sandboxName,
+          destroyed: false,
+          recordedInCloud: false,
+        };
+      }
+
+      if (report.outcome === "rejected") {
+        return {
+          status: "failed",
+          phase: "create",
+          sandbox: sandboxName,
+          command,
+          code: report.code,
+          reason: report.message,
+          leftover: null,
+          destroyed: false,
+          recordedInCloud,
+        };
+      }
+
+      return {
+        status: "failed",
+        phase: "create",
+        sandbox: sandboxName,
+        command,
+        code: report.code,
+        reason: report.message,
+        leftover: sandboxName,
+        destroyed: false,
+        recordedInCloud,
+      };
+    }
 
     if (report.outcome === "rejected") {
       await store.remove("sandbox", sandboxName, version).catch(() => undefined);
@@ -540,8 +592,8 @@ export async function trySandbox(
       .update(
         "sandbox",
         sandboxName,
-        { ...claimed.record, status: "unknown", reference, recovery },
-        version,
+        { ...claimed!.record, status: "unknown", reference, recovery },
+        version!,
       )
       .catch(() => undefined);
 
@@ -558,17 +610,19 @@ export async function trySandbox(
     };
   }
 
-  const createdRecord: SandboxRecord = {
-    ...claimed.record,
-    status: "created",
-    reference: box.reference,
-  };
+  if (!cloudBacked && claimed) {
+    const createdRecord: SandboxRecord = {
+      ...claimed.record,
+      status: "created",
+      reference: box.reference,
+    };
 
-  try {
-    ({ version } = await store.update("sandbox", sandboxName, createdRecord, version));
-  } catch {
-    // Recording failed after creation; keep going so exec/destroy still runs and never leaks the box.
-    recordedInCloud = false;
+    try {
+      ({ version } = await store.update("sandbox", sandboxName, createdRecord, version!));
+    } catch {
+      // Recording failed after creation; keep going so exec/destroy still runs and never leaks the box.
+      recordedInCloud = false;
+    }
   }
 
   let failure: { code: string; reason: string; output?: string } | null = null;
@@ -609,33 +663,47 @@ export async function trySandbox(
 
   onPhase?.("destroying", sandboxName);
 
+  let recordRemoveFailure: { code: string; reason: string } | null = null;
+
   // The test sandbox is destroyed even after Ctrl-C, then the interruption ends the run.
   try {
     await box.destroy();
   } catch (cause) {
     const report = describeError(cause);
 
-    return {
-      status: "failed",
-      phase: "destroy",
-      sandbox: sandboxName,
-      command,
-      ...(output && { output }),
-      code: report.code,
-      reason: `${failure ? `${failure.reason}; ` : ""}the test sandbox could not be destroyed: ${report.message}`,
-      leftover: sandboxName,
-      destroyed: false,
-      recordedInCloud,
-    };
+    if (
+      cloudBacked &&
+      cause instanceof BeachsideError &&
+      cause.code === "CLOUD_WRITE_FAILED" &&
+      cause.effect === "applied"
+    ) {
+      recordRemoveFailure = { code: report.code, reason: report.message };
+    } else {
+      return {
+        status: "failed",
+        phase: "destroy",
+        sandbox: sandboxName,
+        command,
+        ...(output && { output }),
+        code: report.code,
+        reason: `${failure ? `${failure.reason}; ` : ""}the test sandbox could not be destroyed: ${report.message}`,
+        leftover: sandboxName,
+        destroyed: false,
+        recordedInCloud,
+      };
+    }
   }
 
-  let recordRemoveFailure: { code: string; reason: string } | null = null;
-
-  try {
-    await store.remove("sandbox", sandboxName, version);
-  } catch (cause) {
-    const report = describeError(cause);
-    recordRemoveFailure = { code: report.code, reason: report.message };
+  if (cloudBacked) {
+    if (!recordRemoveFailure && store instanceof CloudStateStore)
+      await store.cache?.drop(sandboxName).catch(() => undefined);
+  } else {
+    try {
+      await store.remove("sandbox", sandboxName, version);
+    } catch (cause) {
+      const report = describeError(cause);
+      recordRemoveFailure = { code: report.code, reason: report.message };
+    }
   }
 
   if (interrupted)

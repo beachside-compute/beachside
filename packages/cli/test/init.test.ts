@@ -928,6 +928,7 @@ test("when signed in to Beachside Cloud, init smoke test reports to Fleet and sh
 
   const cloudToken = "cloud-session-token-0123456789abcdef";
   const events: { method: string; path: string; status?: string }[] = [];
+  const stored = new Map<string, { id: string; version: string; record: unknown }>();
   let seq = 0;
 
   const cloud = Bun.serve({
@@ -942,6 +943,14 @@ test("when signed in to Beachside Cloud, init smoke test reports to Fleet and sh
       if (request.method === "POST" && pathname.endsWith("/operations"))
         return new Response(null, { status: 202 });
 
+      if (request.method === "GET") {
+        const entry = stored.get(pathname);
+
+        return entry
+          ? Response.json(entry)
+          : Response.json({ error: { code: "not_found" } }, { status: 404 });
+      }
+
       const raw = request.method === "PUT" ? await request.json().catch(() => null) : null;
       const parsed = z.object({ record: z.looseObject({ status: z.string() }) }).safeParse(raw);
 
@@ -953,13 +962,19 @@ test("when signed in to Beachside Cloud, init smoke test reports to Fleet and sh
 
       if (request.method === "PUT") {
         seq++;
+        const existing = stored.get(pathname);
+        const id = existing?.id ?? `sbx_${String(seq).padStart(20, "0")}`;
         const version = `v${seq}`;
-        const id = `sbx_${String(seq).padStart(20, "0")}`;
+        stored.set(pathname, { id, version, record: parsed.success ? parsed.data.record : raw });
 
-        return Response.json({ id, version }, { status: seq === 1 ? 201 : 200 });
+        return Response.json({ id, version }, { status: existing ? 200 : 201 });
       }
 
-      if (request.method === "DELETE") return new Response(null, { status: 204 });
+      if (request.method === "DELETE") {
+        stored.delete(pathname);
+
+        return new Response(null, { status: 204 });
+      }
 
       return Response.json({ error: { code: "not_found" } }, { status: 404 });
     },
@@ -1082,22 +1097,39 @@ test("a failed Cloud record removal after destroy is surfaced with rm --force re
   await seedTryCommand();
 
   const cloudToken = "cloud-session-token-0123456789abcdef";
+  const stored = new Map<string, { id: string; version: string; record: unknown }>();
   let seq = 0;
 
   const cloud = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
+    async fetch(request) {
       if (request.headers.get("authorization") !== `Bearer ${cloudToken}`)
         return Response.json({ error: { code: "unauthenticated" } }, { status: 401 });
+
+      const { pathname } = new URL(request.url);
+
+      if (request.method === "GET") {
+        const entry = stored.get(pathname);
+
+        return entry
+          ? Response.json(entry)
+          : Response.json({ error: { code: "not_found" } }, { status: 404 });
+      }
 
       if (request.method === "PUT") {
         seq++;
 
-        return Response.json(
-          { id: `sbx_${String(seq).padStart(20, "0")}`, version: `v${seq}` },
-          { status: seq === 1 ? 201 : 200 },
-        );
+        const parsed = z
+          .object({ record: z.unknown() })
+          .safeParse(await request.json().catch(() => null));
+
+        const existing = stored.get(pathname);
+        const id = existing?.id ?? `sbx_${String(seq).padStart(20, "0")}`;
+        const version = `v${seq}`;
+        stored.set(pathname, { id, version, record: parsed.success ? parsed.data.record : {} });
+
+        return Response.json({ id, version }, { status: existing ? 200 : 201 });
       }
 
       if (request.method === "DELETE")

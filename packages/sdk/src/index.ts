@@ -69,6 +69,7 @@ export type {
   PreparedImage,
   ImageBuildResult,
   CreateInput,
+  SandboxCreateCloudOptions,
   NetworkPolicy,
   ExecInput,
   ExecStdinStream,
