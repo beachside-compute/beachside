@@ -1,5 +1,11 @@
 # @beachside/vercel
 
+## 0.28.2
+
+### Patch Changes
+
+- [#438](https://github.com/beachside-compute/beachside/pull/438) [`9006ac6`](https://github.com/beachside-compute/beachside/commit/9006ac6ef5c9685039e30840dc9cc1bfc7ed5335) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Stop shipping the outdated native audit and qualification plan in the package.
+
 ## 0.28.1
 
 ### Patch Changes
