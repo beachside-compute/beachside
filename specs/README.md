@@ -22,7 +22,6 @@ These are shipped contracts, not unfinished delivery plans. The roadmap owns rem
 | [State portability](provider-state-portability.md) | Snapshots/volumes (#25), cleanup configuration (#34) | Broader state sketches are not exported promises; use focused contracts below |
 | [Results and resource identities](sdk-recovery-dx.md) | Ordinary partial outcomes, scoped saved identities (#33), canonical names (#91) | Expanded persistence callbacks and workflow machinery deferred |
 | [Sandbox lifecycle](sandbox-lifecycle.md) | Reopen/inspect (#38), renewal (#55), suspend/resume (#57), owned scope and connection waits (#88–#89) | Native defaults and evidence; mounted suspension excluded |
-| [Execution and read cancellation](interactive-execution-and-access.md) | Finite E2B text streaming (#52), local read cancellation (#51) | Legacy finite E2B profile; sustained/byte/reopening behavior belongs to the process contract |
 | [Output and timeout semantics](output-and-timeouts.md) | Full decoding/previews (#53, #86), timeout/exit evidence (#54, #87) | No new native runtime-enforcement guarantee |
 | [Creation and everyday files](sandbox-basics-dx.md) | Creation/network defaults (#58, #90), text helpers (#61), directory hooks (#59) | Current filesystem guarantees in the filesystem contract; configured-creation qualification pending |
 | [Preview and process control](preview-and-process-control.md) | HTTP previews (#60) including Daytona signed public, Modal and Boat mappings, E2B local-handle termination (#66) | Private ingress qualification remains separate; current process controls are in the process contract |
@@ -31,10 +30,6 @@ These are shipped contracts, not unfinished delivery plans. The roadmap owns rem
 | [Observability](sdk-observability.md) | Tracing/diagnostics and Sentry/Datadog recipes (#24) | Metrics/events deferred; vendor UI coverage is separate from local export fixtures |
 
 These contracts are retained to explain behavior and protect guarantees, not to reopen completed implementation plans. Current SDK/adapter exports and tested public examples own exact signatures. Native research is dated evidence, not proof of current deployed behavior. The [generated support table](../apps/docs/src/content/docs/docs/providers/support.md) records live results separately; the roadmap lists remaining qualification work.
-
-## Example references
-
-- [Runnable agent examples](runnable-agent-examples.md) — implemented scope and acceptance for two OpenCode applications using public SDK execution and files on Daytona or E2B. Offline/local CLI validation and live provider acceptance remain separate.
 
 ## Engineering references
 

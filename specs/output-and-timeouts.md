@@ -2,7 +2,7 @@
 
 Implementation contract · Updated October 1, 2026 · SDK helpers merged in PR #53; timeout documentation and offline fixtures merged in PR #54
 
-This contract distinguishes capture, display and timeout evidence. Exact signatures live in the [SDK exports](../packages/sdk/src/index.ts) and current usage in the [files/output guide](../apps/docs/src/content/docs/docs/guides/files-and-output.md). The [current process IO contract](process-io-dx.md) owns additive process profiles and exec callbacks; the [legacy finite E2B profile](interactive-execution-and-access.md) retains its separate limits. Requested streaming runtime deadlines remain unsupported. Follow the [ordinary result/error contract](sdk-recovery-dx.md).
+This contract distinguishes capture, display and timeout evidence. Exact signatures live in the [SDK exports](../packages/sdk/src/index.ts) and current usage in the [files/output guide](../apps/docs/src/content/docs/docs/guides/files-and-output.md). The [current process IO contract](process-io-dx.md) owns additive process profiles and exec callbacks. Requested streaming runtime deadlines remain unsupported. Follow the [ordinary result/error contract](sdk-recovery-dx.md).
 
 ## October 11 default correction (merged #86–#87)
 

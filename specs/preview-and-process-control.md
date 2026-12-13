@@ -4,7 +4,7 @@ Implementation contract · Preview merged in #60; E2B termination merged in #66;
 
 The [current process IO contract](process-io-dx.md) owns sustained processes, incremental input, signals, byte output, terminals and reopening. This document owns preview access and retains the legacy finite E2B termination contract. Exact signatures live in the [SDK exports](../packages/sdk/src/index.ts).
 
-Preview access and [default creation and everyday files](sandbox-basics-dx.md) are merged. E2B local-handle termination and finite stdin for ordinary `exec` are implemented; incremental process input and sustained output are implemented through the additive process profiles. Applications should be able to start a server, obtain usable access information and deliberately stop their command. Keep provider choices in setup and common calls short. Use the [legacy finite streaming contract](interactive-execution-and-access.md) for the original E2B profile and the current process IO contract for newer profiles.
+Preview access and [default creation and everyday files](sandbox-basics-dx.md) are merged. E2B local-handle termination and finite stdin for ordinary `exec` are implemented; incremental process input and sustained output are implemented through the additive process profiles. Applications should be able to start a server, obtain usable access information and deliberately stop their command. Keep provider choices in setup and common calls short. Process profiles are owned by the [process IO contract](process-io-dx.md).
 
 ## Preview access
 
@@ -57,7 +57,7 @@ The standard Daytona credential is for the caller's own HTTP client, never an en
 
 ### Decision: one native termination request through an active local handle
 
-`terminate()` on the existing `ProcessHandle` shipped for E2B in #66, following the design in #64. It refines the older termination gate in [the streaming contract](interactive-execution-and-access.md): the first useful operation accepts the native PID-selection race described below; it does **not** promise immutable execution targeting. Requiring proof that a PID can never be reused would leave E2B unsupported despite its documented, useful kill operation. Applications that require that stronger guarantee cannot use this mapping. Do not manufacture generation proof to satisfy them.
+`terminate()` on the existing `ProcessHandle` shipped for E2B in #66, following the design in #64. It refines the older termination gate in the original E2B streaming slice (#52): the first useful operation accepts the native PID-selection race described below; it does **not** promise immutable execution targeting. Requiring proof that a PID can never be reused would leave E2B unsupported despite its documented, useful kill operation. Applications that require that stronger guarantee cannot use this mapping. Do not manufacture generation proof to satisfy them.
 
 ```ts
 // Exported public result; existing ProcessExit stays unchanged.

@@ -10,7 +10,7 @@ A developer should be able to explore a sandbox, create directories, move input 
 
 The implemented baseline includes directory enumeration, metadata/existence, mkdir/remove, text/binary reads and writes, copy/move, and bounded-memory large transfers on Daytona and E2B. Experimental Modal and future adapters can report unsupported operations independently.
 
-Preserve existing methods rather than replacing the SDK with a Node filesystem clone or introducing a second filesystem namespace. This contract extends the shipped [everyday-file contract](sandbox-basics-dx.md) and [read cancellation](interactive-execution-and-access.md). It does not expand volume durability, mount ownership, or snapshot guarantees.
+Preserve existing methods rather than replacing the SDK with a Node filesystem clone or introducing a second filesystem namespace. This contract extends the shipped [everyday-file contract](sandbox-basics-dx.md) and local read cancellation (#51). It does not expand volume durability, mount ownership, or snapshot guarantees.
 
 ## Portable abstraction acceptance rule
 
