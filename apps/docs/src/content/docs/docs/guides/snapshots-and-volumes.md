@@ -50,10 +50,11 @@ try {
 
 `saveResource` and `removeSavedResource` represent your application's storage functions. Save references in durable, trusted storage. Remove the saved record only after deletion is confirmed. If removing the record fails, mark it as deleted during recovery instead of repeating the provider delete.
 
-`restore()` also takes the create options `env`, `labels` and `lifecycle: { lifetimeSeconds }` for the new sandbox:
+`restore()` also takes the create options `name`, `env`, `labels` and `lifecycle: { lifetimeSeconds }` for the new sandbox (see [Name a sandbox](/docs/guides/resources/#name-a-sandbox)):
 
 ```ts
 const restored = await snapshot.restore({
+  name: "ci-worker-42",
   env: { API_TOKEN: process.env.API_TOKEN! },
   labels: { job: "ci-42" },
   lifecycle: { lifetimeSeconds: 1800 },
@@ -136,8 +137,12 @@ A restored snapshot does not strengthen the provider's network guarantees. In th
 const check = await source.checkFork();
 if (check.status !== "supported") throw new Error(check.reason);
 
-// labels and lifetimeSeconds apply where `capabilities().fork.value.options` lists them (boxd).
-const branch = await source.fork({ labels: { branch: "a" }, lifetimeSeconds: 1800 });
+// name sets the Beachside Cloud key; labels and lifetimeSeconds apply where `capabilities().fork.value.options` lists them (boxd).
+const branch = await source.fork({
+  name: "branch-a",
+  labels: { branch: "a" },
+  lifetimeSeconds: 1800,
+});
 try {
   await branch.exec({ command: ["npm", "test"] });
 } finally {

@@ -711,6 +711,23 @@ test("caller-chosen name on create validates format, detects taken names before 
   await client.close();
 });
 
+test("omitting name ignores labels['beachside.name'] and auto-generates sdk-<rand>", async () => {
+  const client = await connect();
+
+  const box = await client.sandboxes.create({
+    ...base,
+    labels: { "beachside.name": "foo" },
+  });
+
+  expect(storedRows.has("/api/orgs/org_one/state/sandbox/foo")).toBe(false);
+  expect([...storedRows.keys()]).toEqual([
+    expect.stringMatching(/^\/api\/orgs\/org_one\/state\/sandbox\/sdk-[0-9a-z]{8}$/),
+  ]);
+
+  await box.destroy();
+  await client.close();
+});
+
 test("destroy handles concurrent CAS edits safely and leaves replacement sandboxes untouched", async () => {
   const client = await connect();
 

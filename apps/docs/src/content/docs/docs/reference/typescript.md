@@ -97,33 +97,33 @@ Build results contain `prepared`, `retainedResources` and `reference`, an image 
 | `box.destroy({ signal?, storage? })`                                 | Wait for confirmed compute termination.                                           |
 | `beachside.close()`                                                  | Release client resources; does not destroy sandboxes.                             |
 
-Creation input accepts `environment`, `network` (deprecated alias `networkPolicy`), `region`, `labels`, `env` (sandbox-wide variables; see [environment variables](/docs/guides/images-and-networking/#set-environment-variables)), `mounts: MountSpec[]` and `requirements: { snapshot: SnapshotRequest }`. Omitted input resolves the adapter's configured environment. Optional operations reject with `UNSUPPORTED` when their hooks or requested guarantees are absent; current access/state can instead be unavailable or unknown.
+Creation input accepts `name` (org-unique Beachside Cloud key; omitted auto-generates `sdk-<rand>`; see [Name a sandbox](/docs/guides/resources/#name-a-sandbox)), `environment`, `network` (deprecated alias `networkPolicy`), `region`, `labels`, `env` (sandbox-wide variables; see [environment variables](/docs/guides/images-and-networking/#set-environment-variables)), `mounts: MountSpec[]` and `requirements: { snapshot: SnapshotRequest }`. Omitted input resolves the adapter's configured environment. Optional operations reject with `UNSUPPORTED` when their hooks or requested guarantees are absent; current access/state can instead be unavailable or unknown.
 
 ## Lifecycle and saved storage
 
-| API                                                     | Behavior                                                                |
-| ------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `box.renew({ forSeconds }?, { signal?, pollMs? })`      | Reset the native lifetime window; omission uses the connection default. |
-| `box.suspend({ signal?, pollMs? })`                     | Preserve eligible inactive compute using the adapter's native profile.  |
-| `box.resume({ signal?, pollMs? })`                      | Reactivate the same resource; execution continuity can remain unknown.  |
-| `box.checkSnapshot(request?)`                           | Read-only evaluation of configured capture guarantees.                  |
-| `box.snapshot(request?, { signal?, pollMs? })`          | Return `{ snapshot, capture, source }`.                                 |
-| `box.checkFork(request?)`                               | Read-only check of native fork options against this source.             |
-| `box.fork({ labels?, lifetimeSeconds? }?, { signal? })` | Copy the running sandbox with the provider's native fork.               |
-| `box.submitFork(request?, { signal? })`                 | Start a fork and return a recoverable operation handle.                 |
-| `beachside.snapshots.get(reference)`                    | Reopen a verified snapshot with a native inspection.                    |
-| `beachside.snapshots.list({ limit, cursor? })`          | Read scoped snapshot inventory and coverage.                            |
-| `snapshot.inspect({ signal?, pollMs? })`                | Observe preservation, identity and restore facts.                       |
-| `snapshot.restore(request, { signal?, pollMs? })`       | Create independent compute under an explicit network policy.            |
-| `snapshot.delete({ signal?, pollMs? })`                 | Delete an eligible retained artifact, separately from compute.          |
-| `beachside.volumes.create(input, { signal?, pollMs? })` | Create retained storage and return its handle.                          |
-| `beachside.volumes.get(reference)`                      | Reopen a verified volume with a native inspection.                      |
-| `beachside.volumes.list({ limit, cursor? })`            | Read scoped volume inventory and coverage.                              |
-| `volume.inspect({ signal?, pollMs? })`                  | Observe volume readiness and storage facts.                             |
-| `volume.at(path, { access?, subpath? })`                | Create a mount descriptor; default access is read-write.                |
-| `volume.delete({ signal?, pollMs? })`                   | Explicitly delete eligible retained storage.                            |
+| API                                                            | Behavior                                                                |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `box.renew({ forSeconds }?, { signal?, pollMs? })`             | Reset the native lifetime window; omission uses the connection default. |
+| `box.suspend({ signal?, pollMs? })`                            | Preserve eligible inactive compute using the adapter's native profile.  |
+| `box.resume({ signal?, pollMs? })`                             | Reactivate the same resource; execution continuity can remain unknown.  |
+| `box.checkSnapshot(request?)`                                  | Read-only evaluation of configured capture guarantees.                  |
+| `box.snapshot(request?, { signal?, pollMs? })`                 | Return `{ snapshot, capture, source }`.                                 |
+| `box.checkFork(request?)`                                      | Read-only check of native fork options against this source.             |
+| `box.fork({ name?, labels?, lifetimeSeconds? }?, { signal? })` | Copy the running sandbox with the provider's native fork.               |
+| `box.submitFork(request?, { signal? })`                        | Start a fork and return a recoverable operation handle.                 |
+| `beachside.snapshots.get(reference)`                           | Reopen a verified snapshot with a native inspection.                    |
+| `beachside.snapshots.list({ limit, cursor? })`                 | Read scoped snapshot inventory and coverage.                            |
+| `snapshot.inspect({ signal?, pollMs? })`                       | Observe preservation, identity and restore facts.                       |
+| `snapshot.restore(request, { signal?, pollMs? })`              | Create independent compute under an explicit network policy.            |
+| `snapshot.delete({ signal?, pollMs? })`                        | Delete an eligible retained artifact, separately from compute.          |
+| `beachside.volumes.create(input, { signal?, pollMs? })`        | Create retained storage and return its handle.                          |
+| `beachside.volumes.get(reference)`                             | Reopen a verified volume with a native inspection.                      |
+| `beachside.volumes.list({ limit, cursor? })`                   | Read scoped volume inventory and coverage.                              |
+| `volume.inspect({ signal?, pollMs? })`                         | Observe volume readiness and storage facts.                             |
+| `volume.at(path, { access?, subpath? })`                       | Create a mount descriptor; default access is read-write.                |
+| `volume.delete({ signal?, pollMs? })`                          | Explicitly delete eligible retained storage.                            |
 
-Lifecycle, capture, restore, volume creation and artifact deletion also expose `submit…` forms returning operation handles. Managers additionally expose `snapshots.delete(reference, options?)` and `volumes.delete(reference, options?)`. Snapshot and volume handles expose `provider`, `id` and `reference`; persist the complete reference. Restore accepts `mounts` descriptors, optional `resources`, and `requireIndependentLifecycle` (default true); unsupported combinations reject before allocation.
+Lifecycle, capture, restore, volume creation and artifact deletion also expose `submit…` forms returning operation handles. Managers additionally expose `snapshots.delete(reference, options?)` and `volumes.delete(reference, options?)`. Snapshot and volume handles expose `provider`, `id` and `reference`; persist the complete reference. Restore accepts `name`, `mounts` descriptors, optional `resources`, and `requireIndependentLifecycle` (default true); unsupported combinations reject before allocation.
 
 `renew` is not additive and may shorten a longer deadline. `get` and `inspect` never renew or resume. Suspension is distinct from snapshot capture. See [lifecycle guarantees](/docs/guides/resources/#reopen-and-manage-lifetime) and [snapshots and volumes](/docs/guides/snapshots-and-volumes/) for native restrictions and cleanup. `destroy` returns confirmed cleanup details and retains volumes; its `storage` policy is `"require-durable"` by default or explicitly `"allow-unconfirmed"`.
 
@@ -149,7 +149,7 @@ An SDK operation exposes `reference`, `durability: "process"`, `observe()`, and 
 
 `beachside.recover(reference)` imports a saved reference in the same verified scope and returns an operation handle. It never resubmits. `observe()` and `wait()` read existing evidence; advanced `continue({ signal? })` may dispatch a proven never-submitted next stage and must be serialized by the application. Aborting a wait stops local waiting, not provider compute.
 
-`BeachsideError` exposes `code`, `effect`, and `retryable`. `retryable` is `true` only when `effect` is `"none"`, `outcome?.status` is not `"partial"`, and `code` is a transient failure (`UNAVAILABLE`, `RATE_LIMIT`, `TIMEOUT`, or `CAPACITY`); it is always `false` once an effect is possible, partial, or applied, or on permanent rejections. `OutcomeUnknownError` and `WaitAbortedError` carry recovery references. If waiting for grant revocation stops after confirmed compute destruction, `WaitAbortedError.destroyOutcome` contains that result and `effect` is `"applied"`. `NonzeroExitError` carries a completed command's output; `NoExitCodeError` means its exit code is unconfirmed. See [Errors and recovery](/docs/guides/recovery/).
+`BeachsideError` exposes `code`, `effect`, and `retryable`. `retryable` is `true` only when `effect` is `"none"`, `outcome?.status` is not `"partial"`, and `code` is a transient failure (`UNAVAILABLE`, `RATE_LIMIT`, `TIMEOUT`, or `CAPACITY`); it is always `false` once an effect is possible, partial, or applied, or on permanent rejections (such as `CONFLICT` for a taken sandbox `name`). `CLOUD_WRITE_FAILED` carries `effect: "applied"`, `retryable: false`, and `reference` when Beachside Cloud fails to record a confirmed provider mutation. `OutcomeUnknownError` and `WaitAbortedError` carry recovery references. If waiting for grant revocation stops after confirmed compute destruction, `WaitAbortedError.destroyOutcome` contains that result and `effect` is `"applied"`. `NonzeroExitError` carries a completed command's output; `NoExitCodeError` means its exit code is unconfirmed. See [Errors and recovery](/docs/guides/recovery/).
 
 ## Advanced lifecycle
 
