@@ -115,6 +115,7 @@ Import from `beachside`.
 | `RunSetupOptions`                  | type      |
 | `SandboxCleanupError`              | re-export |
 | `SandboxCloudHint`                 | type      |
+| `SandboxCreateCloudOptions`        | type      |
 | `SandboxCredentialRevocationError` | re-export |
 | `SandboxCredentials`               | type      |
 | `SandboxGetOptions`                | type      |

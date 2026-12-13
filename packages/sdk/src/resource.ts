@@ -7,7 +7,7 @@ import type {
   AdapterOperation,
   AdapterRecoveryReference,
 } from "./adapter-direct";
-import type { OperationKind, RetainedArtifact, Scope } from "@beachside/adapter";
+import type { Json, OperationKind, RetainedArtifact, Scope } from "@beachside/adapter";
 import { SecretBindings, type SecretBinding } from "@beachside/adapter";
 import { type EnvValue, splitEnv } from "./secrets";
 import { z } from "zod";
@@ -67,6 +67,14 @@ export const Image = {
 /** Portable outbound network policy; adapters map it to native settings. */
 export type NetworkPolicy = "blocked" | "internet" | "allow" | (string & {});
 
+/** Per-call Beachside Cloud sync options for `sandboxes.create` and `snapshots.restore`. */
+export type SandboxCreateCloudOptions =
+  | false
+  | {
+      /** Additional JSON metadata fields merged onto the Cloud sandbox record (core SDK fields always win). */
+      fields?: Record<string, Json>;
+    };
+
 export type CreateInput = {
   /**
    * Optional org-unique sandbox name (`^[a-z0-9][a-z0-9-]{0,62}$`). Used as the Beachside Cloud
@@ -112,6 +120,11 @@ export type CreateInput = {
    * never enters the sandbox.
    */
   trace?: boolean;
+  /**
+   * Per-call Beachside Cloud sync control: set `false` to skip Cloud registration/settlement for
+   * this create, or `{ fields }` to merge additional metadata onto the Cloud sandbox record.
+   */
+  cloud?: SandboxCreateCloudOptions;
 } & SetupCreateOptions;
 
 export type ExecInput = {
@@ -565,7 +578,7 @@ export function validateSandboxName(name: string): string {
   return parsed.data;
 }
 
-export type ValidatedCreate = Omit<CreateInput, "name" | "network" | "env"> & {
+export type ValidatedCreate = Omit<CreateInput, "name" | "network" | "env" | "cloud"> & {
   environment: ImageInput;
   networkPolicy: string;
   env?: Record<string, string>;
@@ -652,6 +665,14 @@ function validateCreateRequest(
         .strictObject({ lifetimeSeconds: z.number().int().positive().safe().optional() })
         .optional(),
       trace: z.boolean().optional(),
+      cloud: z
+        .union([
+          z.literal(false),
+          z.strictObject({
+            fields: z.record(z.string(), z.json()).optional(),
+          }),
+        ])
+        .optional(),
     })
     .safeParse(input === undefined ? {} : input);
 
@@ -697,7 +718,7 @@ function validateCreateRequest(
     );
   }
 
-  const { name: _name, network, env: _env, trace: _trace, ...request } = parsed.data;
+  const { name: _name, network, env: _env, trace: _trace, cloud: _cloud, ...request } = parsed.data;
 
   const networkPolicy = resolveNetworkPolicy(
     network,

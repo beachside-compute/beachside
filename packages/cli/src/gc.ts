@@ -1,4 +1,5 @@
 import { BeachsideError, type SandboxListEntry } from "beachside";
+import { CloudStateStore } from "./cloud-store";
 import {
   coverageNote,
   forget,
@@ -155,7 +156,13 @@ export async function gcCommand(session: Session, flags: Flags): Promise<number>
 
       if (entry) {
         await revokeRecordedBoardToken(session, entry.record);
-        await forget(store, entry);
+
+        if (store instanceof CloudStateStore && entry.record.cloudId && result === "destroyed") {
+          await store.cache?.drop(entry.ref ?? entry.record.name);
+        } else {
+          await forget(store, entry);
+        }
+
         await noteForgetHerdr(session, entry.record.name, entry.record.addons ?? []);
       }
 

@@ -167,9 +167,6 @@ function parseRecord<K extends RecordKind>(
  * Reads and writes go directly to Beachside Cloud with no local mirror or pending queue.
  */
 export class CloudStateStore implements StateStore {
-  /** Creating sandbox claims made by this process, keyed by ref and version. */
-  private readonly creating = new Map<string, { record: SandboxRecord; version: string }>();
-
   constructor(
     readonly client: StateClient,
     /** Keeps the last sandbox record read or written, so read-only commands can skip a lookup. */
@@ -221,12 +218,6 @@ export class CloudStateStore implements StateStore {
 
       if (kind === "sandbox") {
         const cloudId = CloudSandboxId.safeParse(written.id).data;
-        const sandbox = SandboxRecord.parse(cloudId ? { ...parsed, cloudId } : parsed);
-        this.creating.delete(validName);
-
-        if (sandbox.status === "creating")
-          this.creating.set(validName, { record: sandbox, version: written.version });
-
         const persisted = recordSchemas[kind].parse(cloudId ? { ...record, cloudId } : record);
 
         return { record: persisted, version: written.version };
@@ -256,11 +247,6 @@ export class CloudStateStore implements StateStore {
     try {
       const written = await this.client.updateRecord(kind, ref, payload, version);
 
-      // Clear the creating claim only after the CAS update succeeds, so a failed update never
-      // discards recovery for an in-flight create.
-      if (kind === "sandbox" && this.creating.get(ref)?.version === version)
-        this.creating.delete(ref);
-
       if (kind === "sandbox") {
         const cloudId = CloudSandboxId.safeParse(written.id).data;
         const sandbox = SandboxRecord.parse(cloudId ? { ...record, cloudId } : record);
@@ -286,30 +272,9 @@ export class CloudStateStore implements StateStore {
     const ref = RecordRef.parse(name);
 
     try {
-      // A create that failed before/at the provider settles to `failed`, keeping history in the
-      // fleet while immediately releasing `active_ref` so the name can be reused.
-      if (kind === "sandbox") {
-        const pending = this.creating.get(ref);
-
-        if (pending && (version === undefined || pending.version === version)) {
-          await this.client.updateRecord(
-            "sandbox",
-            ref,
-            { ...cloudPayload("sandbox", ref, pending.record), status: "failed" },
-            pending.version,
-          );
-          this.creating.delete(ref);
-
-          return;
-        }
-      }
-
       await this.client.remove(kind, ref, version);
 
       if (kind === "sandbox") await this.cache?.drop(ref);
-
-      if (kind === "sandbox" && this.creating.get(ref)?.version === version)
-        this.creating.delete(ref);
     } catch (cause) {
       if (cause instanceof StateClientError) {
         if (cause.code === "CONFLICT")

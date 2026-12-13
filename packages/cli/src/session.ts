@@ -364,7 +364,6 @@ export class Session {
 
     return {
       cloud: {
-        sync: false,
         client,
         ...(tracer && { tracer }),
         ...(endpoints && { tracesUrl: endpoints.tracesUrl }),
@@ -400,7 +399,7 @@ export class Session {
   async reopen(
     record: SandboxRecord,
     client?: BeachsideClient<true>,
-    options?: { autoGuestTrace?: boolean },
+    options?: { autoGuestTrace?: boolean; ref?: string },
   ): Promise<SandboxHandle<true>> {
     if (!record.reference)
       throw new CliError(
@@ -418,7 +417,7 @@ export class Session {
       cloud: record.cloudId
         ? {
             id: record.cloudId,
-            ref: record.name,
+            ref: options?.ref ?? record.name,
             name: record.name,
             ...(record.customOtel && { customOtel: true }),
           }

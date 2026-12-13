@@ -18,8 +18,11 @@ import {
   StateRecordPayload,
   createGitHubOidcTokenProvider,
   fleetStatus,
+  markSandboxUntracked,
   observedReference,
   sandboxUsage,
+  trackSandboxHandle,
+  trackedSandboxInfo,
   type CloudRetryEvent,
 } from "./reporting";
 
@@ -2645,4 +2648,241 @@ test("CloudSync.postOperations skips silently while implicit OIDC is pending", a
 
   expect(posted).toBe(false);
   expect(fetchCalls).toBe(0);
+});
+
+test("create({ cloud: false }) and create({ cloud: { fields } }) with trackedSandboxInfo, markSandboxUntracked, and trackSandboxHandle", async () => {
+  const puts: StateRecordPayload[] = [];
+  const deletes: string[] = [];
+  const stored = new Map<string, { id: string; version: string; record: StateRecordPayload }>();
+  let seq = 0;
+
+  const customFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_fields", slug: "fields-org", name: "Fields Org" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (url.pathname.startsWith("/api/orgs/org_fields/state/sandbox/")) {
+        const ref = url.pathname.split("/").pop()!;
+
+        if (method === "GET") {
+          const entry = stored.get(ref);
+
+          return entry
+            ? Response.json(entry)
+            : Response.json({ error: { code: "not_found" } }, { status: 404 });
+        }
+
+        if (method === "PUT") {
+          const body = z
+            .object({ record: StateRecordPayload })
+            .parse(JSON.parse(String(init?.body ?? "{}")));
+
+          puts.push(body.record);
+          seq++;
+          const existing = stored.get(ref);
+          const id = existing?.id ?? `sbx_${String(seq).padStart(20, "0")}`;
+          const version = `v${seq}`;
+          stored.set(ref, { id, version, record: body.record });
+
+          return Response.json({ id, version }, { status: existing ? 200 : 201 });
+        }
+
+        if (method === "DELETE") {
+          deletes.push(ref);
+          stored.delete(ref);
+
+          return new Response(null, { status: 204 });
+        }
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const client = await Beachside.connect(bindAdapter(adapter, {}, {}), {
+    cloud: {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: customFetch,
+      retries: 0,
+      trace: false,
+      operations: false,
+    },
+  });
+
+  try {
+    // 1. cloud: false skips Cloud registration/settlement completely.
+    const skipped = await client.sandboxes.create({
+      name: "skip-me",
+      environment: Image.prepared("base"),
+      network: "blocked",
+      cloud: false,
+    });
+
+    expect(puts).toHaveLength(0);
+    expect(trackedSandboxInfo(skipped)).toBeUndefined();
+    await skipped.destroy();
+    expect(deletes).toHaveLength(0);
+
+    // 2. cloud: { fields } merges extra fields on register & settle while core SDK fields win.
+    const box = await client.sandboxes.create({
+      name: "with-fields",
+      environment: Image.prepared("base"),
+      network: "blocked",
+      cloud: {
+        fields: {
+          profile: "dev",
+          image: "node:22",
+          status: "hacked-by-caller",
+          name: "wrong-name",
+        },
+      },
+    });
+
+    expect(puts).toHaveLength(2);
+    expect(puts[0]).toMatchObject({
+      name: "with-fields",
+      status: "creating",
+      profile: "dev",
+      image: "node:22",
+    });
+    expect(puts[1]).toMatchObject({
+      name: "with-fields",
+      status: "created",
+      profile: "dev",
+      image: "node:22",
+    });
+
+    const info = trackedSandboxInfo(box);
+    expect(info).toMatchObject({
+      id: "sbx_00000000000000000001",
+      ref: "with-fields",
+      name: "with-fields",
+      version: "v2",
+    });
+    expect(info?.record).toMatchObject({ profile: "dev", image: "node:22", status: "created" });
+
+    // 3. markSandboxUntracked prevents box.destroy() from deleting the Cloud record;
+    //    trackSandboxHandle transfers tracking to a replacement handle.
+    const replacement = await client.sandboxes.create({
+      environment: Image.prepared("base"),
+      network: "blocked",
+      cloud: false,
+    });
+
+    markSandboxUntracked(box);
+    await box.destroy();
+    expect(deletes).toEqual([]);
+    expect(stored.has("with-fields")).toBe(true);
+
+    trackSandboxHandle(replacement, {
+      id: info!.id,
+      ref: info!.ref,
+      name: info!.name,
+      record: info!.record,
+      version: info!.version,
+    });
+    await replacement.destroy();
+    expect(deletes).toEqual(["with-fields"]);
+    expect(stored.has("with-fields")).toBe(false);
+  } finally {
+    await client.close();
+  }
+});
+
+test("syncedCreate settles unknown status with recovery reference when provider outcome is unknown", async () => {
+  const puts: StateRecordPayload[] = [];
+  let seq = 0;
+
+  const customFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_unk", slug: "unk-org", name: "Unk Org" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (method === "PUT" && url.pathname === "/api/orgs/org_unk/state/sandbox/uncertain-box") {
+        const body = z
+          .object({ record: StateRecordPayload })
+          .parse(JSON.parse(String(init?.body ?? "{}")));
+
+        puts.push(body.record);
+        seq++;
+
+        return Response.json(
+          { id: "sbx_00000000000000000077", version: `v${seq}` },
+          { status: seq === 1 ? 201 : 200 },
+        );
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const uncertainAdapter = bindAdapter(
+    defineAdapter({
+      name: "fake-uncertain",
+      config: z.strictObject({}),
+      credentials: z.strictObject({}),
+      connect: async () => ({
+        scope: { authority: { kind: "account", id: "one" }, partition: {} },
+        supports: { images: ["prepared"], network: ["blocked"] },
+        create: async () => {
+          throw new Error("network lost while creating");
+        },
+        destroy: async () => ({ retainedResources: [] }),
+      }),
+    }),
+    {},
+    {},
+  );
+
+  const client = await Beachside.connect(uncertainAdapter, {
+    cloud: {
+      url: "https://cloud.beachsidecompute.com",
+      token: apiToken,
+      fetch: customFetch,
+      retries: 0,
+      trace: false,
+      operations: false,
+    },
+  });
+
+  try {
+    await expect(
+      client.sandboxes.create({
+        name: "uncertain-box",
+        environment: Image.prepared("base"),
+        network: "blocked",
+        cloud: { fields: { profile: "dev" } },
+      }),
+    ).rejects.toThrow();
+
+    expect(puts).toHaveLength(2);
+    expect(puts[0]).toMatchObject({ name: "uncertain-box", status: "creating", profile: "dev" });
+    expect(puts[1]).toMatchObject({
+      name: "uncertain-box",
+      status: "unknown",
+      profile: "dev",
+    });
+    expect(puts[1]?.recovery).toMatchObject({ kind: "create", provider: "fake-uncertain" });
+  } finally {
+    await client.close();
+  }
 });

@@ -26,10 +26,14 @@ import {
   type SetupStepOptions,
 } from "beachside";
 import {
+  CloudSandboxId,
   RecordRef,
   formatTraceStatus,
   hasUserOtelEnv,
+  markSandboxUntracked,
   sandboxUsage,
+  trackSandboxHandle,
+  trackedSandboxInfo,
   withOperationContext,
   type OperationSummarySetupCache,
 } from "beachside/reporting";
@@ -120,7 +124,7 @@ import {
   listAll,
   RecordName,
   type SandboxConfigRecord,
-  type SandboxRecord,
+  SandboxRecord,
   type SnapshotRecord,
   type StateStore,
   type Versioned,
@@ -643,6 +647,7 @@ function seconds(ms: number): string {
 
 async function createOnce(session: Session, request: CreateRequest): Promise<Created> {
   const store = await session.store();
+  const cloudBacked = store instanceof CloudStateStore;
   const source = request.snapshot ? await snapshotSource(session, request.snapshot) : null;
   const profile = source ? await restoreProfile(session, source) : await session.profile();
   const image = request.image ?? (source || request.prepared ? undefined : profileImage(profile));
@@ -656,7 +661,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
       );
 
       try {
-        const box = await session.reopen(current.record, client);
+        const box = await session.reopen(current.record, client, { ref: current.ref });
 
         session.noteTraceSandboxId(current.record.cloudId);
 
@@ -698,26 +703,49 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     if (envSetPins.length) configPin.envSets = envSetPins;
   }
 
-  const claimed = await claimName(
-    store,
-    {
-      format: 1,
-      kind: "sandbox",
-      status: "creating",
-      profile: profile.name,
-      provider: profile.provider,
-      createdAt: new Date().toISOString(),
-      labels: request.labels,
-      image: source ? `snapshot:${source.name}` : (image ?? request.prepared),
-      reference: null,
-      ...(configPin && { config: configPin }),
-      ...(secretRecords(request).length && { secrets: secretRecords(request) }),
-    },
-    request.name,
-    request.ifNotExists,
-  );
+  const recordImage = source ? `snapshot:${source.name}` : (image ?? request.prepared);
+  const recordSecrets = secretRecords(request);
 
-  session.noteTraceSandboxId(claimed.record.cloudId);
+  let claimed: Versioned | undefined;
+  let sandboxName: string;
+
+  if (cloudBacked) {
+    sandboxName = request.name ? checkName(request.name) : generatedName();
+
+    if (request.name) {
+      const existing = await store.get("sandbox", sandboxName);
+
+      if (existing)
+        throw new CliError(
+          "CONFLICT",
+          `Name ${sandboxName} is already in use`,
+          request.ifNotExists
+            ? "its record is not a confirmed sandbox (still creating, or outcome unknown); check `beachside inspect`, or drop it with `beachside rm --force`"
+            : "pass --if-not-exists to reuse it, or choose another --name",
+        );
+    }
+  } else {
+    claimed = await claimName(
+      store,
+      {
+        format: 1,
+        kind: "sandbox",
+        status: "creating",
+        profile: profile.name,
+        provider: profile.provider,
+        createdAt: new Date().toISOString(),
+        labels: request.labels,
+        image: recordImage,
+        reference: null,
+        ...(configPin && { config: configPin }),
+        ...(recordSecrets.length && { secrets: recordSecrets }),
+      },
+      request.name,
+      request.ifNotExists,
+    );
+    sandboxName = claimed.record.name;
+    session.noteTraceSandboxId(claimed.record.cloudId);
+  }
 
   const traceOnCreate = await shouldTrace(session, request.trace, profile);
 
@@ -748,7 +776,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
         );
     }
   } catch (cause) {
-    await store.remove("sandbox", claimed.record.name, claimed.version);
+    if (claimed) await store.remove("sandbox", claimed.record.name, claimed.version);
     throw cause;
   }
 
@@ -767,7 +795,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
           "use a provider that does, or pass the grant's variables to each command with --env",
         );
 
-      grant = await acquireGrant(session, request.grant, `beachside ${claimed.record.name}`);
+      grant = await acquireGrant(session, request.grant, `beachside ${sandboxName}`);
       const clash = Object.keys(grant.grant.env).find((name) => taken.includes(name));
 
       if (clash) {
@@ -778,12 +806,13 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
         );
       }
     } catch (cause) {
-      await store.remove("sandbox", claimed.record.name, claimed.version);
+      if (claimed) await store.remove("sandbox", claimed.record.name, claimed.version);
       throw cause;
     }
 
     input.env = { ...input.env, ...grant.grant.env };
-    claimed.record.grant = grant.record;
+
+    if (claimed) claimed.record.grant = grant.record;
   }
 
   // The board token joins the sandbox env the same way; it is minted only once nothing else refused.
@@ -811,29 +840,48 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
           "use a provider that does, or mint a token with `beachside board token mint <agent>` and pass it with --env",
         );
 
-      board = await mintBoardToken(session, request.board, claimed.record.name);
+      board = await mintBoardToken(session, request.board, sandboxName);
     } catch (cause) {
       await giveBack();
-      await store.remove("sandbox", claimed.record.name, claimed.version);
+
+      if (claimed) await store.remove("sandbox", claimed.record.name, claimed.version);
       throw cause;
     }
 
     input.env = { ...input.env, ...board.env };
-    claimed.record.board = board.record;
+
+    if (claimed) claimed.record.board = board.record;
   }
 
-  if (!explicitCreateTrace && hasUserOtelEnv(input.env)) {
+  const customOtel = !explicitCreateTrace && hasUserOtelEnv(input.env);
+
+  if (customOtel && claimed) {
     claimed.record.customOtel = true;
   }
 
   if (request.trace === false) input.trace = false;
   else if (explicitCreateTrace) input.trace = true;
 
+  if (cloudBacked) {
+    input.name = sandboxName;
+    input.cloud = {
+      fields: {
+        profile: profile.name,
+        ...(configPin && { config: configPin }),
+        ...(recordImage && { image: recordImage }),
+        ...(recordSecrets.length && { secrets: recordSecrets }),
+        ...(grant && { grant: grant.record }),
+        ...(board && { board: board.record }),
+        ...(customOtel && { customOtel: true }),
+      },
+    };
+  }
+
   let box: SandboxHandle<true>;
 
   const runCreate = () =>
     withOperationContext(
-      { ...(claimed.record.cloudId && { sandboxId: claimed.record.cloudId }) },
+      { ...(claimed?.record.cloudId && { sandboxId: claimed.record.cloudId }) },
       () =>
         source
           ? restoreSnapshot(session, client, source, input)
@@ -846,30 +894,71 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
           session,
           "beachside.cli.create",
           {
-            ...(claimed.record.cloudId && { sandboxId: claimed.record.cloudId }),
+            ...(claimed?.record.cloudId && { sandboxId: claimed.record.cloudId }),
             explicit: explicitCreateTrace,
           },
           runCreate,
         )
       : await runCreate();
   } catch (cause) {
+    if (
+      cloudBacked &&
+      cause instanceof BeachsideError &&
+      cause.code === "CLOUD_WRITE_FAILED" &&
+      cause.effect === "applied"
+    ) {
+      const failedRecord: SandboxRecord = {
+        format: 1,
+        kind: "sandbox",
+        name: sandboxName,
+        status: "created",
+        profile: profile.name,
+        provider: profile.provider,
+        createdAt: new Date().toISOString(),
+        labels: request.labels,
+        ...(recordImage && { image: recordImage }),
+        reference: cause.reference?.sandboxReference ?? null,
+        ...(configPin && { config: configPin }),
+        ...(recordSecrets.length && { secrets: recordSecrets }),
+        ...(grant && { grant: grant.record }),
+        ...(board && { board: board.record }),
+        ...(customOtel && { customOtel: true }),
+      };
+
+      throw unrecordedError({ record: failedRecord, unrecorded: cause });
+    }
+
     const report = describeError(cause);
 
     if (report.outcome === "rejected") {
-      await store.remove("sandbox", claimed.record.name, claimed.version);
+      if (claimed) await store.remove("sandbox", claimed.record.name, claimed.version);
 
       if (grant)
         await grant.grant
           .revoke(AbortSignal.timeout(15_000))
           .catch(() =>
             session.ctx.out.note(
-              `could not revoke the grant made for ${claimed.record.name} (${grant!.record.id}); it expires ${grant!.record.expiresAt}`,
+              `could not revoke the grant made for ${sandboxName} (${grant!.record.id}); it expires ${grant!.record.expiresAt}`,
             ),
           );
 
       if (board)
         await revokeBoardToken(session, board.record).catch((cause) =>
-          session.ctx.out.note(revokeNote(claimed.record.name, board!.record, cause)),
+          session.ctx.out.note(revokeNote(sandboxName, board!.record, cause)),
+        );
+
+      if (
+        cloudBacked &&
+        cause instanceof BeachsideError &&
+        cause.code === "CONFLICT" &&
+        request.name
+      )
+        throw new CliError(
+          "CONFLICT",
+          cause.message,
+          request.ifNotExists
+            ? "its record is not a confirmed sandbox (still creating, or outcome unknown); check `beachside inspect`, or drop it with `beachside rm --force`"
+            : "pass --if-not-exists to reuse it, or choose another --name",
         );
 
       // Adapters without a default image reject an argument-free create in SDK terms, but so
@@ -895,33 +984,90 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
 
     const reference = report.known?.reference ?? null;
     const recovery = report.known?.recovery;
-    let kept = `the store keeps ${claimed.record.name} so it can be inspected or removed`;
+    let kept = `the store keeps ${sandboxName} so it can be inspected or removed`;
 
-    try {
-      await store.update(
-        "sandbox",
-        claimed.record.name,
-        { ...claimed.record, status: "unknown", reference, recovery },
-        claimed.version,
-      );
-    } catch (storeCause) {
-      kept = `the store could not record it (${describeError(storeCause).message}); keep the reference below`;
+    if (claimed) {
+      try {
+        await store.update(
+          "sandbox",
+          claimed.record.name,
+          { ...claimed.record, status: "unknown", reference, recovery },
+          claimed.version,
+        );
+      } catch (storeCause) {
+        kept = `the store could not record it (${describeError(storeCause).message}); keep the reference below`;
+      }
     }
 
     throw new CliError(
       report.outcome === "partial" ? "PARTIAL" : "OUTCOME_UNKNOWN",
       report.message,
       request.addons.length ? `${withNeedsInternet(request.addons)}; ${kept}` : kept,
-      { sandbox: claimed.record.name, reference, recovery },
+      { sandbox: sandboxName, reference, recovery },
       report.outcome,
     );
+  }
+
+  if (cloudBacked) {
+    const tracked = trackedSandboxInfo(box);
+
+    const trackedRecord = tracked?.record
+      ? SandboxRecord.safeParse(tracked.record).data
+      : undefined;
+
+    const cloudId = tracked ? CloudSandboxId.safeParse(tracked.id).data : undefined;
+
+    const record: SandboxRecord = {
+      format: 1,
+      kind: "sandbox",
+      name: trackedRecord?.name ?? sandboxName,
+      ...(cloudId && { cloudId }),
+      status: "created",
+      profile: profile.name,
+      provider: profile.provider,
+      createdAt: trackedRecord?.createdAt ?? new Date().toISOString(),
+      labels: request.labels,
+      ...(recordImage && { image: recordImage }),
+      reference: box.reference,
+      ...(configPin && { config: configPin }),
+      ...(recordSecrets.length && { secrets: recordSecrets }),
+      ...(grant && { grant: grant.record }),
+      ...(board && { board: board.record }),
+      ...(customOtel && { customOtel: true }),
+      ...(trackedRecord?.resources && { resources: trackedRecord.resources }),
+      ...(trackedRecord?.region && { region: trackedRecord.region }),
+    };
+
+    if (!record.resources && !record.region) {
+      Object.assign(record, requestedUsage(box, profile, input.region));
+    }
+
+    session.noteTraceSandboxId(record.cloudId);
+
+    if (!box.reference)
+      session.ctx.out.note(
+        `warning: ${profile.provider} returned no reopenable reference; later commands cannot reach ${record.name}`,
+      );
+
+    if (tracked?.version) {
+      await store.cache?.put(
+        {
+          record,
+          version: tracked.version,
+          ...(tracked.ref !== record.name && { ref: tracked.ref }),
+        },
+        tracked.ref,
+      );
+    }
+
+    return { client, box, record, existing: false };
   }
 
   // Read in the background: the record is written with the requested size first, never held up.
   const observing = observedSize(session, box);
 
   let record: SandboxRecord = {
-    ...claimed.record,
+    ...claimed!.record,
     ...requestedUsage(box, profile, input.region),
     status: "created",
     reference: box.reference,
@@ -935,7 +1081,7 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
   let version: string;
 
   try {
-    ({ version } = await store.update("sandbox", record.name, record, claimed.version));
+    ({ version } = await store.update("sandbox", record.name, record, claimed!.version));
   } catch (cause) {
     const unrecorded = cause instanceof Error ? cause : new Error(String(cause));
 
@@ -962,7 +1108,7 @@ function withNeedsInternet(addons: readonly string[]): string {
 }
 
 /** The sandbox exists but the store does not know it: report it, never hide it. */
-function unrecordedError(created: Created): CliError {
+function unrecordedError(created: Pick<Created, "record" | "unrecorded">): CliError {
   return new CliError(
     "STORE_WRITE_FAILED",
     `Created ${created.record.name} but could not record it in the store: ${created.unrecorded?.message}`,
@@ -1062,7 +1208,10 @@ export async function onSandbox<T>(
     let box: SandboxHandle<true> | undefined;
 
     try {
-      box = await session.reopen(target.record, undefined, effectiveConnectOptions);
+      box = await session.reopen(target.record, undefined, {
+        ...effectiveConnectOptions,
+        ...(target.ref && { ref: target.ref }),
+      });
 
       return await action(box);
     } catch (cause) {
@@ -1697,7 +1846,14 @@ async function setUp(
 
   try {
     await created.box.destroy();
-    await (await session.store()).remove("sandbox", name);
+    const store = await session.store();
+
+    if (store instanceof CloudStateStore) {
+      await store.cache?.drop(name);
+    } else {
+      await store.remove("sandbox", name);
+    }
+
     await revokeRecordedGrant(session, created.record);
     await revokeRecordedBoardToken(session, created.record);
   } catch (cause) {
@@ -2042,10 +2198,18 @@ function cacheCapture(
       const reason = describeError(cause).message;
 
       if (caching.deferred) {
-        await box.destroy().catch(() => undefined);
         const store = await session.store();
 
-        await store.remove("sandbox", created.record.name).catch(() => undefined);
+        const destroyed = await box.destroy().then(
+          () => true,
+          () => false,
+        );
+
+        if (store instanceof CloudStateStore && destroyed) {
+          await store.cache?.drop(created.record.name).catch(() => undefined);
+        } else {
+          await store.remove("sandbox", created.record.name).catch(() => undefined);
+        }
 
         throw new CliError(
           "UNAVAILABLE",
@@ -2102,8 +2266,18 @@ function cacheCapture(
     let acquired: AcquiredGrant | undefined;
 
     const cleanupDeferredScratch = async () => {
-      await box.destroy().catch(() => undefined);
-      await (await session.store()).remove("sandbox", created.record.name).catch(() => undefined);
+      const store = await session.store();
+
+      const destroyed = await box.destroy().then(
+        () => true,
+        () => false,
+      );
+
+      if (store instanceof CloudStateStore && destroyed) {
+        await store.cache?.drop(created.record.name).catch(() => undefined);
+      } else {
+        await store.remove("sandbox", created.record.name).catch(() => undefined);
+      }
     };
 
     if (caching.deferred?.grant) {
@@ -2151,6 +2325,11 @@ function cacheCapture(
     if (restoreTraceFlag === false) restoreInput.trace = false;
     else if (explicitRestoreTrace) restoreInput.trace = true;
 
+    const store = await session.store();
+    const cloudBacked = store instanceof CloudStateStore;
+
+    if (cloudBacked) restoreInput.cloud = false;
+
     let fresh: SandboxHandle<true>;
 
     const runRestore = () =>
@@ -2178,6 +2357,8 @@ function cacheCapture(
       throw cause;
     }
 
+    if (cloudBacked) markSandboxUntracked(box);
+
     await box.destroy().catch((cause: unknown) => {
       out.note(`could not remove the scratch sandbox (${describeError(cause).message})`);
     });
@@ -2190,11 +2371,26 @@ function cacheCapture(
 
     if (acquired) created.record.grant = acquired.record;
 
-    const store = await session.store();
     const current = await store.get("sandbox", created.record.name);
 
-    if (current && sameSandbox(current.record, previous))
-      await store.update("sandbox", created.record.name, created.record, current.version);
+    if (current && sameSandbox(current.record, previous)) {
+      const updated = await store.update(
+        "sandbox",
+        created.record.name,
+        created.record,
+        current.version,
+      );
+
+      if (cloudBacked && created.record.cloudId) {
+        trackSandboxHandle(fresh, {
+          id: created.record.cloudId,
+          ref: current.ref ?? created.record.name,
+          name: created.record.name,
+          record: created.record,
+          version: updated.version,
+        });
+      }
+    }
 
     return fresh;
   };
@@ -2674,52 +2870,99 @@ export function lifecycleCommand(action: "suspend" | "resume") {
     const reached = (state: string) =>
       action === "suspend" ? state === "suspended" || state === "stopped" : state === "running";
 
-    const { state, reference } = await onSandbox(
-      session,
-      target,
-      async (box) => {
-        const { signal } = session.ctx;
+    const store = await session.store();
+    const cloudBacked = store instanceof CloudStateStore;
+    let reconciled = false;
 
-        try {
-          const result =
-            action === "suspend" ? await box.suspend({ signal }) : await box.resume({ signal });
+    let state: string;
+    let reference: SandboxRecord["reference"];
+    let tracked: ReturnType<typeof trackedSandboxInfo>;
 
-          return { state: result.observation.state, reference: box.reference };
-        } catch (cause) {
-          // Already there, as after a run whose record could not be saved: record it now.
-          if (!(cause instanceof BeachsideError) || cause.code !== "CONFLICT") throw cause;
-          const observed = await box.inspect({ signal });
+    try {
+      ({ state, reference, tracked } = await onSandbox(
+        session,
+        target,
+        async (box) => {
+          const { signal } = session.ctx;
 
-          if (!reached(observed.state)) throw cause;
+          try {
+            const result =
+              action === "suspend" ? await box.suspend({ signal }) : await box.resume({ signal });
 
-          return { state: observed.state, reference: box.reference };
-        }
-      },
-      `beachside.cli.${action}`,
-      traceFlag(flags),
-    );
+            return {
+              state: result.observation.state,
+              reference: box.reference,
+              tracked: trackedSandboxInfo(box),
+            };
+          } catch (cause) {
+            // Already there, as after a run whose record could not be saved: record it now.
+            if (!(cause instanceof BeachsideError) || cause.code !== "CONFLICT") throw cause;
+            const observed = await box.inspect({ signal });
+
+            if (!reached(observed.state)) throw cause;
+
+            reconciled = true;
+
+            return {
+              state: observed.state,
+              reference: box.reference,
+              tracked: trackedSandboxInfo(box),
+            };
+          }
+        },
+        `beachside.cli.${action}`,
+        traceFlag(flags),
+      ));
+    } catch (cause) {
+      if (
+        cloudBacked &&
+        cause instanceof BeachsideError &&
+        cause.code === "CLOUD_WRITE_FAILED" &&
+        cause.effect === "applied"
+      ) {
+        const observedState = action === "suspend" ? "suspended" : "running";
+
+        throw new CliError(
+          "STORE_WRITE_FAILED",
+          `${past} ${record.name}, but could not record it: ${describeError(cause).message}`,
+          `${record.provider} reports ${record.name} as ${observedState} while its record still says ${record.status}; run \`beachside ${action} ${record.name}\` again once the store is reachable to record it`,
+          { sandbox: record.name, reference: record.reference },
+          "partial",
+        );
+      }
+
+      throw cause;
+    }
 
     let updated: SandboxRecord = { ...record, status, reference: reference ?? record.reference };
     let gone = false;
 
-    try {
-      const store = await session.store();
-      const current = await store.get("sandbox", ref);
-
-      gone = !current || !sameSandbox(current.record, record);
-
-      if (current && !gone) {
-        updated = { ...current.record, status, reference: reference ?? current.record.reference };
-        await store.update("sandbox", ref, updated, current.version);
+    if (cloudBacked && !reconciled && record.cloudId) {
+      if (tracked?.version) {
+        await store.cache?.put(
+          { record: updated, version: tracked.version, ...(ref !== updated.name && { ref }) },
+          ref,
+        );
       }
-    } catch (cause) {
-      throw new CliError(
-        "STORE_WRITE_FAILED",
-        `${past} ${record.name}, but could not record it: ${describeError(cause).message}`,
-        `${record.provider} reports ${record.name} as ${state} while its record still says ${record.status}; run \`beachside ${action} ${record.name}\` again once the store is reachable to record it`,
-        { sandbox: record.name, reference: updated.reference },
-        "partial",
-      );
+    } else {
+      try {
+        const current = await store.get("sandbox", ref);
+
+        gone = !current || !sameSandbox(current.record, record);
+
+        if (current && !gone) {
+          updated = { ...current.record, status, reference: reference ?? current.record.reference };
+          await store.update("sandbox", ref, updated, current.version);
+        }
+      } catch (cause) {
+        throw new CliError(
+          "STORE_WRITE_FAILED",
+          `${past} ${record.name}, but could not record it: ${describeError(cause).message}`,
+          `${record.provider} reports ${record.name} as ${state} while its record still says ${record.status}; run \`beachside ${action} ${record.name}\` again once the store is reachable to record it`,
+          { sandbox: record.name, reference: updated.reference },
+          "partial",
+        );
+      }
     }
 
     if (gone)
@@ -2973,7 +3216,7 @@ async function removeOne(
     let box: SandboxHandle<true>;
 
     try {
-      box = await session.reopen(record);
+      box = await session.reopen(record, undefined, { ref: target.ref });
     } catch (cause) {
       if (!(cause instanceof BeachsideError) || cause.code !== "NOT_FOUND") throw cause;
 
@@ -2988,9 +3231,33 @@ async function removeOne(
     return { kind: "destroyed" as const, destroyed };
   };
 
-  const outcome = await withSandboxTrace(session, "beachside.cli.rm", record, destroyWithClient, {
-    flag: trace,
-  });
+  let outcome: Awaited<ReturnType<typeof destroyWithClient>>;
+
+  try {
+    outcome = await withSandboxTrace(session, "beachside.cli.rm", record, destroyWithClient, {
+      flag: trace,
+    });
+  } catch (cause) {
+    if (
+      store instanceof CloudStateStore &&
+      cause instanceof BeachsideError &&
+      cause.code === "CLOUD_WRITE_FAILED" &&
+      cause.effect === "applied"
+    ) {
+      const report = describeError(cause);
+      throw new CliError(
+        report.code,
+        `Destroyed ${record.name} at ${record.provider}, but could not remove its record from Beachside Cloud: ${report.message}`,
+        `once Beachside Cloud is reachable, run \`beachside rm --force ${record.name}\` or \`beachside archive ${record.name}\``,
+        undefined,
+        "partial",
+        undefined,
+        report.retryable,
+      );
+    }
+
+    throw cause;
+  }
 
   if (outcome.kind === "gone") {
     try {
@@ -3017,23 +3284,27 @@ async function removeOne(
 
   const { destroyed } = outcome;
 
-  try {
-    await forget(store, target);
-  } catch (forgetCause) {
-    if (store instanceof CloudStateStore) {
-      const report = describeError(forgetCause);
-      throw new CliError(
-        report.code,
-        `Destroyed ${record.name} at ${record.provider}, but could not remove its record from Beachside Cloud: ${report.message}`,
-        `once Beachside Cloud is reachable, run \`beachside rm --force ${record.name}\` or \`beachside archive ${record.name}\``,
-        undefined,
-        "partial",
-        undefined,
-        report.retryable,
-      );
-    }
+  if (store instanceof CloudStateStore && record.cloudId) {
+    await store.cache?.drop(target.ref ?? record.name);
+  } else {
+    try {
+      await forget(store, target);
+    } catch (forgetCause) {
+      if (store instanceof CloudStateStore) {
+        const report = describeError(forgetCause);
+        throw new CliError(
+          report.code,
+          `Destroyed ${record.name} at ${record.provider}, but could not remove its record from Beachside Cloud: ${report.message}`,
+          `once Beachside Cloud is reachable, run \`beachside rm --force ${record.name}\` or \`beachside archive ${record.name}\``,
+          undefined,
+          "partial",
+          undefined,
+          report.retryable,
+        );
+      }
 
-    throw forgetCause;
+      throw forgetCause;
+    }
   }
 
   return removed({
@@ -3791,7 +4062,13 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
   try {
     if (destroyFailure) throw destroyFailure;
-    await store.remove("sandbox", created.record.name);
+
+    if (store instanceof CloudStateStore) {
+      await store.cache?.drop(created.record.name);
+    } else {
+      await store.remove("sandbox", created.record.name);
+    }
+
     await revokeRecordedGrant(session, created.record);
     await revokeRecordedBoardToken(session, created.record);
   } catch (cause) {
