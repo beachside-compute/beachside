@@ -542,6 +542,13 @@ export async function trySandbox(
           } catch (cleanupCause) {
             destroyed = cleanupCause instanceof BeachsideError && cleanupCause.code === "NOT_FOUND";
           }
+
+          if (destroyed) {
+            await store.remove("sandbox", sandboxName).catch(() => undefined);
+
+            if (store instanceof CloudStateStore)
+              await store.cache?.drop(sandboxName).catch(() => undefined);
+          }
         }
 
         return {

@@ -1843,8 +1843,24 @@ async function setUp(
 
   if (cwd) run.cwd = cwd;
 
-  if (request.trace === false && !caching?.deferredTrace) run.trace = false;
-  else if (request.trace === true && !caching?.deferredTrace) run.trace = true;
+  if (!caching?.deferredTrace) {
+    if (request.trace === false) {
+      run.trace = false;
+    } else if (request.trace === true) {
+      const setupProfile =
+        caching?.profile ??
+        (await session
+          .profileNamed(created.record.profile, created.record.provider)
+          .catch(() => undefined));
+
+      if (
+        (await shouldTrace(session, request.trace, setupProfile)) &&
+        (await isExplicitTrace(session, request.trace, setupProfile))
+      ) {
+        run.trace = true;
+      }
+    }
+  }
 
   let cacheTouch: Promise<void> | undefined;
 
@@ -2237,10 +2253,12 @@ function cacheCapture(
           () => false,
         );
 
-        if (store instanceof CloudStateStore && destroyed) {
-          await store.cache?.drop(created.record.name).catch(() => undefined);
-        } else {
-          await store.remove("sandbox", created.record.name).catch(() => undefined);
+        if (destroyed) {
+          if (store instanceof CloudStateStore && created.record.cloudId) {
+            await store.cache?.drop(created.ref ?? created.record.name).catch(() => undefined);
+          } else {
+            await store.remove("sandbox", created.record.name).catch(() => undefined);
+          }
         }
 
         throw new CliError(
@@ -2305,10 +2323,12 @@ function cacheCapture(
         () => false,
       );
 
-      if (store instanceof CloudStateStore && destroyed) {
-        await store.cache?.drop(created.record.name).catch(() => undefined);
-      } else {
-        await store.remove("sandbox", created.record.name).catch(() => undefined);
+      if (destroyed) {
+        if (store instanceof CloudStateStore && created.record.cloudId) {
+          await store.cache?.drop(created.ref ?? created.record.name).catch(() => undefined);
+        } else {
+          await store.remove("sandbox", created.record.name).catch(() => undefined);
+        }
       }
     };
 
@@ -4097,7 +4117,10 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
     if (store instanceof CloudStateStore && created.record.cloudId) {
       await store.cache?.drop(created.ref ?? created.record.name);
-    } else if (!(store instanceof CloudStateStore && created.unrecorded)) {
+    } else if (store instanceof CloudStateStore && created.unrecorded) {
+      await store.remove("sandbox", created.record.name).catch(() => undefined);
+      await store.cache?.drop(created.ref ?? created.record.name).catch(() => undefined);
+    } else {
       await store.remove("sandbox", created.record.name);
     }
 

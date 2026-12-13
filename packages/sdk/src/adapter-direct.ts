@@ -3583,7 +3583,7 @@ export class AdapterDirectClient {
     const processEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
       .process?.env;
 
-    if (cloudReportingDisabledReason(processEnv)) return null;
+    if (this.cloudSync?.reportingDisabled || cloudReportingDisabledReason(processEnv)) return null;
 
     const explicit = input.explicit ?? true;
 

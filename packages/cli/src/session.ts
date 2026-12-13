@@ -355,6 +355,7 @@ export class Session {
         cloud: {
           client,
           sync: true,
+          reportingDisabled: true,
           trace: false,
           autoGuestTrace: false,
           operations: false,

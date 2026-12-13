@@ -17,14 +17,13 @@ import { CliError, registerSecret } from "./output";
 import type { Session } from "./session";
 
 function makeStateClient(session: Session, url: string, org: string, config: CloudConfig) {
-  const { out, signal } = session.ctx;
+  const { out } = session.ctx;
 
   return new StateClient({
     url,
     org,
-    token: () => readToken(session, config),
+    token: (callSignal) => readToken(session, config, callSignal),
     userAgent,
-    signal,
     onRetry: (event) =>
       out.event(
         "cloud_retry",
@@ -40,7 +39,7 @@ function makeOidcStateClient(
   org: string,
   provider: GitHubOidcTokenProvider,
 ) {
-  const { out, signal } = session.ctx;
+  const { out } = session.ctx;
 
   return new StateClient({
     url,
@@ -53,7 +52,6 @@ function makeOidcStateClient(
     },
     cacheToken: false,
     userAgent,
-    signal,
     onRetry: (event) =>
       out.event(
         "cloud_retry",

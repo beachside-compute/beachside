@@ -879,6 +879,7 @@ test("beachside run and init trySandbox destroy leaked provider sandboxes on pos
 
   expect(runResult.code).not.toBe(0);
   expect(runResult.stderr).toContain("the sandbox was destroyed, so nothing was run");
+  expect(activeRows.has("org_one/sandbox/ephemeral-cloud-fail")).toBe(false);
 
   // Confirm the leaked sandbox was destroyed on the fake provider (zero running sandboxes remain).
   fail = () => undefined;
@@ -989,4 +990,71 @@ test("beachside run and init trySandbox destroy leaked provider sandboxes on pos
     .parse(JSON.parse(remoteAfterTry.stdout));
 
   expect(parsedTryRemote.data.sandboxes.map((s) => s.state)).toEqual(["destroyed", "destroyed"]);
+  expect(activeRows.size).toBe(0);
+});
+
+test("aborting session.ctx.signal does not block box.destroy() Cloud precheck or Cloud record deletion", async () => {
+  await writeConfig({ org: "org_one", state: { kind: "cloud" } });
+
+  const abortController = new AbortController();
+
+  const session = new Session({
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: dir,
+      BEACHSIDE_CONFIG: join(dir, "beachside.json"),
+      BEACHSIDE_FAKE_URL: provider.url.origin,
+      BEACHSIDE_FAKE_TOKEN: providerToken,
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_TELEMETRY: "0",
+    },
+    cwd: dir,
+    out: new Output(false, { stdout: () => undefined, stderr: () => undefined }),
+    flags: { json: false },
+    signal: abortController.signal,
+    stdin: async function* () {},
+  });
+
+  const prevFakeUrl = process.env.BEACHSIDE_FAKE_URL;
+  const prevFakeToken = process.env.BEACHSIDE_FAKE_TOKEN;
+  process.env.BEACHSIDE_FAKE_URL = provider.url.origin;
+  process.env.BEACHSIDE_FAKE_TOKEN = providerToken;
+
+  try {
+    const profile = await session.profile();
+    const client = await session.connect(profile);
+
+    const box = await client.sandboxes.create({
+      name: "ctrl-c-cleanup",
+      environment: { kind: "prepared", value: "fake-starter" },
+      cloud: { fields: { profile: profile.name } },
+    });
+
+    expect(activeRows.has("org_one/sandbox/ctrl-c-cleanup")).toBe(true);
+
+    // Simulate SIGINT / Ctrl-C aborting the session's signal before cleanup runs.
+    abortController.abort(new Error("SIGINT"));
+
+    // Cleanup calls box.destroy() without a signal; StateClient must still complete precheck + DELETE.
+    await box.destroy();
+
+    expect(activeRows.has("org_one/sandbox/ctrl-c-cleanup")).toBe(false);
+  } finally {
+    await session.close();
+
+    if (prevFakeUrl === undefined) delete process.env.BEACHSIDE_FAKE_URL;
+    else process.env.BEACHSIDE_FAKE_URL = prevFakeUrl;
+
+    if (prevFakeToken === undefined) delete process.env.BEACHSIDE_FAKE_TOKEN;
+    else process.env.BEACHSIDE_FAKE_TOKEN = prevFakeToken;
+  }
+
+  const remoteAfterDestroy = await cli(["ls", "--remote", "--json"]);
+  expect(remoteAfterDestroy.code, remoteAfterDestroy.stderr).toBe(0);
+
+  const parsedRemote = z
+    .object({ data: z.object({ sandboxes: z.array(z.object({ state: z.string() })) }) })
+    .parse(JSON.parse(remoteAfterDestroy.stdout));
+
+  expect(parsedRemote.data.sandboxes.map((s) => s.state)).toEqual(["destroyed"]);
 });

@@ -2553,3 +2553,83 @@ test('config "trace": false suppresses autoGuestTrace on create --if-not-exists 
   expect(removed.exitCode, removed.stderr).toBe(0);
   expect(mintCalls).toHaveLength(0);
 });
+
+test('create --setup --trace mints zero trace tokens under "cloud": { "reporting": false } and under --offline', async () => {
+  const noOtelCheck =
+    'sh -c \'if [ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]; then echo "LEAKED:$OTEL_EXPORTER_OTLP_ENDPOINT" >&2; exit 1; fi\'';
+
+  // 1. Explicit state.kind: "cloud" + cloud.reporting: false (without BEACHSIDE_TOKEN env)
+  const reportingOffConfig = join(dir, "beachside-reporting-off.json");
+
+  await writeFile(
+    reportingOffConfig,
+    JSON.stringify({
+      default: "fake",
+      state: { kind: "cloud" },
+      cloud: {
+        url: cloud.url.origin,
+        token: orgToken,
+        org: "org_trace",
+        reporting: false,
+      },
+      profiles: {
+        fake: {
+          module: fixture,
+          export: "localShell",
+        },
+      },
+      setups: {
+        "no-otel": { setup: [noOtelCheck] },
+      },
+    }),
+  );
+
+  mintCalls = [];
+
+  const createdReportingOff = await runCli(
+    [
+      "create",
+      "--name",
+      "setup-rep-off",
+      "--prepared",
+      "fake-starter",
+      "--setup",
+      "no-otel",
+      "--trace",
+    ],
+    reportingOffConfig,
+    { BEACHSIDE_TOKEN: undefined },
+  );
+
+  expect(createdReportingOff.exitCode, createdReportingOff.stderr).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+  expect(stateRecords.has("sandbox:setup-rep-off")).toBe(true);
+
+  // 2. --offline with --setup --trace
+  const offlineConfig = await writeConfig({
+    setups: {
+      "no-otel": { setup: [noOtelCheck] },
+    },
+  });
+
+  mintCalls = [];
+
+  const createdOffline = await runCli(
+    [
+      "create",
+      "--name",
+      "setup-offline",
+      "--prepared",
+      "fake-starter",
+      "--setup",
+      "no-otel",
+      "--trace",
+      "--offline",
+    ],
+    offlineConfig,
+  );
+
+  expect(createdOffline.exitCode, createdOffline.stderr).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+  expect(stateRecords.has("sandbox:setup-offline")).toBe(true);
+});
