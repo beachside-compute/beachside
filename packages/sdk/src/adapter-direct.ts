@@ -135,6 +135,7 @@ import {
 import { resolveBuiltInTracer, type BuiltInTracer } from "./builtin-tracer";
 import {
   OperationSummaryBatcher,
+  activeOperationContext,
   isOperationSummariesEnabled,
   sandboxUsage,
   type SandboxUsage,
@@ -1577,7 +1578,7 @@ export class AdapterSandbox {
   ): Promise<SetupReport> {
     this.client.ensureOpen();
 
-    const { force, recordedStartup, record, env, runStartup, ...rest } = input;
+    const { force, recordedStartup, record, env, runStartup, trace, ...rest } = input;
 
     validateSetupOptions(rest);
 
@@ -1594,6 +1595,8 @@ export class AdapterSandbox {
 
     if (runStartup === false) extra.runStartup = false;
 
+    if (trace !== undefined) extra.trace = trace;
+
     return runSetupOn(this, this.setupHost(), { ...rest, ...extra }, options.signal);
   }
   /** @internal How setup reaches this sandbox. */
@@ -1602,8 +1605,13 @@ export class AdapterSandbox {
 
     return {
       streams: session.processes?.supports?.execCapture === "bytes" && !!session.processes.start,
-      target: (box) => {
-        const target: SetupTarget = { exec: (input, options) => box.exec(input, options) };
+      target: (box, hostOptions) => {
+        const trace = hostOptions?.trace;
+
+        const target: SetupTarget = {
+          exec: (input, options) =>
+            box.exec(trace !== undefined ? { ...input, trace } : input, options),
+        };
 
         if (session.files?.write)
           target.writeFile = (path, bytes, options) => box.writeFile(path, bytes, options);
@@ -1779,7 +1787,12 @@ export class AdapterSandbox {
     );
 
     const parentCtx = getSandboxTraceContext(this);
-    const networkPolicy = parentCtx?.networkPolicy ?? this.client.session.defaultNetworkPolicy;
+
+    const networkPolicy =
+      parentCtx?.networkPolicy ??
+      (this.client.defaultNetworkAllowlist !== undefined
+        ? "allow"
+        : this.client.session.defaultNetworkPolicy);
 
     const traceDisabled =
       traceOption === false || (traceOption !== true && parentCtx?.traceDisabled);
@@ -2190,10 +2203,19 @@ export class AdapterSandbox {
     if (!explicit && this.shouldSkipImplicitCommandTrace(env)) return env;
 
     const ctx = getSandboxTraceContext(this);
-    const networkPolicy = ctx?.networkPolicy ?? this.client.session.defaultNetworkPolicy;
+
+    const networkPolicy =
+      ctx?.networkPolicy ??
+      (this.client.defaultNetworkAllowlist !== undefined
+        ? "allow"
+        : this.client.session.defaultNetworkPolicy);
 
     const traceEnv = await this.client.resolveTraceEnv(
-      { sandboxId: trackedSandboxRef(this), networkPolicy, explicit },
+      {
+        sandboxId: trackedSandboxRef(this) ?? activeOperationContext()?.sandboxId,
+        networkPolicy,
+        explicit,
+      },
       signal,
     );
 
@@ -3385,12 +3407,15 @@ export class AdapterDirectClient {
 
         let observedUsage: SandboxUsage | undefined;
 
+        const contextSandboxId = activeOperationContext()?.sandboxId;
+
         const box = await syncedCreate(
           this.cloudSync,
           request,
           options.signal,
           async (registration) => {
-            this.telemetry.noteSandbox(registration?.id);
+            const sandboxId = registration?.id ?? contextSandboxId;
+            this.telemetry.noteSandbox(sandboxId);
             let createRequest = request;
 
             const explicitTrace = request?.trace === true;
@@ -3409,13 +3434,15 @@ export class AdapterDirectClient {
                 const networkPolicy = resolveNetworkPolicy(
                   request?.network,
                   request?.networkPolicy,
-                  this.session.defaultNetworkPolicy ?? "internet",
+                  this.defaultNetworkAllowlist !== undefined
+                    ? "allow"
+                    : (this.session.defaultNetworkPolicy ?? "internet"),
                   this.session.networkPolicyAliases,
                 );
 
                 const traceEnv = await this.resolveTraceEnv(
                   {
-                    sandboxId: registration?.id,
+                    sandboxId,
                     ttlSeconds: request?.lifecycle?.lifetimeSeconds ?? this.defaultLifetimeSeconds,
                     networkPolicy,
                     explicit: explicitTrace,
@@ -3444,6 +3471,14 @@ export class AdapterDirectClient {
           },
         );
 
+        if (this.cloudSync && !this.cloudSync.syncEnabled && contextSandboxId) {
+          seedTrackedSandbox(box, this.cloudSync, {
+            id: contextSandboxId,
+            ref: request?.name ?? contextSandboxId,
+            name: request?.name ?? contextSandboxId,
+          });
+        }
+
         box.noteObservedUsage(
           observedUsage ??
             sandboxUsage({
@@ -3458,7 +3493,9 @@ export class AdapterDirectClient {
         const createNetworkPolicy = resolveNetworkPolicy(
           request?.network,
           request?.networkPolicy,
-          this.session.defaultNetworkPolicy ?? "internet",
+          this.defaultNetworkAllowlist !== undefined
+            ? "allow"
+            : (this.session.defaultNetworkPolicy ?? "internet"),
           this.session.networkPolicyAliases,
         );
 
@@ -3581,7 +3618,7 @@ export class AdapterDirectClient {
 
     try {
       const minted = await this.cloudSync.mintTraceToken(
-        { sandboxId: input.sandboxId, ttlSeconds: input.ttlSeconds },
+        { sandboxId: input.sandboxId, ttlSeconds: input.ttlSeconds, quiet: !explicit },
         signal,
       );
 

@@ -47,16 +47,6 @@ export type Context = {
   createsConfig?: boolean;
 };
 
-export type ActiveCliTrace = {
-  spanName: string;
-  token: string;
-  baseEndpoint: string;
-  ttlSeconds: number;
-  traceparent: string;
-  sandboxId?: string;
-  tokenSandboxId?: string;
-};
-
 /** Lazily loaded configuration, store and provider connections for one invocation. */
 export class Session {
   readonly usedProviders = new Set<string>();
@@ -68,9 +58,10 @@ export class Session {
   private processTracer?: BuiltInTracer;
   private processSummaryBatcher?: OperationSummaryBatcher;
   private orgConfigState?: Promise<OrgConfigState>;
+  private resolvedOrgTraceDefault?: boolean;
+  private traceTokensSeen = 0;
+  private traceMintFailures = 0;
   private readonly noted = new Set<string>();
-  /** Active CLI root trace metadata for this invocation (replaces AsyncLocalStorage). */
-  activeTrace?: ActiveCliTrace;
 
   constructor(readonly ctx: Context) {
     this.secrets = new SecretReader(ctx.env, ctx.signal);
@@ -83,12 +74,49 @@ export class Session {
     this.ctx.out.note(message);
   }
 
+  /** Number of trace ingest tokens registered during this invocation. */
+  get traceTokenCount(): number {
+    return this.traceTokensSeen;
+  }
+
+  /** Number of SDK trace token mint failures reported during this invocation. */
+  get traceMintFailureCount(): number {
+    return this.traceMintFailures;
+  }
+
+  /** Register a minted trace ingest token for redaction and attach it to the active CLI trace. */
+  noteTraceToken(token: string): void {
+    registerSecret(token);
+    this.processTracer?.setToken(token);
+    this.traceTokensSeen++;
+  }
+
   /** Process-level `BuiltInTracer` shared across CLI root spans and all SDK clients in this invocation. */
   tracer(tracesUrl: string): BuiltInTracer {
     this.processTracer ??= new BuiltInTracer({
       url: tracesUrl,
       serviceName: "beachside-cli",
       requireParentSpan: true,
+      resolveToken: async () => {
+        if (this.traceMintFailures > 0) return undefined;
+
+        const client = await this.cloudClient().catch(() => null);
+
+        if (!client) return undefined;
+
+        const minted = await client
+          .mintTraceToken(
+            { ttlSeconds: 3600 },
+            { signal: this.ctx.signal, quiet: true, retry: { attempts: 1 } },
+          )
+          .catch(() => null);
+
+        if (!minted) return undefined;
+
+        registerSecret(minted.token);
+
+        return { token: minted.token, expiresAt: minted.expiresAt };
+      },
     });
 
     return this.processTracer;
@@ -110,10 +138,6 @@ export class Session {
   noteTraceSandboxId(sandboxId: string | undefined): void {
     if (!sandboxId) return;
 
-    if (this.activeTrace && !this.activeTrace.sandboxId) {
-      this.activeTrace.sandboxId = sandboxId;
-    }
-
     this.processTracer?.stampSandboxId(sandboxId);
   }
 
@@ -129,7 +153,13 @@ export class Session {
 
   /** Org config loaded once per invocation (from cache, Beachside Cloud, or `--offline` pull). */
   async orgConfig(): Promise<OrgConfigState> {
-    this.orgConfigState ??= loadOrgConfig(this);
+    this.orgConfigState ??= loadOrgConfig(this).then((state) => {
+      if (state.status === "loaded") {
+        this.resolvedOrgTraceDefault = state.bundle.settings.body.trace !== false;
+      }
+
+      return state;
+    });
 
     return this.orgConfigState;
   }
@@ -302,7 +332,7 @@ export class Session {
     return resolved;
   }
 
-  private async connectOptions(): Promise<ConnectOptions> {
+  private async connectOptions(overrides?: { autoGuestTrace?: boolean }): Promise<ConnectOptions> {
     const { flags, env } = this.ctx;
 
     if (flags.stateDir || env.BEACHSIDE_STATE_DIR || flags.offline) return { cloud: false };
@@ -338,18 +368,30 @@ export class Session {
         client,
         ...(tracer && { tracer }),
         ...(endpoints && { tracesUrl: endpoints.tracesUrl }),
-        autoGuestTrace: false,
+        autoGuestTrace: overrides?.autoGuestTrace ?? true,
+        ...(this.resolvedOrgTraceDefault !== undefined && {
+          orgTraceDefault: this.resolvedOrgTraceDefault,
+        }),
+        onTraceWarning: (msg) => {
+          if (msg.includes("could not mint trace ingest token")) this.traceMintFailures++;
+          const text = msg.startsWith("Tracing ") ? `t${msg.slice(1)}` : msg;
+          this.noteOnce(`trace_warn:${text}`, `warning: ${text}`);
+        },
+        onTraceToken: (token) => this.noteTraceToken(token),
         operations: operationsEnabled,
         ...(operationSummaries && { operationSummaries }),
       },
     };
   }
 
-  async connect(profile: ResolvedProfile): Promise<BeachsideClient<true>> {
+  async connect(
+    profile: ResolvedProfile,
+    options?: { autoGuestTrace?: boolean },
+  ): Promise<BeachsideClient<true>> {
     const official = descriptor(profile.provider);
     this.usedProviders.add(official?.module === profile.module ? official.id : "custom");
-    const options = await this.connectOptions();
-    const client = await connect(profile, this.ctx.cwd, this.ctx.env, this.secrets, options);
+    const connectOpts = await this.connectOptions(options);
+    const client = await connect(profile, this.ctx.cwd, this.ctx.env, this.secrets, connectOpts);
     this.opened.push(client);
 
     return client;
@@ -358,6 +400,7 @@ export class Session {
   async reopen(
     record: SandboxRecord,
     client?: BeachsideClient<true>,
+    options?: { autoGuestTrace?: boolean },
   ): Promise<SandboxHandle<true>> {
     if (!record.reference)
       throw new CliError(
@@ -367,7 +410,8 @@ export class Session {
       );
 
     const connected =
-      client ?? (await this.connect(await this.profileNamed(record.profile, record.provider)));
+      client ??
+      (await this.connect(await this.profileNamed(record.profile, record.provider), options));
 
     return connected.sandboxes.get(record.reference, {
       signal: this.ctx.signal,

@@ -1,7 +1,7 @@
-import { setSandboxTraceContext, syncedCreate } from "./cloud-sync";
+import { seedTrackedSandbox, setSandboxTraceContext, syncedCreate } from "./cloud-sync";
 import { freezeReference } from "./freeze-reference";
 import { instrument, internalMethod, waitFor } from "./observability";
-import { sandboxUsage, type SandboxUsage } from "./reporting";
+import { activeOperationContext, sandboxUsage, type SandboxUsage } from "./reporting";
 import { hasUserOtelEnv, mergeTraceEnv } from "./trace";
 import { type EnvValue, splitEnv } from "./secrets";
 import { applySetup, prepareSetup } from "./setup-flow";
@@ -374,13 +374,15 @@ export class AdapterSnapshot {
     const resolved = await prepareSetup(setupOptions);
 
     let observedUsage: SandboxUsage | undefined;
+    const contextSandboxId = activeOperationContext()?.sandboxId;
 
     const box = await syncedCreate(
       this.client.cloudSync,
       rest,
       options.signal,
       async (registration) => {
-        this.client.telemetry.noteSandbox(registration?.id);
+        const sandboxId = registration?.id ?? contextSandboxId;
+        this.client.telemetry.noteSandbox(sandboxId);
 
         const isPlainObject =
           rest !== undefined &&
@@ -413,13 +415,15 @@ export class AdapterSnapshot {
             const networkPolicy = resolveNetworkPolicy(
               restoreRest.network,
               restoreRest.networkPolicy,
-              this.client.session.defaultNetworkPolicy ?? "internet",
+              this.client.defaultNetworkAllowlist !== undefined
+                ? "allow"
+                : (this.client.session.defaultNetworkPolicy ?? "internet"),
               this.client.session.networkPolicyAliases,
             );
 
             const traceEnv = await this.client.resolveTraceEnv(
               {
-                sandboxId: registration?.id,
+                sandboxId,
                 ttlSeconds:
                   restoreRest.lifecycle?.lifetimeSeconds ?? this.client.defaultLifetimeSeconds,
                 networkPolicy,
@@ -449,6 +453,14 @@ export class AdapterSnapshot {
       },
     );
 
+    if (this.client.cloudSync && !this.client.cloudSync.syncEnabled && contextSandboxId) {
+      seedTrackedSandbox(box, this.client.cloudSync, {
+        id: contextSandboxId,
+        ref: contextSandboxId,
+        name: contextSandboxId,
+      });
+    }
+
     box.noteObservedUsage(
       observedUsage ??
         sandboxUsage({
@@ -468,7 +480,9 @@ export class AdapterSnapshot {
       const restoreNetworkPolicy = resolveNetworkPolicy(
         rest.network,
         rest.networkPolicy,
-        this.client.session.defaultNetworkPolicy ?? "internet",
+        this.client.defaultNetworkAllowlist !== undefined
+          ? "allow"
+          : (this.client.session.defaultNetworkPolicy ?? "internet"),
         this.client.session.networkPolicyAliases,
       );
 

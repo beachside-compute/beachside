@@ -658,7 +658,15 @@ export async function loadAdapter(
 
   if (!exported) throw new CliError("ADAPTER_NOT_INSTALLED", `${profile.module} export is empty`);
 
-  if ("bound" in exported) return exported;
+  if ("bound" in exported) {
+    const allow = z
+      .looseObject({ network: z.object({ allow: z.array(z.string()) }) })
+      .safeParse(profile.config);
+
+    return allow.success && !exported.networkAllowlist
+      ? { ...exported, networkAllowlist: allow.data.network.allow }
+      : exported;
+  }
 
   // Password-manager references are read only now, when the profile is actually used.
   const where = `profile ${profile.name}`;

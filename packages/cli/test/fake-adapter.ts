@@ -703,13 +703,47 @@ export const localShell = bindAdapter(
         },
       };
 
+      const create = session.create;
+
+      if (!("submit" in create))
+        throw new Error("The local shell fixture requires recoverable create");
+
+      const prepareCreate = create.prepare;
+
+      if (!prepareCreate) throw new Error("The local shell fixture requires create preparation");
+
+      const prepareRestore = restore.prepare;
+
       const snapshotRestore: typeof restore = {
         ...restore,
         ...(process.env.BEACHSIDE_FAKE_NO_RESTORE_ENV === "1" && {
           options: { ...restore.options, env: false },
         }),
+        ...(prepareRestore && {
+          async prepare(input, ctx) {
+            const prepared = await prepareRestore(
+              {
+                ...input,
+                request: { ...input.request, networkPolicy: "blocked" },
+              },
+              ctx,
+            );
+
+            return {
+              ...prepared,
+              request: { ...prepared.request, networkPolicy: input.request.networkPolicy },
+            };
+          },
+        }),
         async submit(input, ctx) {
-          const result = await restore.submit(input, ctx);
+          const result = await restore.submit(
+            {
+              ...input,
+              request: { ...input.request, networkPolicy: "blocked" },
+            },
+            ctx,
+          );
+
           const id = z.object({ id: z.string() }).safeParse(result);
           const saved = localHome(`snap-${input.snapshot.nativeId}`);
 
@@ -722,8 +756,48 @@ export const localShell = bindAdapter(
 
       return {
         ...rest,
+        supports: { ...rest.supports, network: ["internet", "blocked"] },
+        defaultNetworkPolicy: "internet",
+        create: {
+          ...create,
+          async prepare(input, ctx) {
+            const prepared = await prepareCreate({ ...input, networkPolicy: "blocked" }, ctx);
+
+            return { ...prepared, networkPolicy: input.networkPolicy };
+          },
+          submit(input, ctx) {
+            return create.submit({ ...input, networkPolicy: "blocked" }, ctx);
+          },
+        },
         snapshotCapture,
         snapshotRestore,
+        ...(session.snapshotInspect && {
+          async snapshotInspect(ref, ctx) {
+            const info = await session.snapshotInspect!(ref, ctx);
+
+            return {
+              ...info,
+              restore: { ...info.restore, networkPolicies: ["internet", "blocked"] },
+            };
+          },
+        }),
+        ...(session.resourceCapabilities && {
+          async resourceCapabilities(target, ctx) {
+            const caps = await session.resourceCapabilities!(target, ctx);
+
+            if (caps.restore?.status === "supported") {
+              return {
+                ...caps,
+                restore: {
+                  status: "supported",
+                  value: { ...caps.restore.value, networkPolicies: ["internet", "blocked"] },
+                },
+              };
+            }
+
+            return caps;
+          },
+        }),
         // Like Daytona: with BEACHSIDE_FAKE_CAPTURE_NEEDS_SANDBOX, capture is judged only on a sandbox.
         async snapshotProfiles(target, ctx) {
           if (process.env.BEACHSIDE_FAKE_CAPTURE_NEEDS_SANDBOX === "1" && !target.sandbox)

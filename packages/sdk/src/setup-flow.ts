@@ -57,6 +57,8 @@ export type RunSetupOptions = {
    * snapshot between setup and startup; a later `runSetup({ startup })` runs them.
    */
   runStartup?: boolean;
+  /** Override per-step command tracing (`true` to force on, `false` to disable). */
+  trace?: boolean;
 };
 
 export function wantsSetup(options: SetupCreateOptions): boolean {
@@ -69,7 +71,7 @@ export async function prepareSetup(options: SetupCreateOptions): Promise<Resolve
 }
 
 export type SetupHost = {
-  target(box: AdapterSandbox): SetupTarget;
+  target(box: AdapterSandbox, options?: { trace?: boolean }): SetupTarget;
   streams: boolean;
 };
 
@@ -178,7 +180,12 @@ export async function runSetupOn(
   signal?: AbortSignal,
 ): Promise<SetupReport> {
   const resolved = await resolveSetup(options);
-  const target = host.target(box);
+
+  const target = host.target(
+    box,
+    options.trace !== undefined ? { trace: options.trace } : undefined,
+  );
+
   const record = options.record ?? true;
   const recorded = record ? await readSetupState(target, signal) : null;
 

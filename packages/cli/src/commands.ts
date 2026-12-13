@@ -27,14 +27,11 @@ import {
 } from "beachside";
 import {
   RecordRef,
-  applyGuestTraceEnv,
-  disableTraceEnv,
   formatTraceStatus,
   hasUserOtelEnv,
   sandboxUsage,
   withOperationContext,
   type OperationSummarySetupCache,
-  type TraceEnv,
 } from "beachside/reporting";
 import { z } from "zod";
 import { valueAvailable, type Env, type LoadedConfig } from "./config";
@@ -154,12 +151,11 @@ import {
 } from "./board";
 import { parseDuration, parsePairs, parseSize } from "./units";
 import {
-  activeTraceEnv,
   isExplicitTrace,
   resolveTraceStatus,
   shouldTrace,
   traceFlag,
-  withPreparedTrace,
+  withCliTrace,
   withSandboxTrace,
 } from "./trace";
 
@@ -546,37 +542,6 @@ const ProfileImage = z.looseObject({
   environment: z.looseObject({ kind: z.literal("oci"), value: z.string().min(1) }),
 });
 
-const ProfileNetwork = z.looseObject({
-  network: z.union([z.string().min(1), z.looseObject({ allow: z.array(z.string()) })]).optional(),
-  networkPolicy: z.string().min(1).optional(),
-});
-
-type TraceNetwork = { network?: string; allowlist?: readonly string[] };
-
-function profileTraceNetwork(
-  profile: ResolvedProfile | undefined,
-  overrideNetwork?: string,
-): TraceNetwork {
-  if (overrideNetwork !== undefined) return { network: overrideNetwork };
-
-  if (!profile) return {};
-
-  const parsed = ProfileNetwork.safeParse(profile.config);
-
-  if (!parsed.success) return {};
-
-  if (parsed.data.network !== undefined) {
-    if (z.string().safeParse(parsed.data.network).success)
-      return { network: z.string().parse(parsed.data.network) };
-
-    const allow = z.object({ allow: z.array(z.string()) }).parse(parsed.data.network).allow;
-
-    return { network: "allow", allowlist: allow };
-  }
-
-  return parsed.data.networkPolicy ? { network: parsed.data.networkPolicy } : {};
-}
-
 function profileImage(profile: ResolvedProfile): string | undefined {
   const parsed = ProfileImage.safeParse(profile.config);
 
@@ -754,11 +719,20 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
 
   session.noteTraceSandboxId(claimed.record.cloudId);
 
+  const traceOnCreate = await shouldTrace(session, request.trace, profile);
+
+  const explicitCreateTrace = traceOnCreate
+    ? await isExplicitTrace(session, request.trace, profile)
+    : false;
+
   let client: BeachsideClient<true>;
   const input = createInput(request);
 
   try {
-    client = await session.connect(profile);
+    client = await session.connect(
+      profile,
+      !traceOnCreate && request.trace !== false ? { autoGuestTrace: false } : undefined,
+    );
 
     if (image)
       input.environment = await imageEnvironment(session, client, profile, image, request.build);
@@ -848,68 +822,36 @@ async function createOnce(session: Session, request: CreateRequest): Promise<Cre
     claimed.record.board = board.record;
   }
 
-  const traceOnCreate = await shouldTrace(session, request.trace, profile);
-
-  const explicitCreateTrace = traceOnCreate
-    ? await isExplicitTrace(session, request.trace, profile)
-    : false;
-
-  const supportsTraceEnv = traceOnCreate
-    ? await client
-        .capabilities()
-        .then((caps) =>
-          source
-            ? caps.snapshots.restore.status === "supported" &&
-              Boolean(caps.snapshots.restore.value.options?.env)
-            : caps.createEnv,
-        )
-    : false;
-
-  if (traceOnCreate && !supportsTraceEnv && explicitCreateTrace) {
-    session.ctx.out.note(
-      source
-        ? `warning: sandbox-wide trace env skipped on restore — ${profile.provider} does not support restore-time env; use \`beachside exec --trace\` instead`
-        : `warning: sandbox-wide trace env skipped on create — ${profile.provider} does not support sandbox-wide env; use \`beachside exec --trace\` instead`,
-    );
-  }
-
   if (!explicitCreateTrace && hasUserOtelEnv(input.env)) {
     claimed.record.customOtel = true;
   }
 
+  if (request.trace === false) input.trace = false;
+  else if (explicitCreateTrace) input.trace = true;
+
   let box: SandboxHandle<true>;
 
-  const runCreate = (traceEnv: TraceEnv | null) =>
+  const runCreate = () =>
     withOperationContext(
       { ...(claimed.record.cloudId && { sandboxId: claimed.record.cloudId }) },
-      () => {
-        if (traceEnv && supportsTraceEnv) {
-          const merged = applyGuestTraceEnv(input.env, traceEnv, { explicit: explicitCreateTrace });
-
-          if (merged) input.env = merged;
-        }
-
-        return source
+      () =>
+        source
           ? restoreSnapshot(session, client, source, input)
-          : client.sandboxes.create(input, { signal: session.ctx.signal });
-      },
+          : client.sandboxes.create(input, { signal: session.ctx.signal }),
     );
 
   try {
     box = traceOnCreate
-      ? await withPreparedTrace(
+      ? await withCliTrace(
           session,
           "beachside.cli.create",
           {
             ...(claimed.record.cloudId && { sandboxId: claimed.record.cloudId }),
-            ttlSeconds: request.lifetimeSeconds,
-            ...profileTraceNetwork(profile, request.network),
             explicit: explicitCreateTrace,
-            includeTraceParent: false,
           },
-          (traceEnv) => runCreate(traceEnv),
+          runCreate,
         )
-      : await runCreate(null);
+      : await runCreate();
   } catch (cause) {
     const report = describeError(cause);
 
@@ -1111,12 +1053,16 @@ export async function onSandbox<T>(
   traceSpan?: string,
   trace?: boolean,
   explicitOnly?: boolean,
+  connectOptions?: { autoGuestTrace?: boolean },
 ): Promise<T> {
+  const effectiveConnectOptions =
+    connectOptions ?? (traceSpan ? { autoGuestTrace: false } : undefined);
+
   const run = async () => {
     let box: SandboxHandle<true> | undefined;
 
     try {
-      box = await session.reopen(target.record);
+      box = await session.reopen(target.record, undefined, effectiveConnectOptions);
 
       return await action(box);
     } catch (cause) {
@@ -1482,15 +1428,8 @@ export async function createCommand(session: Session, flags: Flags): Promise<num
     if (await shouldTrace(session, createTraceFlag, createProfile)) {
       const explicit = await isExplicitTrace(session, createTraceFlag, createProfile);
 
-      created = await withPreparedTrace(
-        session,
-        "beachside.cli.create",
-        {
-          ttlSeconds: request.lifetimeSeconds,
-          ...profileTraceNetwork(createProfile, request.network),
-          explicit,
-        },
-        () => runCreateAndSetup(),
+      created = await withCliTrace(session, "beachside.cli.create", { explicit }, () =>
+        runCreateAndSetup(),
       );
     } else {
       created = await runCreateAndSetup();
@@ -1568,6 +1507,8 @@ type SetupRun = {
   cwd?: string;
   /** Env for every step, for setups added to a sandbox that was created without it. */
   env?: Record<string, string>;
+  /** Override per-step command tracing (`true` to force on, `false` to disable). */
+  trace?: boolean;
   /**
    * Runs between setup and startup, such as capturing a setup cache; it may hand back the box
    * startup should run in instead.
@@ -1641,6 +1582,8 @@ async function runSetupSteps(
     if (run.timeoutSeconds) options.setupTimeoutSeconds = run.timeoutSeconds;
 
     if (run.env && Object.keys(run.env).length) options.env = run.env;
+
+    if (run.trace !== undefined) options.trace = run.trace;
 
     if (!run.beforeStartup) await box.runSetup(options, { signal });
     else {
@@ -1718,6 +1661,9 @@ async function setUp(
   if (request.setupTimeoutSeconds) run.timeoutSeconds = request.setupTimeoutSeconds;
 
   if (cwd) run.cwd = cwd;
+
+  if (request.trace === false && !caching?.deferredTrace) run.trace = false;
+  else if (request.trace === true && !caching?.deferredTrace) run.trace = true;
 
   let cacheTouch: Promise<void> | undefined;
 
@@ -2018,31 +1964,33 @@ export async function setupCommand(session: Session, flags: Flags): Promise<numb
   const trace = traceFlag(flags);
   const timeout = flags.string("setup-timeout");
 
+  const profile = await session
+    .profileNamed(record.profile, record.provider)
+    .catch(() => undefined);
+
+  const traceOnSetup = await shouldTrace(session, trace, profile);
+
+  const explicitSetup = traceOnSetup ? await isExplicitTrace(session, trace, profile) : false;
+
   const run: SetupRun = {
     setup: resolved,
     quiet: flags.bool("quiet-setup"),
     restored: false,
     force: flags.bool("force"),
-    env: trace === false ? disableTraceEnv(setupEnv) : setupEnv,
+    env: setupEnv,
+    ...(trace === false ? { trace: false } : explicitSetup ? { trace: true } : {}),
   };
 
   if (timeout !== undefined) run.timeoutSeconds = parseDuration(timeout, "setup-timeout");
+
+  const connectOpts = !traceOnSetup && trace !== false ? { autoGuestTrace: false } : undefined;
 
   const failure = await withSandboxTrace(
     session,
     "beachside.cli.setup",
     record,
-    async (traceEnv, explicit) => {
-      if (trace !== false && traceEnv) {
-        const merged = applyGuestTraceEnv(setupEnv, traceEnv, {
-          explicit,
-          sandboxHasCustomOtel: record.customOtel,
-        });
-
-        if (merged) run.env = merged;
-      }
-
-      const box = await session.reopen(record);
+    async () => {
+      const box = await session.reopen(record, undefined, connectOpts);
 
       return runSetupSteps(session, box, record, run, ref);
     },
@@ -2196,55 +2144,33 @@ function cacheCapture(
       ? await isExplicitTrace(session, restoreTraceFlag, caching.profile)
       : false;
 
-    const supportsRestoreEnv = traceOnRestore
-      ? await created.client
-          .capabilities()
-          .then(
-            (caps) =>
-              caps.snapshots.restore.status === "supported" &&
-              Boolean(caps.snapshots.restore.value.options?.env),
-          )
-      : false;
-
-    if (traceOnRestore && !supportsRestoreEnv && explicitRestoreTrace) {
-      out.note(
-        `warning: sandbox-wide trace env skipped on restore — ${caching.profile.provider} does not support restore-time env; use \`beachside exec --trace\` instead`,
-      );
-    }
-
     if (!explicitRestoreTrace && hasUserOtelEnv(restoreInput.env)) {
       created.record.customOtel = true;
     }
 
+    if (restoreTraceFlag === false) restoreInput.trace = false;
+    else if (explicitRestoreTrace) restoreInput.trace = true;
+
     let fresh: SandboxHandle<true>;
 
-    const runRestore = (traceEnv: TraceEnv | null) => {
-      if (traceEnv && supportsRestoreEnv) {
-        const merged = applyGuestTraceEnv(restoreInput.env, traceEnv, {
-          explicit: explicitRestoreTrace,
-        });
-
-        if (merged) restoreInput.env = merged;
-      }
-
-      return restoreSnapshot(session, created.client, captured.record, restoreInput);
-    };
+    const runRestore = () =>
+      withOperationContext(
+        { ...(created.record.cloudId && { sandboxId: created.record.cloudId }) },
+        () => restoreSnapshot(session, created.client, captured.record, restoreInput),
+      );
 
     try {
       fresh = traceOnRestore
-        ? await withPreparedTrace(
+        ? await withCliTrace(
             session,
             "beachside.cli.create",
             {
               ...(created.record.cloudId && { sandboxId: created.record.cloudId }),
-              ttlSeconds: restoreRequest.lifetimeSeconds,
-              ...profileTraceNetwork(caching.profile, restoreRequest.network),
               explicit: explicitRestoreTrace,
-              includeTraceParent: false,
             },
             runRestore,
           )
-        : await runRestore(null);
+        : await runRestore();
     } catch (cause) {
       if (acquired) await acquired.grant.revoke(AbortSignal.timeout(15_000)).catch(() => undefined);
 
@@ -3489,6 +3415,7 @@ async function startStream(
     command: input.command,
     cwd: input.cwd,
     env: input.env,
+    ...(input.trace !== undefined && { trace: input.trace }),
     stdin: input.stdin ? ("pipe" as const) : ("closed" as const),
   };
 
@@ -3581,7 +3508,7 @@ export async function execCommand(session: Session, flags: Flags): Promise<numbe
   const input = await execInput(session, flags, argvCommand(flags));
 
   if (trace === false) {
-    input.env = disableTraceEnv(input.env);
+    input.trace = false;
 
     return finishExec(
       session.ctx.out,
@@ -3596,33 +3523,32 @@ export async function execCommand(session: Session, flags: Flags): Promise<numbe
   if (await shouldTrace(session, trace, profile)) {
     const explicit = await isExplicitTrace(session, trace, profile);
 
-    return withPreparedTrace(
+    if (explicit) input.trace = true;
+
+    const executed = await withCliTrace(
       session,
       "beachside.cli.exec",
       {
         ...(target.record.cloudId && { sandboxId: target.record.cloudId }),
-        ...profileTraceNetwork(profile),
         explicit,
       },
-      async (traceEnv) => {
-        if (traceEnv) {
-          input.env = applyGuestTraceEnv(input.env, traceEnv, {
-            explicit,
-            sandboxHasCustomOtel: target.record.customOtel,
-          });
-        }
-
-        return finishExec(
-          session.ctx.out,
-          await onSandbox(session, target, (box) => execute(session, box, input, flags)),
-        );
-      },
+      () => onSandbox(session, target, (box) => execute(session, box, input, flags)),
     );
+
+    return finishExec(session.ctx.out, executed);
   }
 
   return finishExec(
     session.ctx.out,
-    await onSandbox(session, target, (box) => execute(session, box, input, flags)),
+    await onSandbox(
+      session,
+      target,
+      (box) => execute(session, box, input, flags),
+      undefined,
+      undefined,
+      undefined,
+      { autoGuestTrace: false },
+    ),
   );
 }
 
@@ -3681,7 +3607,7 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
   const input = await execInput(session, flags, { kind: "shell", script });
 
   if (trace === false) {
-    input.env = disableTraceEnv(input.env);
+    input.trace = false;
 
     return finishExec(
       session.ctx.out,
@@ -3696,33 +3622,32 @@ export async function shCommand(session: Session, flags: Flags): Promise<number>
   if (await shouldTrace(session, trace, profile)) {
     const explicit = await isExplicitTrace(session, trace, profile);
 
-    return withPreparedTrace(
+    if (explicit) input.trace = true;
+
+    const executed = await withCliTrace(
       session,
       "beachside.cli.sh",
       {
         ...(found.record.cloudId && { sandboxId: found.record.cloudId }),
-        ...profileTraceNetwork(profile),
         explicit,
       },
-      async (traceEnv) => {
-        if (traceEnv) {
-          input.env = applyGuestTraceEnv(input.env, traceEnv, {
-            explicit,
-            sandboxHasCustomOtel: found.record.customOtel,
-          });
-        }
-
-        return finishExec(
-          session.ctx.out,
-          await onSandbox(session, found, (box) => execute(session, box, input, flags)),
-        );
-      },
+      () => onSandbox(session, found, (box) => execute(session, box, input, flags)),
     );
+
+    return finishExec(session.ctx.out, executed);
   }
 
   return finishExec(
     session.ctx.out,
-    await onSandbox(session, found, (box) => execute(session, box, input, flags)),
+    await onSandbox(
+      session,
+      found,
+      (box) => execute(session, box, input, flags),
+      undefined,
+      undefined,
+      undefined,
+      { autoGuestTrace: false },
+    ),
   );
 }
 
@@ -3761,7 +3686,7 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
   let failure: unknown;
   let destroyFailure: unknown;
 
-  const runBody = async (traceEnv: TraceEnv | null) => {
+  const runBody = async () => {
     created = await createCached(session, request, caching);
 
     // An unrecorded sandbox still runs nothing and is still destroyed below.
@@ -3803,19 +3728,12 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
         if (setupFailure)
           throw keep ? setupFailure : setupFailed(setupFailure.message, created.record.name, false);
 
-        const activeEnv = activeTraceEnv(session) ?? traceEnv;
-
-        const mergedRunEnv =
+        const execInputWithTrace: CliExecInput =
           runTraceFlag === false
-            ? disableTraceEnv(input.env)
-            : activeEnv
-              ? applyGuestTraceEnv(input.env, activeEnv, {
-                  explicit: explicitRunTrace,
-                  sandboxHasCustomOtel: created.record.customOtel,
-                })
-              : input.env;
-
-        const execInputWithTrace = mergedRunEnv ? { ...input, env: mergedRunEnv } : input;
+            ? { ...input, trace: false }
+            : explicitRunTrace
+              ? { ...input, trace: true }
+              : input;
 
         out.status.report("working", `beachside run: running in ${created.record.name}`);
         // The command runs in the pushed folder unless --cwd says otherwise.
@@ -3848,18 +3766,9 @@ export async function runCommand(session: Session, flags: Flags): Promise<number
 
   try {
     if (traceRun) {
-      await withPreparedTrace(
-        session,
-        "beachside.cli.run",
-        {
-          ...(keep && { ttlSeconds: request.lifetimeSeconds }),
-          ...profileTraceNetwork(runProfile, request.network),
-          explicit: explicitRunTrace,
-        },
-        runBody,
-      );
+      await withCliTrace(session, "beachside.cli.run", { explicit: explicitRunTrace }, runBody);
     } else {
-      await runBody(null);
+      await runBody();
     }
   } catch (cause) {
     // Only swallow the sentinels rethrown from `runBody` so cleanup and reporting keep their exact order.
