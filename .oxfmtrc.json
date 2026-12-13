@@ -9,7 +9,6 @@
   "sortPackageJson": false,
   "ignorePatterns": [
     "apps/docs/public/schema/**",
-    "specs/**",
     "README.md",
     ".agent/**",
     ".agents/**",

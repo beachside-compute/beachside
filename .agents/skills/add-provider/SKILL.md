@@ -21,7 +21,7 @@ References (links work wherever this skill is installed):
 - A complete recent adapter: https://github.com/pandemicsyn/beachside/blob/main/packages/providers/boat/src/adapter.ts
 - Public types: https://github.com/pandemicsyn/beachside/blob/main/packages/adapter/src/index.ts
 
-Inside the Beachside repository, also follow `AGENTS.md` and [package conventions](https://github.com/pandemicsyn/beachside/blob/main/specs/package-conventions.md).
+Inside the Beachside repository, also follow `AGENTS.md`.
 
 ## Establish the native boundary
 
@@ -60,11 +60,11 @@ Add provider-specific keys only for real choices the shared names cannot express
 
 ### Snapshot defaults
 
-When snapshot capture is in scope, follow [provider state portability](https://github.com/pandemicsyn/beachside/blob/main/specs/provider-state-portability.md#2-snapshot-and-restore). The normal call is `box.snapshot()` with no required options; the adapter supplies the simplest supported native workflow and owns its lifecycle orchestration.
+When snapshot capture is in scope, follow the [snapshots and volumes guide](../../../apps/docs/src/content/docs/docs/guides/snapshots-and-volumes.md). The normal call is `box.snapshot()` with no required options; the adapter supplies the simplest supported native workflow and owns its lifecycle orchestration.
 
 - Expose typed configuration only for real choices. Daytona defaults to stop/capture/start for a running source, leaves a stopped source stopped, and offers `restartAfterCapture: false`. E2B capture includes memory and handles pause/resume natively; do not invent memory-exclusion or pause-permission settings.
 - Advertise the configured default and actual guarantees. Optional exact requirements validate that default before effects; they never select different semantics. No snapshot capability means effect-free `UNSUPPORTED` before stopping compute.
-- Keep the configured source-restoration attempt after definitive capture failure. Preserve the confirmed capture and retained snapshot identity if source restart fails; distinguish failed from uncertain restart. Follow the [ordinary results and resource identity contract](https://github.com/pandemicsyn/beachside/blob/main/specs/sdk-recovery-dx.md); never replay uncertain effects.
+- Keep the configured source-restoration attempt after definitive capture failure. Preserve the confirmed capture and retained snapshot identity if source restart fails; distinguish failed from uncertain restart. Follow the [recovery guide](../../../apps/docs/src/content/docs/docs/guides/recovery.md); never replay uncertain effects.
 - Document capture scope and exclusions, memory inclusion, source lifecycle and process/connection effects, restored execution, options and defaults, prerequisites, and partial-failure cleanup. Distinguish planned, implemented, fixture-tested and live-qualified behavior.
 - Test no-argument defaults, option alternatives, strict rejection before effects, source restoration and failures, and uncertain dispatch without replay, including fresh connections and reopening after source deletion where supported.
 

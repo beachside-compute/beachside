@@ -5,7 +5,7 @@ description: Extend ordinary Bun SDK provider integration tests and review evide
 
 # Provider integration testing
 
-Read `packages/sdk-qualification/provider-qualification/README.md`, the selected provider's public factory/native fixtures and `specs/package-conventions.md`. Live workflows are ordinary `bun:test` suites in `packages/sdk-qualification/live`; Bun owns selection, execution, timeouts, failures and JUnit. Reuse public SDK assertion bodies and small provider/resource fixtures. Do not add a scenario executor, custom result collector, certification framework or separate branch/merged execution paths.
+Read `packages/sdk-qualification/provider-qualification/README.md`, the selected provider's public factory/native fixtures and `AGENTS.md`. Live workflows are ordinary `bun:test` suites in `packages/sdk-qualification/live`; Bun owns selection, execution, timeouts, failures and JUnit. Reuse public SDK assertion bodies and small provider/resource fixtures. Do not add a scenario executor, custom result collector, certification framework or separate branch/merged execution paths.
 
 ## Choose the scope
 

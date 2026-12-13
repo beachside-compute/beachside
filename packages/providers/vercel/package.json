@@ -6,9 +6,7 @@
     "dist",
     "README.md",
     "LICENSE",
-    "NATIVE.md",
-    "qualification",
-    "qualification-plan.md"
+    "qualification"
   ],
   "type": "module",
   "exports": {

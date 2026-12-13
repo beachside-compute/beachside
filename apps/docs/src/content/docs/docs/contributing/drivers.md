@@ -16,7 +16,7 @@ Develop from a checkout and use local packed artifacts for consumer qualificatio
 | Official Daytona / E2B | `@beachside/daytona` / `@beachside/e2b` | Separately installed alongside `beachside` |
 | Third-party            | The author's package name               | Separately installed; no SDK subpath       |
 
-Follow the repository's [add-provider workflow](https://github.com/beachside-compute/beachside/blob/main/.agents/skills/add-provider/SKILL.md) and [package conventions](https://github.com/beachside-compute/beachside/blob/main/specs/package-conventions.md). The [agent prompt](/docs/agents/build-a-provider/) provides a starting brief.
+Follow the repository's [add-provider workflow](https://github.com/beachside-compute/beachside/blob/main/.agents/skills/add-provider/SKILL.md) and [repository rules](https://github.com/beachside-compute/beachside/blob/main/AGENTS.md). The [agent prompt](/docs/agents/build-a-provider/) provides a starting brief.
 
 ## Validate the integration
 
