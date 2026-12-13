@@ -3579,6 +3579,12 @@ export class AdapterDirectClient {
     },
     signal?: AbortSignal,
   ): Promise<TraceEnv | null> {
+    // SAFETY: `process` is absent outside Node-like runtimes, so it is read as optional.
+    const processEnv = (globalThis as { process?: { env?: Record<string, string | undefined> } })
+      .process?.env;
+
+    if (cloudReportingDisabledReason(processEnv)) return null;
+
     const explicit = input.explicit ?? true;
 
     const endpoints = this.cloudSync

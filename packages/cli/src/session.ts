@@ -2,7 +2,9 @@ import type { BeachsideClient, ConnectOptions, SandboxHandle } from "beachside";
 import {
   BuiltInTracer,
   OperationSummaryBatcher,
+  cloudReportingDisabledReason,
   isOperationSummariesEnabled,
+  parseTraceEnvValue,
   resolveTraceEndpoints,
   type StateClient,
 } from "beachside/reporting";
@@ -332,18 +334,33 @@ export class Session {
     return resolved;
   }
 
-  private async connectOptions(overrides?: { autoGuestTrace?: boolean }): Promise<ConnectOptions> {
+  private async connectOptions(
+    profile?: ResolvedProfile,
+    overrides?: { autoGuestTrace?: boolean },
+  ): Promise<ConnectOptions> {
     const { flags, env } = this.ctx;
+    const store = await this.store();
 
-    if (flags.stateDir || env.BEACHSIDE_STATE_DIR || flags.offline) return { cloud: false };
+    if (!(store instanceof CloudStateStore)) return { cloud: false };
 
+    const client = store.client;
     const loaded = await this.config();
 
-    if (loaded.value.state?.kind === "fs") return { cloud: false };
+    const reportingDisabled = Boolean(
+      flags.offline || cloudReportingDisabledReason(env, loaded.value.cloud?.reporting),
+    );
 
-    const client = await this.cloudClient().catch(() => null);
-
-    if (!client) return { cloud: false };
+    if (reportingDisabled) {
+      return {
+        cloud: {
+          client,
+          sync: true,
+          trace: false,
+          autoGuestTrace: false,
+          operations: false,
+        },
+      };
+    }
 
     const endpoints = resolveTraceEndpoints({
       tracesUrl: env.BEACHSIDE_TRACES_URL,
@@ -361,13 +378,15 @@ export class Session {
     );
 
     const operationSummaries = operationsEnabled ? this.summaryBatcher(client) : undefined;
+    const envTrace = parseTraceEnvValue(env.BEACHSIDE_TRACES);
+    const defaultAutoGuestTrace = envTrace ?? profile?.trace ?? loaded.value.trace ?? true;
 
     return {
       cloud: {
         client,
         ...(tracer && { tracer }),
         ...(endpoints && { tracesUrl: endpoints.tracesUrl }),
-        autoGuestTrace: overrides?.autoGuestTrace ?? true,
+        autoGuestTrace: overrides?.autoGuestTrace ?? defaultAutoGuestTrace,
         ...(this.resolvedOrgTraceDefault !== undefined && {
           orgTraceDefault: this.resolvedOrgTraceDefault,
         }),
@@ -389,7 +408,7 @@ export class Session {
   ): Promise<BeachsideClient<true>> {
     const official = descriptor(profile.provider);
     this.usedProviders.add(official?.module === profile.module ? official.id : "custom");
-    const connectOpts = await this.connectOptions(options);
+    const connectOpts = await this.connectOptions(profile, options);
     const client = await connect(profile, this.ctx.cwd, this.ctx.env, this.secrets, connectOpts);
     this.opened.push(client);
 

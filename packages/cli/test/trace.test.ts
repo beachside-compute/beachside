@@ -2469,3 +2469,87 @@ test("--offline disables tracing, mints no trace tokens, exports no spans, and r
   ).toBe("ok");
   expect(mintCalls).toHaveLength(0);
 });
+
+test('config "trace": false suppresses autoGuestTrace on create --if-not-exists --setup and rm --no-trace suppresses guest tracing during addon teardown', async () => {
+  // 1. create --setup and create --if-not-exists --setup with config trace: false must not mint tokens or inject OTLP env.
+  const configPath = await writeConfig({
+    trace: false,
+    setups: {
+      check: {
+        setup: [
+          'sh -c \'if [ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]; then echo "LEAKED:$OTEL_EXPORTER_OTLP_ENDPOINT" >&2; exit 1; fi\'',
+        ],
+      },
+    },
+  });
+
+  const firstCreate = await runCli(
+    ["create", "--name", "reuse-no-trace", "--prepared", "fake-starter", "--setup", "check"],
+    configPath,
+  );
+
+  expect(firstCreate.exitCode, firstCreate.stderr).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+
+  const reuseSetup = await runCli(
+    ["create", "--name", "reuse-no-trace", "--if-not-exists", "--setup", "check"],
+    configPath,
+  );
+
+  expect(reuseSetup.exitCode, reuseSetup.stderr).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+
+  // Explicit BEACHSIDE_TRACES=1 still overrides config trace: false when running setup.
+  const overrideConfigPath = await writeConfig({
+    trace: false,
+    setups: {
+      check: {
+        setup: [
+          'sh -c \'if [ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]; then echo "LEAKED:$OTEL_EXPORTER_OTLP_ENDPOINT" >&2; exit 1; fi\'',
+        ],
+      },
+      "want-trace": {
+        setup: [
+          'sh -c \'test -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" && test -n "${OTEL_EXPORTER_OTLP_HEADERS:-}"\'',
+        ],
+      },
+    },
+  });
+
+  const setupWithEnvOverride = await runCli(
+    ["setup", "reuse-no-trace", "--setup", "want-trace"],
+    overrideConfigPath,
+    { BEACHSIDE_TRACES: "1" },
+  );
+
+  expect(setupWithEnvOverride.exitCode, setupWithEnvOverride.stderr).toBe(0);
+  expect(mintCalls.length).toBeGreaterThanOrEqual(1);
+
+  // 2. rm --no-trace with an addon recorded on the sandbox must not mint a trace token during teardownAddons.
+  const enabledConfigPath = await writeConfig();
+
+  const createdWithAddon = await runCli(
+    ["create", "--name", "rm-addon-box", "--prepared", "fake-starter"],
+    enabledConfigPath,
+  );
+
+  expect(createdWithAddon.exitCode, createdWithAddon.stderr).toBe(0);
+
+  const key = "sandbox:rm-addon-box";
+  const entry = stateRecords.get(key);
+  expect(entry).toBeDefined();
+
+  const existingRecord = z.record(z.string(), z.unknown()).parse(entry!.record);
+  stateRecords.set(key, {
+    ...entry!,
+    record: {
+      ...existingRecord,
+      addons: [{ name: "herdr", hostname: "rm-addon-box", state: "ready" }],
+    },
+  });
+
+  mintCalls = [];
+  const removed = await runCli(["rm", "--no-trace", "rm-addon-box"], enabledConfigPath);
+  expect(removed.exitCode, removed.stderr).toBe(0);
+  expect(mintCalls).toHaveLength(0);
+});

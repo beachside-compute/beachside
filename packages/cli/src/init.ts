@@ -529,6 +529,21 @@ export async function trySandbox(
         cause.code === "CLOUD_WRITE_FAILED" &&
         cause.effect === "applied"
       ) {
+        const leakedRef = cause.reference?.sandboxReference;
+        let destroyed = false;
+
+        if (leakedRef) {
+          onPhase?.("destroying", sandboxName);
+
+          try {
+            const leaked = await client.sandboxes.get(leakedRef, { cloud: false });
+            await leaked.destroy();
+            destroyed = true;
+          } catch (cleanupCause) {
+            destroyed = cleanupCause instanceof BeachsideError && cleanupCause.code === "NOT_FOUND";
+          }
+        }
+
         return {
           status: "failed",
           phase: "create",
@@ -536,8 +551,8 @@ export async function trySandbox(
           command,
           code: report.code,
           reason: report.message,
-          leftover: sandboxName,
-          destroyed: false,
+          leftover: destroyed ? null : sandboxName,
+          destroyed,
           recordedInCloud: false,
         };
       }

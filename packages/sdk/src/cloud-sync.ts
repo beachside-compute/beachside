@@ -1223,12 +1223,13 @@ export function cloudSync(
   if (option === false) return null;
   const cloudOption = option === undefined || option === true ? undefined : option;
   const env = environment();
+  const reportingDisabled = Boolean(cloudReportingDisabledReason(env));
 
-  if (cloudReportingDisabledReason(env)) return null;
+  if (reportingDisabled && !cloudOption?.client) return null;
 
   const syncModeOptions = {
     syncEnabled: cloudOption?.sync !== false,
-    autoGuestTrace: cloudOption?.autoGuestTrace !== false,
+    autoGuestTrace: !reportingDisabled && cloudOption?.autoGuestTrace !== false,
     ...(cloudOption?.orgTraceDefault !== undefined && {
       orgTraceDefault: cloudOption.orgTraceDefault,
     }),
@@ -1241,7 +1242,9 @@ export function cloudSync(
     return sync;
   };
 
-  const configuredTracesUrl = cloudOption?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined);
+  const configuredTracesUrl = reportingDisabled
+    ? undefined
+    : (cloudOption?.tracesUrl ?? (env.BEACHSIDE_TRACES_URL || undefined));
 
   if (cloudOption?.client) {
     const client = cloudOption.client;

@@ -2846,7 +2846,7 @@ test("syncedCreate settles unknown status with recovery reference when provider 
         create: async () => {
           throw new Error("network lost while creating");
         },
-        destroy: async () => ({ retainedResources: [] }),
+        destroy: async () => ({ computeStopped: true, retainedResources: [] }),
       }),
     }),
     {},
@@ -2884,5 +2884,161 @@ test("syncedCreate settles unknown status with recovery reference when provider 
     expect(puts[1]?.recovery).toMatchObject({ kind: "create", provider: "fake-uncertain" });
   } finally {
     await client.close();
+  }
+});
+
+test("injected cloud.client still syncs sandbox lifecycle under BEACHSIDE_CLOUD_REPORTING=0 while keeping tracing off", async () => {
+  const puts: StateRecordPayload[] = [];
+  const deletes: string[] = [];
+  const traceTokenMints: string[] = [];
+  const otlpPosts: string[] = [];
+  let seq = 0;
+  let stored: { id: string; version: string; record: StateRecordPayload } | undefined;
+
+  const customFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+
+      if (url.pathname.endsWith("/traces/tokens")) {
+        traceTokenMints.push(url.pathname);
+
+        return Response.json({
+          token: "bsi_should_never_be_minted",
+          expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+        });
+      }
+
+      if (url.pathname.endsWith("/v1/traces")) {
+        otlpPosts.push(url.pathname);
+
+        return Response.json({});
+      }
+
+      if (method === "GET" && url.pathname === "/api/orgs/org_inj/state/sandbox/injected-box") {
+        return stored
+          ? Response.json(stored)
+          : Response.json({ error: { code: "not_found" } }, { status: 404 });
+      }
+
+      if (method === "PUT" && url.pathname === "/api/orgs/org_inj/state/sandbox/injected-box") {
+        const body = z
+          .object({ record: StateRecordPayload })
+          .parse(JSON.parse(String(init?.body ?? "{}")));
+
+        puts.push(body.record);
+        seq++;
+        stored = { id: "sbx_00000000000000000099", version: `v${seq}`, record: body.record };
+
+        return Response.json(
+          { id: stored.id, version: stored.version },
+          { status: seq === 1 ? 201 : 200 },
+        );
+      }
+
+      if (method === "DELETE" && url.pathname === "/api/orgs/org_inj/state/sandbox/injected-box") {
+        deletes.push("injected-box");
+        stored = undefined;
+
+        return new Response(null, { status: 204 });
+      }
+
+      return Response.json({ error: { code: "not_found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const stateClient = new StateClient({
+    url: "https://cloud.beachsidecompute.com",
+    org: "org_inj",
+    token: () => apiToken,
+    fetch: customFetch,
+    retries: 0,
+  });
+
+  const scope = { authority: { kind: "account" as const, id: "one" }, partition: {} };
+
+  const adapter = bindAdapter(
+    defineAdapter({
+      name: "fake-injected",
+      config: z.strictObject({}),
+      credentials: z.strictObject({}),
+      connect: async () => ({
+        scope,
+        supports: {
+          images: ["prepared"],
+          network: ["blocked"],
+          createEnv: true,
+          exec: { commands: ["argv"], maxOutputBytes: 1024 * 1024 },
+        },
+        create: async (_input, ctx) => ({
+          id: "fake_inj_1",
+          reference: sandboxReference("fake-injected", scope, "fake_inj_1", {
+            operation: ctx.operationId,
+            submission: ctx.submissionId,
+          }),
+          state: "running" as const,
+        }),
+        destroy: async () => ({ computeStopped: true, retainedResources: [] }),
+        exec: async (input) => ({
+          exitCode: 0,
+          stdout: new TextEncoder().encode(JSON.stringify(input.env ?? {})),
+          stderr: new Uint8Array(),
+          truncated: false,
+        }),
+      }),
+    }),
+    {},
+    {},
+  );
+
+  const previous = process.env.BEACHSIDE_CLOUD_REPORTING;
+  process.env.BEACHSIDE_CLOUD_REPORTING = "0";
+
+  try {
+    // Non-injected token mode still opts out completely under BEACHSIDE_CLOUD_REPORTING=0.
+    expect(
+      cloudSync({ url: "https://cloud.beachsidecompute.com", token: apiToken }, "fake-injected"),
+    ).toBeNull();
+
+    // Injected StateClient preserves authoritative Cloud state sync while disabling tracing.
+    const client = await Beachside.connect(adapter, {
+      cloud: {
+        client: stateClient,
+        sync: true,
+        tracesUrl: "https://otlp.beachside.sh/v1/traces",
+      },
+    });
+
+    try {
+      const box = await client.sandboxes.create({
+        name: "injected-box",
+        environment: Image.prepared("base"),
+        network: "blocked",
+        trace: true,
+        cloud: { fields: { profile: "dev" } },
+      });
+
+      const execOut = await box.exec({
+        command: { kind: "argv", argv: ["env"] },
+        trace: true,
+      });
+
+      expect(execOut.stdoutText()).toBe("{}");
+
+      await box.destroy();
+    } finally {
+      await client.close();
+    }
+
+    expect(puts).toHaveLength(2);
+    expect(puts[0]).toMatchObject({ name: "injected-box", status: "creating" });
+    expect(puts[1]).toMatchObject({ name: "injected-box", status: "created" });
+    expect(deletes).toEqual(["injected-box"]);
+    expect(traceTokenMints).toEqual([]);
+    expect(otlpPosts).toEqual([]);
+  } finally {
+    if (previous === undefined) delete process.env.BEACHSIDE_CLOUD_REPORTING;
+    else process.env.BEACHSIDE_CLOUD_REPORTING = previous;
   }
 });

@@ -7,6 +7,7 @@ import { ResourceReference } from "beachside";
 import { ObservedSandboxRecord } from "beachside/reporting";
 import { cloudStateTarget } from "../src/cloud-auth";
 import { cloudStateClient } from "../src/cloud-state";
+import { trySandbox } from "../src/init";
 import { Output } from "../src/output";
 import { Session } from "../src/session";
 import { z } from "zod";
@@ -794,4 +795,198 @@ test("GitHub Actions OIDC requires explicit opt-in (BEACHSIDE_CLOUD=1) against d
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test('explicit state.kind: "cloud" still writes and deletes Cloud sandbox records when BEACHSIDE_CLOUD_REPORTING=0 or cloud.reporting is false, with zero traces', async () => {
+  const spans: unknown[] = [];
+
+  const collector = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      spans.push(await req.json().catch(() => null));
+
+      return Response.json({});
+    },
+  });
+
+  try {
+    // 1. Explicit state.kind: "cloud" + BEACHSIDE_CLOUD_REPORTING=0
+    await writeConfig({ org: "org_one", state: { kind: "cloud" } });
+
+    const envReportingOff = {
+      BEACHSIDE_CLOUD_REPORTING: "0",
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    };
+
+    const created1 = await cli(
+      ["create", "--name", "rep-off-env", "--prepared", "fake-starter"],
+      envReportingOff,
+    );
+
+    expect(created1.code, created1.stderr).toBe(0);
+    expect(activeRows.get("org_one/sandbox/rep-off-env")?.record).toMatchObject({
+      name: "rep-off-env",
+      status: "created",
+    });
+
+    const removed1 = await cli(["rm", "rep-off-env"], envReportingOff);
+    expect(removed1.code, removed1.stderr).toBe(0);
+    expect(activeRows.has("org_one/sandbox/rep-off-env")).toBe(false);
+
+    // 2. Explicit state.kind: "cloud" + cloud.reporting: false
+    await writeConfig({ org: "org_one", reporting: false, state: { kind: "cloud" } });
+
+    const created2 = await cli(["create", "--name", "rep-off-cfg", "--prepared", "fake-starter"], {
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    });
+
+    expect(created2.code, created2.stderr).toBe(0);
+    expect(activeRows.get("org_one/sandbox/rep-off-cfg")?.record).toMatchObject({
+      name: "rep-off-cfg",
+      status: "created",
+    });
+
+    const removed2 = await cli(["rm", "rep-off-cfg"], {
+      BEACHSIDE_TRACES_URL: `${collector.url.origin}/v1/traces`,
+    });
+
+    expect(removed2.code, removed2.stderr).toBe(0);
+    expect(activeRows.has("org_one/sandbox/rep-off-cfg")).toBe(false);
+
+    expect(seen.some((call) => call.path.includes("/traces/tokens"))).toBe(false);
+    expect(seen.some((call) => call.path.includes("/operations"))).toBe(false);
+    expect(spans).toHaveLength(0);
+  } finally {
+    await collector.stop(true);
+  }
+});
+
+test("beachside run and init trySandbox destroy leaked provider sandboxes on post-create CLOUD_WRITE_FAILED", async () => {
+  fail = (call) =>
+    call.method === "PUT" && call.kind === "sandbox" && call.status === "created" ? 500 : undefined;
+
+  const runResult = await cli([
+    "run",
+    "--name",
+    "ephemeral-cloud-fail",
+    "--prepared",
+    "fake-starter",
+    "--",
+    "echo",
+    "hi",
+  ]);
+
+  expect(runResult.code).not.toBe(0);
+  expect(runResult.stderr).toContain("the sandbox was destroyed, so nothing was run");
+
+  // Confirm the leaked sandbox was destroyed on the fake provider (zero running sandboxes remain).
+  fail = () => undefined;
+  const remoteAfterRun = await cli(["ls", "--remote", "--json"]);
+  expect(remoteAfterRun.code, remoteAfterRun.stderr).toBe(0);
+
+  const parsedRunRemote = z
+    .object({ data: z.object({ sandboxes: z.array(z.object({ state: z.string() })) }) })
+    .parse(JSON.parse(remoteAfterRun.stdout));
+
+  expect(parsedRunRemote.data.sandboxes.map((s) => s.state)).toEqual(["destroyed"]);
+
+  // Also verify init's trySandbox destroys the leaked sandbox on post-create CLOUD_WRITE_FAILED.
+  const initFixture = join(import.meta.dir, "init-adapter.ts");
+
+  await writeFile(
+    join(dir, "beachside.json"),
+    JSON.stringify({
+      default: "fake-try",
+      profiles: {
+        "fake-try": {
+          module: initFixture,
+          export: "initable",
+          config: {
+            region: "north",
+            environment: { kind: "prepared", value: "fake-starter" },
+          },
+          credentials: { token: `env:BEACHSIDE_FAKE_TOKEN` },
+        },
+      },
+      cloud: { url: cloud.url.origin, token: sessionToken, org: "org_one" },
+    }),
+  );
+
+  fail = (call) =>
+    call.method === "PUT" && call.kind === "sandbox" && call.status === "created" ? 500 : undefined;
+
+  const session = new Session({
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: dir,
+      BEACHSIDE_CONFIG: join(dir, "beachside.json"),
+      BEACHSIDE_FAKE_URL: provider.url.origin,
+      BEACHSIDE_FAKE_TOKEN: providerToken,
+      BEACHSIDE_CLOUD_URL: cloud.url.origin,
+      BEACHSIDE_TELEMETRY: "0",
+    },
+    cwd: dir,
+    out: new Output(false, { stdout: () => undefined, stderr: () => undefined }),
+    flags: { json: false },
+    signal: new AbortController().signal,
+    stdin: async function* () {},
+  });
+
+  const prevFakeUrl = process.env.BEACHSIDE_FAKE_URL;
+  const prevFakeToken = process.env.BEACHSIDE_FAKE_TOKEN;
+  process.env.BEACHSIDE_FAKE_URL = provider.url.origin;
+  process.env.BEACHSIDE_FAKE_TOKEN = providerToken;
+
+  try {
+    const profile = await session.profile();
+    const client = await session.connect(profile);
+
+    const tried = await trySandbox(
+      session,
+      {
+        name: profile.name,
+        target: {
+          id: profile.name,
+          official: null,
+          module: fixture,
+          export: "fake",
+          label: "fake",
+        },
+        setup: null,
+        credentials: {},
+        secrets: {},
+        config: {},
+        previous: null,
+        keychainId: "test0001",
+      },
+      client,
+    );
+
+    expect(tried).toMatchObject({
+      status: "failed",
+      phase: "create",
+      destroyed: true,
+      leftover: null,
+      recordedInCloud: false,
+    });
+  } finally {
+    await session.close();
+
+    if (prevFakeUrl === undefined) delete process.env.BEACHSIDE_FAKE_URL;
+    else process.env.BEACHSIDE_FAKE_URL = prevFakeUrl;
+
+    if (prevFakeToken === undefined) delete process.env.BEACHSIDE_FAKE_TOKEN;
+    else process.env.BEACHSIDE_FAKE_TOKEN = prevFakeToken;
+  }
+
+  fail = () => undefined;
+  const remoteAfterTry = await cli(["ls", "--remote", "--json"]);
+  expect(remoteAfterTry.code, remoteAfterTry.stderr).toBe(0);
+
+  const parsedTryRemote = z
+    .object({ data: z.object({ sandboxes: z.array(z.object({ state: z.string() })) }) })
+    .parse(JSON.parse(remoteAfterTry.stdout));
+
+  expect(parsedTryRemote.data.sandboxes.map((s) => s.state)).toEqual(["destroyed", "destroyed"]);
 });
