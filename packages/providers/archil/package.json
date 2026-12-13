@@ -24,7 +24,7 @@
     "@beachside/adapter": "workspace:*"
   },
   "devDependencies": {
-    "@archildata/api-types": "^0.0.111",
+    "@archildata/api-types": "^0.0.114",
     "@bufbuild/protobuf": "^2.16.0",
     "beachside": "workspace:*"
   },
