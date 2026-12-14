@@ -246,12 +246,12 @@ test("Daytona idle auto-stop is disabled by default and configurable in seconds"
     [
       { lifecycle: { idleSeconds: 61 } },
       2,
-      { seconds: 120, action: "stop", wakesOnRequest: false },
+      { seconds: 120, action: "stop", wakesOnRequest: false, activity: ["inbound", "calls"] },
     ],
     [
       { lifecycle: { lifetimeSeconds: 7200, idleSeconds: 1800 } },
       30,
-      { seconds: 1800, action: "stop", wakesOnRequest: false },
+      { seconds: 1800, action: "stop", wakesOnRequest: false, activity: ["inbound", "calls"] },
     ],
   ] as const) {
     const f = fixture();
@@ -259,7 +259,10 @@ test("Daytona idle auto-stop is disabled by default and configurable in seconds"
 
     try {
       expect(f.autoStopInterval()).toBe(minutes);
-      expect((await box.inspect()).idleStop).toEqual({ status: "known", value: idleStop });
+      expect((await box.inspect()).idleStop).toEqual({
+        status: "known",
+        value: idleStop && { ...idleStop, activity: [...idleStop.activity] },
+      });
     } finally {
       await client.close();
     }

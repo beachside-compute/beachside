@@ -548,10 +548,12 @@ test("boxd idle sleep hibernates or stands by, wakes on request and can skip exp
   });
 
   try {
+    // Without ignoreOutbound the org default decides, so only inbound traffic is promised.
+    expect((await standby.capabilities()).idle?.activity).toEqual(["inbound", "calls"]);
     const box = await standby.sandboxes.create();
     expect(fixture.machines.get(box.id)).toMatchObject({
       autoSuspendTimeoutSecs: 300,
-      autoHibernateTimeoutSecs: 14400,
+      autoHibernateTimeoutSecs: 14_700,
     });
     expect(fixture.machines.get(box.id)?.deleteAtMs).toBeGreaterThan(Date.now());
     await box.destroy();

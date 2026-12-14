@@ -250,6 +250,12 @@ describe("beachside CLI against the fake provider", () => {
 
     expect(envelope(bad).error.message).toContain("--idle must be a duration");
     expect(await fakeResources()).toHaveLength(1);
+
+    const restore = await cli(["create", "--snapshot", "base", "--idle", "5m", "--json"]);
+
+    expect(envelope(restore).error.message).toContain(
+      "--snapshot cannot be combined with --ttl none",
+    );
   });
 
   test("preview needs a sandbox and a port, and reports a provider without previews", async () => {

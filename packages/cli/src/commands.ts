@@ -314,6 +314,9 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
         `--snapshot cannot be combined with --${conflicting}`,
         "a restore starts from the snapshot's image",
       );
+
+    if (noExpiry || idle !== undefined || flags.bool("wake-on-request"))
+      throw usage("--snapshot cannot be combined with --ttl none, --idle or --wake-on-request");
   }
 
   return {
@@ -510,12 +513,12 @@ function createInput(request: CreateRequest): CreateInput {
 /** The SDK `lifecycle` for `--ttl`, `--idle` and `--wake-on-request`, or undefined when none is set. */
 function createLifecycle(
   request: CreateRequest,
-): { lifetimeSeconds?: number | null; idleSeconds?: number; wakeOnRequest?: boolean } | undefined {
+): { lifetimeSeconds?: number | null; idleSeconds?: number; wakeOnRequest?: true } | undefined {
   const lifecycle = {
     ...(request.lifetimeSeconds !== undefined && { lifetimeSeconds: request.lifetimeSeconds }),
     ...(request.noExpiry && { lifetimeSeconds: null }),
     ...(request.idleSeconds !== undefined && { idleSeconds: request.idleSeconds }),
-    ...(request.wakeOnRequest && { wakeOnRequest: true }),
+    ...(request.wakeOnRequest && { wakeOnRequest: true as const }),
   };
 
   return Object.keys(lifecycle).length ? lifecycle : undefined;
@@ -2950,14 +2953,21 @@ export async function previewCommand(session: Session, flags: Flags): Promise<nu
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw usage("The port must be a whole number from 1 to 65535");
 
-  const target = await findTarget(session, name, { cached: true });
+  const target = await recoverCreate(
+    session,
+    await session.store(),
+    await findTarget(session, name, { cached: true }),
+  );
 
   const { preview, info } = await onSandbox(
     session,
     target,
     async (box) => ({
       preview: await box.preview(port, { signal: session.ctx.signal }),
-      info: await box.inspect({ signal: session.ctx.signal }),
+      // The URL is the answer; idle details are a best-effort extra.
+      info: await box
+        .inspect({ signal: session.ctx.signal })
+        .catch(() => ({ idleStop: { status: "unknown" as const, reason: "inspect failed" } })),
     }),
     "beachside.cli.preview",
     traceFlag(flags),

@@ -68,6 +68,9 @@ import {
 import { checkEnv, envFile, WRITE_ENV_FILE, withSandboxEnv } from "./env";
 import { startBoxdProcess } from "./process";
 
+/** boxd's own hibernate delay, kept after a standby idle timer. */
+const STANDBY_HIBERNATE_SECONDS = 14_400;
+
 const Configuration = z
   .strictObject({
     org: z.string().min(1).max(128),
@@ -778,10 +781,11 @@ export function createBoxdAdapter(
             ? {
                 status: "known",
                 value: {
-                  seconds:
-                    machine.idle.suspendAfter > 0
-                      ? machine.idle.suspendAfter
-                      : machine.idle.hibernateAfter,
+                  seconds: Math.min(
+                    ...[machine.idle.suspendAfter, machine.idle.hibernateAfter].filter(
+                      (s) => s > 0,
+                    ),
+                  ),
                   action: "suspend",
                   wakesOnRequest: true,
                   activity: machine.idleIgnoreOutbound
@@ -1006,9 +1010,14 @@ export function createBoxdAdapter(
 
         if (idleSeconds === undefined) return;
 
-        if (config.sleep === "standby")
-          await native.run(call, () => native.machines.setAutoSuspendTimeout(id, idleSeconds));
-        else await native.run(call, () => native.machines.setAutoHibernateTimeout(id, idleSeconds));
+        // Standby still hibernates, 4 hours later. Hibernate clears a standby timer a fork inherits.
+        const [suspend, hibernate] =
+          config.sleep === "standby"
+            ? [idleSeconds, idleSeconds + STANDBY_HIBERNATE_SECONDS]
+            : [0, idleSeconds];
+
+        await native.run(call, () => native.machines.setAutoSuspendTimeout(id, suspend));
+        await native.run(call, () => native.machines.setAutoHibernateTimeout(id, hibernate));
       };
 
       /** Create from an image, or restore an exact snapshot generation; then expiry and readiness. */

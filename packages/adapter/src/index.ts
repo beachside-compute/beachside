@@ -116,7 +116,7 @@ export type CreateInput = {
    * A request to a preview URL wakes the sleeping sandbox and the same server answers it.
    * Requires `supports.idle.wakeOnRequest`.
    */
-  wakeOnRequest?: boolean;
+  wakeOnRequest?: true;
 };
 
 export type CreateValue = {

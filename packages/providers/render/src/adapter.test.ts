@@ -386,6 +386,13 @@ describe("@beachside/render adapter", () => {
 
     expect(fixture.counters().httpCreates).toBe(beforeCreates);
 
+    const idle = await primaryClient.sandboxes.create({ lifecycle: { idleSeconds: 600 } });
+    expect((await idle.inspect()).idleStop).toMatchObject({
+      status: "known",
+      value: { seconds: 600, wakesOnRequest: false },
+    });
+    await idle.destroy();
+
     // Scope mismatch on reopen: sandbox created in alternate scope cannot be reopened in primary.
     const alternateClient = trackClient(
       await Beachside.connect({

@@ -630,7 +630,12 @@ export function createDaytonaAdapter(
         if (stop > 0)
           return {
             status: "known",
-            value: { seconds: stop * 60, action: "stop", wakesOnRequest: false },
+            value: {
+              seconds: stop * 60,
+              action: "stop",
+              wakesOnRequest: false,
+              activity: ["inbound", "calls"],
+            },
           };
 
         // Auto-stop and auto-pause are exclusive; only Linux VMs can pause when idle.

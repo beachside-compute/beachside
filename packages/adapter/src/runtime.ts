@@ -195,7 +195,7 @@ const CreateInputSchema = z.strictObject({
   lifetimeSeconds: z.number().int().positive().safe().optional(),
   noExpiry: z.literal(true).optional(),
   idleSeconds: z.number().int().positive().safe().optional(),
-  wakeOnRequest: z.boolean().optional(),
+  wakeOnRequest: z.literal(true).optional(),
 });
 
 const ImageBuildInputSchema = z.strictObject({
@@ -701,8 +701,6 @@ function checkCapability(
     const idle = idleProblem(session.supports.idle, request.idleSeconds, request.wakeOnRequest);
 
     if (idle) throw new AdapterError("UNSUPPORTED", idle);
-
-    if (request.wakeOnRequest === false) delete request.wakeOnRequest;
 
     return request;
   }

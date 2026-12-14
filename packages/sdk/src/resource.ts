@@ -114,7 +114,7 @@ export type CreateInput = {
    * - `idleSeconds`: sleep after this long idle; what counts as activity is in `capabilities().idle`.
    * - `wakeOnRequest`: a request to a preview URL wakes the sleeping sandbox and is answered.
    */
-  lifecycle?: { lifetimeSeconds?: number | null; idleSeconds?: number; wakeOnRequest?: boolean };
+  lifecycle?: { lifetimeSeconds?: number | null; idleSeconds?: number; wakeOnRequest?: true };
   /**
    * Controls sandbox-wide guest OTLP trace environment injection (`OTEL_EXPORTER_OTLP_ENDPOINT`,
    * `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_SERVICE_NAME`, and
@@ -669,7 +669,7 @@ function validateCreateRequest(
         .strictObject({
           lifetimeSeconds: z.number().int().positive().safe().nullable().optional(),
           idleSeconds: z.number().int().positive().safe().optional(),
-          wakeOnRequest: z.boolean().optional(),
+          wakeOnRequest: z.literal(true).optional(),
         })
         .optional(),
       trace: z.boolean().optional(),
