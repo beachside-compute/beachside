@@ -188,6 +188,22 @@ A per-create lifetime replaces the setup value for that sandbox. An adapter neve
 
 Older adapter-specific names still work for one minor release and reject when set together with `lifecycle.lifetimeSeconds`: E2B, Vercel and Modal `timeoutSeconds`, Daytona `ttlMinutes`, and boxd's top-level `lifetimeSeconds`. From the command line, `beachside create --ttl 30m` and `beachside run --ttl 2h` set a per-create lifetime.
 
+### Sleep when idle, wake on request
+
+A sandbox can sleep when nobody uses it and wake when a request reaches its preview URL. That suits a small service such as a webhook receiver: it costs little while idle and answers the next request from the same server, with its disk intact.
+
+```ts
+const hook = await client.sandboxes.create({
+  lifecycle: { lifetimeSeconds: null, idleSeconds: 300, wakeOnRequest: true },
+});
+```
+
+- `idleSeconds` sleeps the sandbox after that long without activity. Adapters round up, never down.
+- `wakeOnRequest: true` requires that a request to a preview URL wakes the sandbox and that the same server answers it. An adapter that cannot do this rejects with `UNSUPPORTED` before anything is created.
+- `lifetimeSeconds: null` creates a sandbox that never expires on its own, on adapters that allow it. Destroy it yourself when you are done.
+
+What counts as activity differs by provider, so `capabilities().idle` reports it: `activity` lists what resets the timer (`inbound` requests, the sandbox's own `outbound` traffic, Beachside `calls` such as exec), and `timer` is `idle` when it counts from the last activity or `run` when it counts from the last start or wake. `inspect()` reports a sandbox's own timer in `idleStop`, including `wakesOnRequest`. `capabilities().idle` is `null` on adapters without idle sleep.
+
 ### Renew lifetime
 
 On adapters with renewal, the setup `lifecycle.lifetimeSeconds` is also the default `renew()` window.

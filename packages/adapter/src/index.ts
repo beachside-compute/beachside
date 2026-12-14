@@ -69,6 +69,8 @@ export * from "./lifecycle";
 
 export * from "./lifetime";
 
+export * from "./idle";
+
 export * from "./preview";
 
 export * from "./ssh";
@@ -100,6 +102,21 @@ export type CreateInput = {
    * The runtime checks it against `supports.lifetime` before `prepare`.
    */
   lifetimeSeconds?: number;
+  /**
+   * The sandbox never expires on its own; `lifetimeSeconds` is then absent. Requires
+   * `supports.lifetime.unlimited`.
+   */
+  noExpiry?: true;
+  /**
+   * Sleep after this long idle, replacing the setup `lifecycle.idleSeconds`. The runtime checks
+   * it against `supports.idle` before `prepare`.
+   */
+  idleSeconds?: number;
+  /**
+   * A request to a preview URL wakes the sleeping sandbox and the same server answers it.
+   * Requires `supports.idle.wakeOnRequest`.
+   */
+  wakeOnRequest?: boolean;
 };
 
 export type CreateValue = {
@@ -366,6 +383,11 @@ export type Guarantees<C extends Command["kind"] = Command["kind"]> = {
    * rejects a per-create lifetime; the setup lifetime still applies.
    */
   lifetime?: import("./lifetime").LifetimeLimits;
+  /**
+   * How this connection sleeps idle sandboxes and whether a preview request wakes them. Absent
+   * rejects per-create `idleSeconds` and `wakeOnRequest`.
+   */
+  idle?: import("./idle").IdleSupport;
 };
 
 export type AdapterSession<

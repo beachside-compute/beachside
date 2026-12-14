@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { secretsProblem } from "./secrets";
 import { AdapterError } from "./errors";
+import { IdleActivity, IdleSupport, idleProblem } from "./idle";
 import { LifetimeLimits, lifetimeProblem } from "./lifetime";
 import { SshCapabilitiesSchema, type SshCapabilities } from "./ssh";
 import type { CreateInput, ReadContext, RuntimeSession, Sandbox } from "./index";
@@ -187,6 +188,10 @@ export const SandboxInfoSchema = z.strictObject({
         .strictObject({
           seconds: z.number().nonnegative().finite(),
           action: z.enum(["stop", "suspend"]),
+          /** A request to a preview URL wakes the sandbox from this stop. */
+          wakesOnRequest: z.boolean().optional(),
+          /** What resets the timer, when the provider reports it. */
+          activity: z.array(IdleActivity).max(3).optional(),
         })
         .nullable(),
     }),
@@ -1030,9 +1035,17 @@ export async function checkCreate(
   const secrets = secretsProblem(session.supports.secrets, input.secrets);
 
   if (secrets) return { status: "unsupported", reason: secrets };
-  const lifetime = lifetimeProblem(session.supports.lifetime, input.lifetimeSeconds);
+
+  const lifetime = lifetimeProblem(
+    session.supports.lifetime,
+    input.lifetimeSeconds,
+    input.noExpiry,
+  );
 
   if (lifetime) return { status: "unsupported", reason: lifetime };
+  const idle = idleProblem(session.supports.idle, input.idleSeconds, input.wakeOnRequest);
+
+  if (idle) return { status: "unsupported", reason: idle };
 
   // Read-only capability hooks never need (possibly secret) environment values.
   const { env: _env, secrets: _secrets, ...probe } = input;
@@ -1132,6 +1145,8 @@ export const DirectCapabilities = z.strictObject({
     .optional(),
   /** Per-create `lifecycle.lifetimeSeconds` range on this connection; null when only setup sets it. */
   lifetime: LifetimeLimits.nullable().optional(),
+  /** Idle sleep and wake-on-request on this connection; null when the adapter has none. */
+  idle: IdleSupport.nullable().optional(),
   exec: z.boolean(),
   inspect: z.boolean(),
   inventory: z.boolean(),
@@ -1255,7 +1270,12 @@ export interface SandboxInfo {
   nativeState: string | null;
   observedAt: string;
   expires: Deadline;
-  idleStop: Fact<{ seconds: number; action: "stop" | "suspend" } | null>;
+  idleStop: Fact<{
+    seconds: number;
+    action: "stop" | "suspend";
+    wakesOnRequest?: boolean;
+    activity?: IdleActivity[];
+  } | null>;
   retention: Fact<{ autoDeleteAfterStoppedSeconds: number | null }>;
   execution: Fact<{ nativeId: string }>;
   /**
