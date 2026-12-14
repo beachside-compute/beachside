@@ -1989,8 +1989,9 @@ export function createBoxdAdapter(
             let independent = false;
 
             if (!input.capture) {
-              independent =
-                detachable.get(input.sandbox.id) ?? (await control(CAN_DETACH, ctx)) === 0;
+              const known = detachable.get(input.sandbox.id);
+
+              independent = known === undefined ? (await control(CAN_DETACH, ctx)) === 0 : known;
               detachable.set(input.sandbox.id, independent);
             }
 
