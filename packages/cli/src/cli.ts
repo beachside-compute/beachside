@@ -9,6 +9,7 @@ import {
   Flags,
   adoptCommand,
   inspectCommand,
+  previewCommand,
   lifecycleCommand,
   lsCommand,
   providersCommand,
@@ -229,7 +230,18 @@ const createFlags = {
     type: "string",
     value: "duration",
     description:
-      "Destroy the sandbox after this long even if nothing removes it, e.g. 30m or 2h; default is the profile's lifetime",
+      "Destroy the sandbox after this long even if nothing removes it, e.g. 30m or 2h, or `none` to keep it until you remove it (where the provider allows); default is the profile's lifetime",
+  },
+  idle: {
+    type: "string",
+    value: "duration",
+    description:
+      "Sleep the sandbox after this long idle, e.g. 5m; what counts as activity depends on the provider",
+  },
+  "wake-on-request": {
+    type: "boolean",
+    description:
+      "Require that a request to a preview URL wakes the sleeping sandbox; fails on providers that cannot",
   },
   snapshot: {
     type: "string",
@@ -409,7 +421,7 @@ export const commands: readonly CommandSpec[] = [
     name: "create",
     summary: "Create a sandbox and print its name",
     usage:
-      "beachside create [--name <name>] [--image <oci-ref> | --prepared <id> | --snapshot <name>] [--network <policy>] [--ttl <duration>] [--env K=V]... [--setup <name|path>]... [--setup-cmd <shell>]... [--with rex|herdr]...",
+      "beachside create [--name <name>] [--image <oci-ref> | --prepared <id> | --snapshot <name>] [--network <policy>] [--ttl <duration|none>] [--idle <duration> [--wake-on-request]] [--env K=V]... [--setup <name|path>]... [--setup-cmd <shell>]... [--with rex|herdr]...",
     flags: {
       ...createFlags,
       "if-not-exists": {
@@ -435,6 +447,7 @@ export const commands: readonly CommandSpec[] = [
       "beachside create --name job-42 --if-not-exists --json",
       "beachside create --name ci --env-file .env --env API_TOKEN",
       "beachside create --name job-42 --ttl 1h",
+      "beachside create --name hook --ttl none --idle 5m --wake-on-request --startup-cmd '/app/hook &'",
       "beachside create --name job-42 --retry 5m --json",
       "beachside create --name web --with rex",
       "beachside create --name web --setup node --setup-cmd 'npm i -g pnpm'",
@@ -485,6 +498,16 @@ export const commands: readonly CommandSpec[] = [
     remoteExit: false,
     examples: ["beachside inspect web --json"],
     run: inspectCommand,
+  },
+  {
+    name: "preview",
+    summary: "Print the URL that reaches a sandbox port and whether a request wakes it",
+    usage: "beachside preview <sandbox> <port>",
+    flags: sandboxTraceFlags,
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside preview hook 8080", "beachside preview web 3000 --json"],
+    run: previewCommand,
   },
   {
     name: "suspend",

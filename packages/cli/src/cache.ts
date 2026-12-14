@@ -119,6 +119,8 @@ export async function planCache(
     env: Record<string, string>;
     labels: Record<string, string>;
     lifetimeSeconds?: number;
+    /** `--ttl none`, `--idle` or `--wake-on-request`, which a cache restore cannot apply. */
+    idle?: boolean;
     snapshot?: string;
   },
 ): Promise<CachePlan | null> {
@@ -168,6 +170,7 @@ export async function planCache(
     Object.keys(request.env).length && !restoreOptions.env ? "--env" : null,
     Object.keys(request.labels).length && !restoreOptions.labels ? "--label" : null,
     request.lifetimeSeconds !== undefined && !restoreOptions.lifetime ? "--ttl" : null,
+    request.idle ? "--ttl none, --idle and --wake-on-request" : null,
   ].filter((value): value is string => value !== null);
 
   if (missing.length)

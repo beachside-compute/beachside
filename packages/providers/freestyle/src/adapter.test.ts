@@ -218,9 +218,11 @@ test("an idle VM pauses, wakes on a request and can live without a deadline", as
       wakeOnRequest: true,
       activity: ["inbound"],
     });
+
     const box = await client.sandboxes.create({
       lifecycle: { lifetimeSeconds: null, idleSeconds: 120, wakeOnRequest: true },
     });
+
     const body = creates(fixture)[0]?.body;
 
     expect(body).toMatchObject({ idleTimeoutSeconds: 120 });

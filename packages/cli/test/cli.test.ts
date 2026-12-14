@@ -225,6 +225,44 @@ describe("beachside CLI against the fake provider", () => {
     expect(await fakeResources()).toHaveLength(3);
   });
 
+  test("--ttl none, --idle and --wake-on-request reach the provider", async () => {
+    await cli([
+      "create",
+      "--name",
+      "hook",
+      "--prepared",
+      "fake-starter",
+      "--ttl",
+      "none",
+      "--idle",
+      "5m",
+      "--wake-on-request",
+    ]);
+
+    expect((await fakeResources())[0]).toMatchObject({
+      idleSeconds: 300,
+      wakeOnRequest: true,
+      noExpiry: true,
+    });
+    expect((await fakeResources())[0]).not.toHaveProperty("lifetimeSeconds");
+
+    const bad = await cli(["create", "--prepared", "fake-starter", "--idle", "soon", "--json"]);
+
+    expect(envelope(bad).error.message).toContain("--idle must be a duration");
+    expect(await fakeResources()).toHaveLength(1);
+  });
+
+  test("preview needs a sandbox and a port, and reports a provider without previews", async () => {
+    await cli(["create", "--name", "web", "--prepared", "fake-starter"]);
+
+    for (const args of [["web"], ["web", "http"], ["web", "70000"]])
+      expect(envelope(await cli(["preview", ...args, "--json"])).error.code).toBe("USAGE");
+
+    expect(envelope(await cli(["preview", "web", "3000", "--json"])).error.code).toBe(
+      "UNSUPPORTED",
+    );
+  });
+
   test("a native id from the store also names the sandbox", async () => {
     const created = envelope(await cli(["create", "--prepared", "fake-starter", "--json"]));
 

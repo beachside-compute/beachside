@@ -517,6 +517,7 @@ test("boxd idle sleep hibernates or stands by, wakes on request and can skip exp
     const box = await hibernating.sandboxes.create({
       lifecycle: { lifetimeSeconds: null, idleSeconds: 30, wakeOnRequest: true },
     });
+
     const machine = fixture.machines.get(box.id);
 
     // Under a minute rounds up; boxd's standby stays off, so the machine hibernates.

@@ -165,9 +165,11 @@ test("an idle sandbox pauses and wakes on request; a deleting one cannot promise
       wakeOnRequest: true,
       activity: ["calls"],
     });
+
     const box = await client.sandboxes.create({
       lifecycle: { idleSeconds: 120, wakeOnRequest: true },
     });
+
     expect(creates(fixture).at(-1)?.body).toMatchObject({ idle_ttl_seconds: 120 });
     expect((await box.inspect()).idleStop).toEqual({
       status: "known",
