@@ -16,7 +16,7 @@ on:
       command:
         description: Test command executed inside the remote Beachside sandbox
         required: true
-        default: "bun install --frozen-lockfile && bun test recipes"
+        default: "bun install --frozen-lockfile && bun run build:packages && bun test recipes"
         type: string
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Run tests in an isolated Beachside sandbox
         env:
-          REMOTE_COMMAND: ${{ inputs.command || 'bun install --frozen-lockfile && bun test recipes' }}
+          REMOTE_COMMAND: ${{ inputs.command || 'bun install --frozen-lockfile && bun run build:packages && bun test recipes' }}
         run: |
           set -euo pipefail
           beachside run --push . --network internet \

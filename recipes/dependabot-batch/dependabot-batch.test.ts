@@ -4,6 +4,7 @@ import type { ExecInput, ExecOutput } from "beachside";
 import {
   batchWithPi,
   cloneAndFetchScript,
+  defaultOutDir,
   extractFingerprint,
   fingerprintPrs,
   formatPullRequestBody,
@@ -13,6 +14,7 @@ import {
   renderPrompt,
   REPORT_PATH,
   selectCandidatePrs,
+  validateReportAgainstCandidates,
   WORKDIR,
   type DependabotPr,
 } from "./run";
@@ -225,6 +227,12 @@ test("batchWithPi installs Pi, fetches PR refs, runs Pi, and independently verif
   expect(result.patch).toBe(patchText);
   expect(result.report.included).toHaveLength(2);
   expect(calls.some((c) => c.argv.some((a) => a.includes("pull/102/head:pr-102")))).toBe(true);
+  expect(
+    calls.some((c) => c.argv.some((a) => a.includes("git merge-base --is-ancestor pr-102 HEAD"))),
+  ).toBe(true);
+  expect(
+    calls.some((c) => c.argv.some((a) => a.includes("git add -A && git diff --cached --binary"))),
+  ).toBe(true);
   expect(calls.some((c) => c.cwd === WORKDIR && c.argv.includes("bun test"))).toBe(true);
 });
 
@@ -263,6 +271,27 @@ test("batchWithPi returns null patch when every candidate PR was excluded", asyn
 
   expect(result.patch).toBeNull();
   expect(calls.some((c) => c.argv.some((a) => a.includes("git diff")))).toBe(false);
+});
+
+test("validateReportAgainstCandidates rejects unknown PR numbers and defaultOutDir stays outside repo", () => {
+  const candidates = selectCandidatePrs(samplePrs, {
+    baseBranch: "main",
+    ignoreLabel: "do-not-batch",
+    maxPrs: 10,
+  });
+
+  expect(() =>
+    validateReportAgainstCandidates(
+      {
+        summary: "Hallucinated PR",
+        included: [{ number: 999, title: "Unrelated PR", headSha: "deadbeef", notes: "bad" }],
+        excluded: [],
+      },
+      candidates,
+    ),
+  ).toThrow("unknown PR #999");
+
+  expect(defaultOutDir({ RUNNER_TEMP: "/tmp/runner" })).toBe("/tmp/runner/dependabot-batch");
 });
 
 test("helpers generate valid scripts and prompt text", () => {

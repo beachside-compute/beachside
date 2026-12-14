@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { NonzeroExitError } from "beachside";
-import type { ExecInput, ExecOutput } from "beachside";
+import type { ExecInput, ExecOutput, SandboxListEntry } from "beachside";
 import {
   deregisterRunnerScript,
+  filterRepoRunners,
   forkRunnerFromBase,
   installBaseToolsScript,
   provisionRunner,
@@ -104,7 +105,10 @@ test("installBaseToolsScript installs pinned runner, bun, beachside CLI, and ada
   });
 
   expect(script).toContain("actions-runner-linux-$arch-2.323.0.tar.gz");
+  expect(script).toContain("apt-get install -y -qq nodejs npm");
   expect(script).toContain("bun add -g '@beachside/cli@0.10.0'");
+  expect(script).toContain('ln -sf "$HOME/.bun/bin/beachside" /usr/local/bin/beachside');
+  expect(script).toContain("actions-runner/.env");
   expect(script).toContain("beachside adapter add 'boxd' 'e2b'");
 });
 
@@ -183,6 +187,48 @@ test("teardownRunnerVm deregisters and destroys the VM, and still destroys if de
   await teardownRunnerVm(stale.box, "AREMOVE12345678901234567890", signal);
 
   expect(stale.isDestroyed()).toBe(true);
+});
+
+test("filterRepoRunners separates repo runners, base VMs, other repos, and destroyed entries", () => {
+  const entries: SandboxListEntry[] = [
+    {
+      id: "vm-runner",
+      state: "running",
+      labels: { role: "gh-runner", kind: "runner", repo: "beachside-compute/beachside" },
+      createdAt: "2026-12-14T00:00:00Z",
+      reference: null,
+    },
+    {
+      id: "vm-base",
+      state: "running",
+      labels: { role: "gh-runner", kind: "base", repo: "beachside-compute/beachside" },
+      createdAt: "2026-12-14T00:00:00Z",
+      reference: null,
+    },
+    {
+      id: "vm-other-repo",
+      state: "running",
+      labels: { role: "gh-runner", kind: "runner", repo: "other/repo" },
+      createdAt: "2026-12-14T00:00:00Z",
+      reference: null,
+    },
+    {
+      id: "vm-dead",
+      state: "destroyed",
+      labels: { role: "gh-runner", kind: "runner", repo: "beachside-compute/beachside" },
+      createdAt: "2026-12-14T00:00:00Z",
+      reference: null,
+    },
+  ];
+
+  expect(filterRepoRunners(entries, "beachside-compute/beachside").map((e) => e.id)).toEqual([
+    "vm-runner",
+  ]);
+  expect(
+    filterRepoRunners(entries, "beachside-compute/beachside", { includeBase: true }).map(
+      (e) => e.id,
+    ),
+  ).toEqual(["vm-runner", "vm-base"]);
 });
 
 test("redact masks exe.dev tokens and GitHub runner tokens", () => {

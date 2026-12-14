@@ -70,7 +70,7 @@ jobs:
           beachside run --push . --network internet \
             --timeout 20m --ttl 30m --retry 5m \
             --label ci=exe-dev-runner \
-            -- sh -c "bun install --frozen-lockfile && bun test recipes"
+            -- sh -c "bun install --frozen-lockfile && bun run build:packages && bun test recipes"
 ```
 
 The runner checks out the repository and pushes tracked files straight into a fresh sandbox via `beachside run --push .`. Every test run gets a clean machine and destroys it automatically when the command finishes or fails. You can also point the scheduled janitor recipes (`test-pruner`, `dependabot-batch`, `changelog`) at `runs-on: [self-hosted, exe-dev]` so your cron orchestration runs on exe.dev.

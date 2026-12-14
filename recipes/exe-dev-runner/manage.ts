@@ -56,9 +56,17 @@ export function installBaseToolsScript(options: InstallOptions): string {
     `  tar -xzf /tmp/actions-runner.tar.gz -C ${shellQuote(RUNNER_DIR)}`,
     "  rm -f /tmp/actions-runner.tar.gz",
     "fi",
+    "if ! command -v npm >/dev/null 2>&1; then",
+    "  export DEBIAN_FRONTEND=noninteractive",
+    "  sudo -n apt-get update -qq",
+    "  sudo -n apt-get install -y -qq nodejs npm >/dev/null",
+    "fi",
     "if ! command -v bun >/dev/null 2>&1; then curl -fsSL https://bun.sh/install | bash; fi",
     'export PATH="$HOME/.bun/bin:/usr/local/bin:$PATH"',
     `bun add -g ${shellQuote(cliPkg)}`,
+    'sudo -n ln -sf "$HOME/.bun/bin/bun" /usr/local/bin/bun',
+    'sudo -n ln -sf "$HOME/.bun/bin/beachside" /usr/local/bin/beachside',
+    `printf 'PATH=%s\\n' "$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin" > ${shellQuote(`${RUNNER_DIR}/.env`)}`,
     adapterInstall,
     "beachside --version",
   ].join("\n");
@@ -214,6 +222,20 @@ function parseLabels(raw: string | undefined): string[] {
   return labels;
 }
 
+export function filterRepoRunners(
+  entries: readonly SandboxListEntry[],
+  repository: string,
+  options: { includeBase?: boolean } = {},
+): SandboxListEntry[] {
+  return entries.filter(
+    (entry) =>
+      entry.state !== "destroyed" &&
+      entry.labels?.role === RUNNER_ROLE &&
+      entry.labels?.repo === repository &&
+      (options.includeBase || entry.labels?.kind === "runner"),
+  );
+}
+
 async function listRunners(
   client: BeachsideClient,
   repository: string,
@@ -231,12 +253,7 @@ async function listRunners(
     cursor = page.nextCursor;
   } while (cursor);
 
-  return items.filter(
-    (entry) =>
-      entry.state !== "destroyed" &&
-      entry.labels?.role === RUNNER_ROLE &&
-      entry.labels?.repo === repository,
-  );
+  return filterRepoRunners(items, repository, { includeBase: true });
 }
 
 async function main() {

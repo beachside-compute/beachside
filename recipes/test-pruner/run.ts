@@ -1,6 +1,7 @@
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import { spawnSync } from "node:child_process";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -391,9 +392,10 @@ function gitLines(args: string[]): string[] {
   return lines;
 }
 
-function discoverCandidateFiles(
+export function discoverCandidateFiles(
   env: Record<string, string | undefined>,
   maxFiles: number,
+  runGit: (args: string[]) => string[] = gitLines,
 ): string[] {
   const explicit = env.TEST_PRUNER_FILES?.trim();
 
@@ -403,7 +405,7 @@ function discoverCandidateFiles(
 
   const lookbackDays = Number(env.TEST_PRUNER_LOOKBACK_DAYS?.trim()) || DEFAULT_LOOKBACK_DAYS;
 
-  const recent = gitLines([
+  const recent = runGit([
     "log",
     `--since=${lookbackDays} days ago`,
     "--name-only",
@@ -411,11 +413,13 @@ function discoverCandidateFiles(
     "--diff-filter=AM",
   ]);
 
-  const selectedRecent = selectCandidateTestFiles(recent, maxFiles);
+  return selectCandidateTestFiles(recent, maxFiles);
+}
 
-  if (selectedRecent.length > 0) return selectedRecent;
-
-  return selectCandidateTestFiles(gitLines(["ls-files"]), maxFiles);
+export function defaultOutDir(env: Record<string, string | undefined>): string {
+  return (
+    env.TEST_PRUNER_OUT_DIR?.trim() || join(env.RUNNER_TEMP?.trim() || tmpdir(), "test-pruner")
+  );
 }
 
 async function main() {
@@ -537,7 +541,7 @@ async function main() {
       return;
     }
 
-    const outDir = process.env.TEST_PRUNER_OUT_DIR?.trim() || ".test-pruner";
+    const outDir = defaultOutDir(process.env);
 
     await mkdir(outDir, { recursive: true });
 

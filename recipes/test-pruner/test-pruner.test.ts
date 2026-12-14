@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { NonzeroExitError } from "beachside";
 import type { ExecInput, ExecOutput } from "beachside";
 import {
+  defaultOutDir,
+  discoverCandidateFiles,
   formatPullRequestBody,
   fxRunScript,
   installFxScript,
@@ -281,6 +283,16 @@ test("parseReport validates structure and formatPullRequestBody renders a review
   expect(() =>
     parseReport('{"summary":"ok","testsPassed":true,"removed":[{"category":"bogus"}]}'),
   ).toThrow();
+});
+
+test("discoverCandidateFiles exits empty when no recent test files changed and defaultOutDir stays outside repo", () => {
+  expect(discoverCandidateFiles({}, 8, () => ["README.md", "src/index.ts"])).toEqual([]);
+  expect(
+    discoverCandidateFiles({ TEST_PRUNER_FILES: "a.test.ts, b.spec.ts" }, 8, () => {
+      throw new Error("should not call git when TEST_PRUNER_FILES is set");
+    }),
+  ).toEqual(["a.test.ts", "b.spec.ts"]);
+  expect(defaultOutDir({ RUNNER_TEMP: "/tmp/runner" })).toBe("/tmp/runner/test-pruner");
 });
 
 test("redact masks broker, boxd, GitHub, and gateway tokens", () => {

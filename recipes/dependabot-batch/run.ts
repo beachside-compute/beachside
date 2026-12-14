@@ -1,6 +1,7 @@
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import { spawnSync } from "node:child_process";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -231,6 +232,38 @@ export function parseReport(raw: string): BatchReport {
   return batchReportSchema.parse(JSON.parse(raw));
 }
 
+/** Reject any PR number that was not in the candidate set so `Closes #N` can never close an unrelated PR. */
+export function validateReportAgainstCandidates(
+  report: BatchReport,
+  candidates: readonly DependabotPr[],
+): void {
+  const allowed = new Set(candidates.map((pr) => pr.number));
+  const seenIncluded = new Set<number>();
+
+  for (const pr of report.included) {
+    if (!allowed.has(pr.number)) throw new Error(`Batch report included unknown PR #${pr.number}.`);
+
+    if (seenIncluded.has(pr.number))
+      throw new Error(`Batch report listed PR #${pr.number} twice in included.`);
+
+    seenIncluded.add(pr.number);
+  }
+
+  for (const pr of report.excluded) {
+    if (!allowed.has(pr.number)) throw new Error(`Batch report excluded unknown PR #${pr.number}.`);
+
+    if (seenIncluded.has(pr.number))
+      throw new Error(`Batch report listed PR #${pr.number} as both included and excluded.`);
+  }
+}
+
+export function defaultOutDir(env: Record<string, string | undefined>): string {
+  return (
+    env.DEPENDABOT_BATCH_OUT_DIR?.trim() ||
+    join(env.RUNNER_TEMP?.trim() || tmpdir(), "dependabot-batch")
+  );
+}
+
 export function formatPullRequestBody(
   report: BatchReport,
   fingerprint: string,
@@ -358,8 +391,21 @@ export async function batchWithPi(
   const reportBytes = await box.readFile(REPORT_PATH, { signal });
   const report = parseReport(new TextDecoder().decode(reportBytes));
 
+  validateReportAgainstCandidates(report, options.prs);
+
   if (report.included.length === 0) {
     return { patch: null, report };
+  }
+
+  // Verify every PR claimed as included is actually merged into HEAD.
+  for (const pr of report.included) {
+    await sh(
+      box,
+      `git merge-base --is-ancestor pr-${pr.number} HEAD`,
+      `Verifying PR #${pr.number} is merged`,
+      signal,
+      { cwd: WORKDIR },
+    );
   }
 
   // Independently re-run setup and tests outside Pi before accepting the batch diff.
@@ -372,9 +418,11 @@ export async function batchWithPi(
     deadlineSeconds: 600,
   });
 
+  // Stage any uncommitted lockfile or minimal compatibility fixes so the exported patch matches
+  // the exact tree that setup + tests just verified.
   await sh(
     box,
-    `git diff --binary ${shellQuote(baseSha)} HEAD > ${shellQuote(PATCH_PATH)}`,
+    `git add -A && git diff --cached --binary ${shellQuote(baseSha)} > ${shellQuote(PATCH_PATH)}`,
     "Exporting batch patch",
     signal,
     { cwd: WORKDIR },
@@ -597,7 +645,7 @@ async function main() {
       return;
     }
 
-    const outDir = process.env.DEPENDABOT_BATCH_OUT_DIR?.trim() || ".dependabot-batch";
+    const outDir = defaultOutDir(process.env);
 
     await mkdir(outDir, { recursive: true });
 
