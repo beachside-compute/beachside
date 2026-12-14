@@ -38,6 +38,7 @@ const Request = z.object({
   version: z.number().default(0),
   machines: z.array(z.string()).default([]),
   expiresInSecs: z.number().default(0),
+  timeoutSecs: z.number().default(0),
   enabled: z.boolean().default(false),
   diskId: z.string().default(""),
   name: z.string().default(""),
@@ -66,6 +67,7 @@ const Request = z.object({
   config: z
     .object({
       vcpu: z.number().default(0),
+      srf: z.object({ autoSuspendTimeoutSecs: z.number().optional() }).optional(),
       network: z
         .object({
           proxies: z
@@ -98,6 +100,9 @@ type MachineRecord = {
   isolated: boolean;
   deleteAtMs: number;
   botProtection: boolean;
+  autoSuspendTimeoutSecs?: number;
+  autoHibernateTimeoutSecs?: number;
+  idleIgnoreOutbound?: boolean;
   proxies: { name: string; port: number; auth?: string }[];
   egressAllow: string[];
   labels: Record<string, string>;
@@ -234,6 +239,9 @@ async function methods() {
     machines.delete("id"),
     machines.pause("id"),
     machines.setBotProtection("id", false),
+    machines.setAutoSuspendTimeout("id", 0),
+    machines.setAutoHibernateTimeout("id", 0),
+    machines.setIdleIgnoreOutbound("id", false),
     machines.proxies.list("id"),
     machineTokens.create({ machines: ["id"] }),
     machines.wake("id"),
@@ -451,6 +459,8 @@ export async function boxdFixture() {
               isolated: req.isolated || (req.spec?.isolated ?? false),
               deleteAtMs: timer(req.deleteAfterSecs),
               botProtection: true,
+              autoSuspendTimeoutSecs: req.config?.srf?.autoSuspendTimeoutSecs ?? 0,
+              autoHibernateTimeoutSecs: 14400,
               proxies: req.config?.network?.proxies ?? [],
               egressAllow: [...defaultEgress],
               labels: { ...req.labels, ...req.spec?.labels },
@@ -775,6 +785,24 @@ export async function boxdFixture() {
                 vmId: wrongGetId ? crypto.randomUUID() : machine.vmId,
                 billingOrgId: badOrg ? "org-other" : machine.billingOrgId,
               });
+            }
+
+            break;
+          }
+
+          case "SetAutoSuspendTimeout":
+          case "SetAutoHibernateTimeout":
+          case "SetIdleIgnoreOutbound": {
+            const machine = machines.get(req.vmId);
+
+            if (!machine) missing();
+            else {
+              if (name === "SetAutoSuspendTimeout")
+                machine.autoSuspendTimeoutSecs = req.timeoutSecs;
+              else if (name === "SetAutoHibernateTimeout")
+                machine.autoHibernateTimeoutSecs = req.timeoutSecs;
+              else machine.idleIgnoreOutbound = req.enabled;
+              ok();
             }
 
             break;

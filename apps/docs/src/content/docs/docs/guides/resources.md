@@ -202,6 +202,10 @@ const hook = await client.sandboxes.create({
 - `wakeOnRequest: true` requires that a request to a preview URL wakes the sandbox and that the same server answers it. An adapter that cannot do this rejects with `UNSUPPORTED` before anything is created.
 - `lifetimeSeconds: null` creates a sandbox that never expires on its own, on adapters that allow it. Destroy it yourself when you are done.
 
+| Adapter                       | Idle range  | Wakes on request | Keeps it awake                                          | No expiry |
+| ----------------------------- | ----------- | ---------------- | ------------------------------------------------------- | --------- |
+| [boxd](/docs/providers/boxd/) | 60 s and up | yes              | any traffic, or inbound only with `idle.ignoreOutbound` | yes       |
+
 What counts as activity differs by provider, so `capabilities().idle` reports it: `activity` lists what resets the timer (`inbound` requests, the sandbox's own `outbound` traffic, Beachside `calls` such as exec), and `timer` is `idle` when it counts from the last activity or `run` when it counts from the last start or wake. `inspect()` reports a sandbox's own timer in `idleStop`, including `wakesOnRequest`. `capabilities().idle` is `null` on adapters without idle sleep.
 
 ### Renew lifetime
