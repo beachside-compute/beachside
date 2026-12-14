@@ -1,0 +1,18 @@
+{
+  "name": "@beachside-recipes/exe-dev-runner",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "provision": "bun manage.ts provision",
+    "base": "bun manage.ts base",
+    "fork": "bun manage.ts fork",
+    "status": "bun manage.ts status",
+    "teardown": "bun manage.ts teardown",
+    "check": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@beachside/exe-dev": "workspace:*",
+    "beachside": "workspace:*"
+  }
+}

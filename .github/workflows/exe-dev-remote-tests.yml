@@ -1,0 +1,48 @@
+# Remote tests dispatched from a self-hosted exe.dev GitHub Actions runner into a fresh Beachside
+# sandbox. Only binds to default-branch events (workflow_dispatch and schedule), never untrusted
+# pull requests on a public repository. See recipes/exe-dev-runner/README.md.
+name: Remote tests via exe.dev runner
+on:
+  schedule:
+    - cron: "0 6 * * 0"
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Sandbox provider that runs the remote test suite
+        required: true
+        default: boxd
+        type: choice
+        options: [boxd, e2b]
+      command:
+        description: Test command executed inside the remote Beachside sandbox
+        required: true
+        default: "bun install --frozen-lockfile && bun test recipes"
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: exe-dev-remote-tests
+  cancel-in-progress: false
+jobs:
+  remote-test:
+    if: vars.EXE_DEV_RUNNER_ENABLED == 'true'
+    runs-on: [self-hosted, exe-dev]
+    timeout-minutes: 30
+    env:
+      BEACHSIDE_PROVIDER: ${{ inputs.provider || 'boxd' }}
+      BEACHSIDE_CLOUD: ${{ vars.BEACHSIDE_CLOUD }}
+      BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
+      BOXD_ORG: ${{ vars.BOXD_ORG }}
+      E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run tests in an isolated Beachside sandbox
+        env:
+          REMOTE_COMMAND: ${{ inputs.command || 'bun install --frozen-lockfile && bun test recipes' }}
+        run: |
+          set -euo pipefail
+          beachside run --push . --network internet \
+            --timeout 20m --ttl 30m --retry 5m \
+            --label ci=exe-dev-runner \
+            -- sh -c "$REMOTE_COMMAND"

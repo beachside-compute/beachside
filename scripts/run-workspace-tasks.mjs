@@ -44,6 +44,8 @@ const buildGraph = [
   },
 ];
 
+const recipeDirs = ["recipes/test-pruner", "recipes/dependabot-batch", "recipes/exe-dev-runner"];
+
 // Longest tasks first so `apps/docs` overlaps with the shorter `tsc` checks on multi-core runners.
 // Provider directories come from `providerDirs` so newly added providers are automatically checked.
 const checkDirs = [
@@ -53,6 +55,7 @@ const checkDirs = [
   "packages/adapter",
   "packages/provider-spi",
   "examples",
+  ...recipeDirs,
   ...providerDirs,
 ];
 

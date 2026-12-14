@@ -306,6 +306,31 @@
         "@beachside/vercel": "workspace:*",
       },
     },
+    "recipes/dependabot-batch": {
+      "name": "@beachside-recipes/dependabot-batch",
+      "dependencies": {
+        "@beachside/credential-client": "0.10.0",
+        "@beachside/upstash-box": "workspace:*",
+        "beachside": "workspace:*",
+        "zod": "4.6.6",
+      },
+    },
+    "recipes/exe-dev-runner": {
+      "name": "@beachside-recipes/exe-dev-runner",
+      "dependencies": {
+        "@beachside/exe-dev": "workspace:*",
+        "beachside": "workspace:*",
+      },
+    },
+    "recipes/test-pruner": {
+      "name": "@beachside-recipes/test-pruner",
+      "dependencies": {
+        "@beachside/boxd": "workspace:*",
+        "@beachside/credential-client": "0.10.0",
+        "beachside": "workspace:*",
+        "zod": "4.6.6",
+      },
+    },
   },
   "packages": {
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.129.0", "", { "dependencies": { "json-schema-to-ts": "^3.1.1", "standardwebhooks": "^1.0.0" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-MH7LB20kNpGLUpPTe2OG5XvL/KhX8HUO9XyBaFjgFk6TLS4Xjt0VPIuMKywe7POKKPslX+QxSlVok9e+8kG5Nw=="],
@@ -423,6 +448,12 @@
     "@beachside-internal/provider-fake": ["@beachside-internal/provider-fake@workspace:packages/providers/fake"],
 
     "@beachside-internal/provider-spi": ["@beachside-internal/provider-spi@workspace:packages/provider-spi"],
+
+    "@beachside-recipes/dependabot-batch": ["@beachside-recipes/dependabot-batch@workspace:recipes/dependabot-batch"],
+
+    "@beachside-recipes/exe-dev-runner": ["@beachside-recipes/exe-dev-runner@workspace:recipes/exe-dev-runner"],
+
+    "@beachside-recipes/test-pruner": ["@beachside-recipes/test-pruner@workspace:recipes/test-pruner"],
 
     "@beachside/adapter": ["@beachside/adapter@workspace:packages/adapter"],
 

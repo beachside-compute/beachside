@@ -1,0 +1,88 @@
+# Weekly test pruner: runs vercel-labs/fx inside a boxd microVM to audit recent test files,
+# remove clearly pointless tests, verify the suite, and open one small reviewable pull request.
+# See recipes/test-pruner/README.md.
+name: Weekly test pruner
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      files:
+        description: Optional comma-separated test files to audit instead of recent changes
+        required: false
+        default: ""
+      dry_run:
+        description: Run the audit and upload the patch without opening a pull request
+        required: false
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  pull-requests: write
+  # Allows exchanging GitHub OIDC for a short-lived credential broker grant.
+  id-token: write
+concurrency:
+  group: weekly-test-pruner
+  cancel-in-progress: false
+jobs:
+  prune:
+    if: vars.TEST_PRUNER_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      # Delete this step when copying the workflow to a repository outside the Beachside monorepo.
+      - run: bun run build:packages
+      - name: Audit recent tests with fx in boxd
+        id: prune
+        env:
+          BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
+          BOXD_ORG: ${{ vars.BOXD_ORG }}
+          BOXD_REGION: ${{ vars.BOXD_REGION }}
+          BOXD_IMAGE: ${{ vars.BOXD_IMAGE }}
+          BEACHSIDE_BROKER_URL: ${{ vars.BEACHSIDE_BROKER_URL }}
+          BEACHSIDE_BROKER_AUDIENCE: ${{ vars.BEACHSIDE_BROKER_AUDIENCE }}
+          BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
+          TEST_PRUNER_FILES: ${{ inputs.files }}
+          TEST_PRUNER_PROMPT: ${{ vars.TEST_PRUNER_PROMPT }}
+          TEST_PRUNER_SETUP_COMMAND: ${{ vars.TEST_PRUNER_SETUP_COMMAND || 'bun install --frozen-lockfile && bun run build:packages' }}
+          TEST_PRUNER_TEST_COMMAND: ${{ vars.TEST_PRUNER_TEST_COMMAND || 'bun run test:sdk:built' }}
+          TEST_PRUNER_MAX_FILES: ${{ vars.TEST_PRUNER_MAX_FILES }}
+          TEST_PRUNER_MAX_PRUNES: ${{ vars.TEST_PRUNER_MAX_PRUNES }}
+          TEST_PRUNER_GATEWAY: ${{ vars.TEST_PRUNER_GATEWAY || vars.PR_REVIEW_GATEWAY }}
+          TEST_PRUNER_MODEL: ${{ vars.TEST_PRUNER_MODEL || vars.PR_REVIEW_MODEL }}
+          TEST_PRUNER_GATEWAY_INTEGRATION: ${{ vars.TEST_PRUNER_GATEWAY_INTEGRATION || vars.PR_REVIEW_GATEWAY_INTEGRATION }}
+          TEST_PRUNER_GITHUB_INTEGRATION: ${{ vars.TEST_PRUNER_GITHUB_INTEGRATION }}
+          TEST_PRUNER_NETWORK_ALLOW: ${{ vars.TEST_PRUNER_NETWORK_ALLOW }}
+          TEST_PRUNER_DEBUG: ${{ vars.TEST_PRUNER_DEBUG }}
+          FX_VERSION: ${{ vars.FX_VERSION }}
+        run: bun recipes/test-pruner/run.ts
+      - name: Open the pull request
+        if: steps.prune.outputs.patch != '' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH: ${{ steps.prune.outputs.patch }}
+          BODY_FILE: ${{ steps.prune.outputs.body_file }}
+          REMOVED_COUNT: ${{ steps.prune.outputs.removed_count }}
+        run: |
+          set -euo pipefail
+          week=$(date -u +%Y-%m-%d)
+          branch="janitor/test-pruner-${week}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git apply "$PATCH"
+          git add -A
+          git commit -m "test: prune ${REMOVED_COUNT} redundant test(s)"
+          git push --force origin "$branch"
+          gh pr create \
+            --head "$branch" \
+            --title "chore(tests): prune ${REMOVED_COUNT} pointless test(s) (${week})" \
+            --body-file "$BODY_FILE" ||
+            gh pr edit "$branch" --body-file "$BODY_FILE"

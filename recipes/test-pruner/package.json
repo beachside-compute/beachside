@@ -1,0 +1,16 @@
+{
+  "name": "@beachside-recipes/test-pruner",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun run.ts",
+    "check": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@beachside/boxd": "workspace:*",
+    "@beachside/credential-client": "0.10.0",
+    "beachside": "workspace:*",
+    "zod": "4.6.6"
+  }
+}
