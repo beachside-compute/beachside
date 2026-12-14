@@ -555,7 +555,12 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
           native.idleTimeoutSeconds > 0
             ? {
                 status: "known" as const,
-                value: { seconds: native.idleTimeoutSeconds, action: "suspend" as const },
+                value: {
+                  seconds: native.idleTimeoutSeconds,
+                  action: "suspend" as const,
+                  wakesOnRequest: false,
+                  activity: ["calls" as const],
+                },
               }
             : { status: "known" as const, value: null };
 
@@ -808,6 +813,13 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
           lifetime: { minSeconds: MIN_LIFETIME_SECONDS, maxSeconds: MAX_LIFETIME_SECONDS },
+          // Requests to an exposed port neither keep it awake nor resume it (they get 503).
+          idle: {
+            seconds: { minSeconds: MIN_IDLE_SECONDS, maxSeconds: MAX_IDLE_SECONDS },
+            wakeOnRequest: false,
+            activity: ["calls"],
+            timer: "idle",
+          },
         },
 
         create: {
@@ -896,7 +908,7 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
                 plan: selectedPlan.plan,
                 networkPolicy: renderNetwork,
                 timeoutSeconds: effectiveLifetime,
-                idleTimeoutSeconds: idleSeconds ?? 0,
+                idleTimeoutSeconds: input.idleSeconds ?? idleSeconds ?? 0,
               };
 
               if (input.image.value !== DEFAULT_BASE_IMAGE) createInput.image = input.image.value;

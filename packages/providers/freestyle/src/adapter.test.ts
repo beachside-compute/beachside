@@ -209,6 +209,37 @@ test("Freestyle allowlists refuse host names at connect", async () => {
   });
 });
 
+test("an idle VM pauses, wakes on a request and can live without a deadline", async () => {
+  const { fixture, connect } = setup();
+  const client = await connect({ lifecycle: { idleSeconds: 600, wakeOnRequest: true } });
+
+  try {
+    expect((await client.capabilities()).idle).toMatchObject({
+      wakeOnRequest: true,
+      activity: ["inbound"],
+    });
+    const box = await client.sandboxes.create({
+      lifecycle: { lifetimeSeconds: null, idleSeconds: 120, wakeOnRequest: true },
+    });
+    const body = creates(fixture)[0]?.body;
+
+    expect(body).toMatchObject({ idleTimeoutSeconds: 120 });
+    expect(body).not.toHaveProperty("ttlSeconds");
+
+    const info = await box.inspect();
+    expect(info.expires).toEqual({ status: "none" });
+    expect(info.idleStop).toEqual({
+      status: "known",
+      value: { seconds: 120, action: "suspend", wakesOnRequest: true, activity: ["inbound"] },
+    });
+
+    await client.sandboxes.create();
+    expect(creates(fixture)[1]?.body).toMatchObject({ idleTimeoutSeconds: 600, ttlSeconds: 900 });
+  } finally {
+    await client.close();
+  }
+});
+
 test("create boots the default base with a blocked firewall, a slug, the lifetime and labels", async () => {
   const { fixture, connect } = setup();
   const client = await connect({ network: "blocked" });

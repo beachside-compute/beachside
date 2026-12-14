@@ -243,11 +243,15 @@ test("Daytona idle auto-stop is disabled by default and configurable in seconds"
   for (const [config, minutes, idleStop] of [
     [{}, 0, null],
     [{ ttlMinutes: 15 }, 0, null],
-    [{ lifecycle: { idleSeconds: 61 } }, 2, { seconds: 120, action: "stop" }],
+    [
+      { lifecycle: { idleSeconds: 61 } },
+      2,
+      { seconds: 120, action: "stop", wakesOnRequest: false },
+    ],
     [
       { lifecycle: { lifetimeSeconds: 7200, idleSeconds: 1800 } },
       30,
-      { seconds: 1800, action: "stop" },
+      { seconds: 1800, action: "stop", wakesOnRequest: false },
     ],
   ] as const) {
     const f = fixture();
@@ -269,6 +273,27 @@ test("Daytona idle auto-stop is disabled by default and configurable in seconds"
       code: "INVALID_ARGUMENT",
     });
     expect(f.calls.length).toBe(before);
+  }
+});
+
+test("Daytona takes a per-create idle time but cannot wake a stopped sandbox on request", async () => {
+  const f = fixture();
+  const { client } = await create(f, {});
+
+  try {
+    await client.sandboxes.create({
+      environment: Image.prepared("prepared"),
+      lifecycle: { idleSeconds: 600 },
+    });
+    expect(f.autoStopInterval()).toBe(10);
+    await expect(
+      client.sandboxes.create({
+        environment: Image.prepared("prepared"),
+        lifecycle: { wakeOnRequest: true },
+      }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+  } finally {
+    await client.close();
   }
 });
 
