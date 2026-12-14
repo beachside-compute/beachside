@@ -186,6 +186,15 @@ test("a process on an image with systemd outlives its handle and its client", as
     });
 
     expect((await process.output()[Symbol.asyncIterator]().next()).value?.text).toBe("ready");
+
+    // The user command runs behind the launcher, which puts it in its own session.
+    const launch = fixture.calls.find(
+      (call) => call.method === "Exec" && JSON.stringify(call.request).includes("mkdir -m 700"),
+    );
+
+    expect(launch?.request).toMatchObject({
+      command: expect.stringMatching(/beachside \/tmp\/beachside-proc\.[0-9a-f-]{36} server$/),
+    });
     await process.detach();
 
     for (let attempt = 0; attempt < 50 && fixture.execCancelled === 0; attempt++)

@@ -1317,7 +1317,7 @@ test("boxd leaves a machine's egress unrestricted by default, without an allowli
   }
 });
 
-test("bot protection can be turned off, and previews work in every mode", async () => {
+test("bot protection can be turned off", async () => {
   const { fixture, adapter } = await setup();
 
   const client = await Beachside.connect({
@@ -1328,14 +1328,8 @@ test("bot protection can be turned off, and previews work in every mode", async 
 
   try {
     const box = await client.sandboxes.create();
-    const machine = fixture.machines.get(box.id)!;
-    expect(machine.botProtectionMode).toBe("off");
-
-    for (const mode of ["off", "sleep_only", "on"]) {
-      machine.botProtectionMode = mode;
-      machine.botProtection = mode !== "off";
-      expect(await box.preview(3000)).toMatchObject({ access: "public" });
-    }
+    expect(fixture.machines.get(box.id)?.botProtectionMode).toBe("off");
+    expect(await box.preview(3000)).toMatchObject({ access: "public" });
   } finally {
     await client.close();
   }

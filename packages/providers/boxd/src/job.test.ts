@@ -29,6 +29,7 @@ const until = async (done: () => boolean) => {
 
 linux("a job relays exact output and its exit code, then removes its directory", async () => {
   const directory = jobDirectory();
+  const started = performance.now();
 
   const job = run(
     launchJob(directory, [
@@ -41,6 +42,8 @@ linux("a job relays exact output and its exit code, then removes its directory",
   );
 
   expect(await job.exited).toBe(7);
+  // The launcher saw both relays finish instead of running into its 3 second bound.
+  expect(performance.now() - started).toBeLessThan(2000);
   expect([...new Uint8Array(await new Response(job.stdout).arrayBuffer())]).toEqual([97, 255]);
   expect(await new Response(job.stderr).text()).toBe("b c");
   expect(existsSync(directory)).toBe(false);
@@ -66,8 +69,10 @@ linux("a job survives its call being ended while it still writes", async () => {
   await Bun.sleep(1000);
   expect(alive(job)).toBe(true);
 
+  // Still reachable after its call is gone, and nothing is left behind once it ends.
   expect(await run(terminateJob(directory)).exited).toBe(0);
   expect(await until(() => !alive(job))).toBe(true);
+  expect(await until(() => !existsSync(directory))).toBe(true);
   expect(await run(terminateJob(directory)).exited).toBe(3);
 });
 
@@ -83,6 +88,7 @@ linux(
     expect(await run(awaitJob(directory)).exited).toBe(0);
     expect(await run(terminateJob(directory)).exited).toBe(0);
     expect(await job.exited).toBe(137);
+    expect(await run(terminateJob(directory)).exited).toBe(3);
   },
   20_000,
 );

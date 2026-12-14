@@ -1847,6 +1847,7 @@ export function createBoxdAdapter(
 
             try {
               await native.run(readContext(ctx.signal), () => native.machines.delete(input.id));
+              detachable.delete(input.id);
             } catch (error) {
               if (definitiveRejection(error)) {
                 if (frozen) await settleDisks(input.id, writable, "-u", ctx.signal);

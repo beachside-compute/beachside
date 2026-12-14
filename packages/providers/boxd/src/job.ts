@@ -24,13 +24,21 @@ export function jobDirectory(): string {
  * `tee -p` with `/dev/null` as its other output keeps reading after the call is gone, so a
  * detached process that still writes never blocks or gets SIGPIPE.
  */
-const relay = (stream: string) =>
-  `setsid sh -c 'tee -p /dev/null; : >"$1"' sh "$beachside_d/${stream}.done" <"$beachside_d/${stream}"`;
+const relay = (stream: string, after = "") =>
+  `setsid sh -c 'tee -p /dev/null; { : >"$1"; } 2>/dev/null${after}' sh "$beachside_d/${stream}.done" "$$" <"$beachside_d/${stream}"`;
+
+/**
+ * boxd ends the launcher when the call is dropped, so a relay removes the directory instead. It
+ * waits for the launcher, which reads the directory until it exits, and for the process group:
+ * `terminate()` needs the pid for as long as anything runs.
+ */
+const SWEEP =
+  '; exec >/dev/null 2>&1; d=${1%/*}; while [ -d "$d" ] && { kill -s 0 "$2" || kill -s 0 -- "-$(cat "$d/pid")"; }; do sleep 1; done; rm -rf "$d"';
 
 const LAUNCH = [
   "beachside_d=$1; shift",
   'mkdir -m 700 "$beachside_d" && mkfifo "$beachside_d/out" "$beachside_d/err" || exit 97',
-  `${relay("out")} &`,
+  `${relay("out", SWEEP)} &`,
   `${relay("err")} >&2 &`,
   // The session leader records its pid, which is also its process group, then becomes the command.
   `setsid sh -c 'echo $$ >"$1/pid"; shift; exec "$@"' sh "$beachside_d" "$@" </dev/null >"$beachside_d/out" 2>"$beachside_d/err" &`,
