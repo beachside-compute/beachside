@@ -202,15 +202,15 @@ const hook = await client.sandboxes.create({
 - `wakeOnRequest: true` requires that a request to a preview URL wakes the sandbox and that the same server answers it. An adapter that cannot do this rejects with `UNSUPPORTED` before anything is created.
 - `lifetimeSeconds: null` creates a sandbox that never expires on its own, on adapters that allow it. Destroy it yourself when you are done.
 
-| Adapter                                 | Idle range                | Wakes on request               | Keeps it awake                                          | No expiry         |
-| --------------------------------------- | ------------------------- | ------------------------------ | ------------------------------------------------------- | ----------------- |
-| [boxd](/docs/providers/boxd/)           | 60 s and up               | yes                            | any traffic, or inbound only with `idle.ignoreOutbound` | yes               |
-| [Freestyle](/docs/providers/freestyle/) | 60 s to 30 days           | yes                            | inbound requests                                        | yes               |
-| [Archil](/docs/providers/archil/)       | 60 s to 24 h              | yes, with `onTimeout: "pause"` | open process connections                                | no; expiry pauses |
-| [Render](/docs/providers/render/)       | 300 s to 24 h             | no                             | commands and file transfers                             | no                |
-| [Daytona](/docs/providers/daytona/)     | whole minutes, up to 24 h | no; idle stop drops memory     | preview requests, SSH and API calls                     | no                |
+| Adapter                                 | Idle range                | Wakes on request               | Keeps it awake                                                                               | No expiry         |
+| --------------------------------------- | ------------------------- | ------------------------------ | -------------------------------------------------------------------------------------------- | ----------------- |
+| [boxd](/docs/providers/boxd/)           | 60 s and up               | yes                            | any traffic, or inbound only with `idle.ignoreOutbound` (the org default applies when unset) | yes               |
+| [Freestyle](/docs/providers/freestyle/) | 60 s to 30 days           | yes                            | inbound requests                                                                             | yes               |
+| [Archil](/docs/providers/archil/)       | 60 s to 24 h              | yes, with `onTimeout: "pause"` | open process connections                                                                     | no; expiry pauses |
+| [Render](/docs/providers/render/)       | 300 s to 24 h             | no                             | commands and file transfers                                                                  | no                |
+| [Daytona](/docs/providers/daytona/)     | whole minutes, up to 24 h | no; idle stop drops memory     | preview requests, SSH and API calls                                                          | no                |
 
-What counts as activity differs by provider, so `capabilities().idle` reports it: `activity` lists what resets the timer (`inbound` requests, the sandbox's own `outbound` traffic, Beachside `calls` such as exec), and `timer` is `idle` when it counts from the last activity or `run` when it counts from the last start or wake. `inspect()` reports a sandbox's own timer in `idleStop`, including `wakesOnRequest`. `capabilities().idle` is `null` on adapters without idle sleep.
+What counts as activity differs by provider, so `capabilities().idle` reports it: `activity` lists what resets the timer (`inbound` requests, the sandbox's own `outbound` traffic, Beachside `calls` such as exec), and `timer` is `idle` when it counts from the last activity or `run` when it counts from the last start or wake. `inspect()` reports a sandbox's own timer in `idleStop`, including `wakesOnRequest`. `capabilities().idle` is `null` on adapters that do not declare idle sleep, and the adapters in the table above declare it.
 
 ### Renew lifetime
 

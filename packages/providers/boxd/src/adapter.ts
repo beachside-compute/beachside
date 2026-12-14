@@ -113,7 +113,7 @@ const Configuration = z
         /** Sleep after this long without network traffic; under a minute rounds up to 60. */
         idleSeconds: z.number().int().positive().safe().optional(),
         /** boxd always wakes a sleeping machine on an HTTPS request to its preview URL. */
-        wakeOnRequest: z.boolean().optional(),
+        wakeOnRequest: z.literal(true).optional(),
       })
       .optional(),
     /**
@@ -242,6 +242,8 @@ const CreateToken = z.strictObject({
   network: NetworkPolicy.optional(),
   /** The lifetime to install; recovery re-installs it on a machine left without one. */
   lifetimeSeconds: z.number().int().positive().safe().optional(),
+  /** The idle timer to install; recovery installs it again (idempotent). */
+  idleSeconds: z.number().int().positive().safe().optional(),
   /** The create asked for sandbox-wide env; its values are never saved, so recovery cannot write them. */
   env: z.literal(true).optional(),
 });
@@ -1129,6 +1131,7 @@ export function createBoxdAdapter(
                   stage: "created",
                   network,
                   ...(lifetimeSeconds !== undefined && { lifetimeSeconds }),
+                  ...(idleSeconds !== undefined && { idleSeconds }),
                 };
 
                 if (env) acknowledged.env = true;
@@ -1214,6 +1217,7 @@ export function createBoxdAdapter(
                   native.machines.setDeleteAfter(id, lifetimeSeconds),
                 )
                 .catch(() => undefined);
+            await applyIdle(id, idleSeconds, readContext(ctx.signal)).catch(() => undefined);
 
             return ctx.unknown(
               "boxd machine exists; creation metadata could not be verified",
@@ -1253,6 +1257,7 @@ export function createBoxdAdapter(
             stage: "created",
             network,
             ...(lifetimeSeconds !== undefined && { lifetimeSeconds }),
+            ...(idleSeconds !== undefined && { idleSeconds }),
           };
 
           if (env) token.env = true;
@@ -1445,6 +1450,7 @@ export function createBoxdAdapter(
               await native
                 .run(ctx, () => native.machines.setDeleteAfter(machine.id, lifetime))
                 .catch(() => undefined);
+            await applyIdle(machine.id, token.data.idleSeconds, ctx).catch(() => undefined);
           } catch {
             return ctx.unknown(
               "boxd acknowledged machine metadata could not be verified",
@@ -1655,9 +1661,11 @@ export function createBoxdAdapter(
           idle: {
             seconds: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER },
             wakeOnRequest: true,
-            activity: config.idle?.ignoreOutbound
-              ? ["inbound", "calls"]
-              : ["inbound", "outbound", "calls"],
+            // Without an explicit setting the org default decides, so outbound is not promised.
+            activity:
+              config.idle?.ignoreOutbound === false
+                ? ["inbound", "outbound", "calls"]
+                : ["inbound", "calls"],
             timer: "idle",
           },
           createEnv: true,

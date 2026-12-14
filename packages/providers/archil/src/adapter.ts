@@ -183,7 +183,7 @@ const Configuration = z
         /** What happens when either TTL runs out: `"pause"` (default) or `"delete"`. */
         onTimeout: z.enum(["pause", "delete"]).optional(),
         /** Archil resumes a paused sandbox on traffic to an exposed port; needs `onTimeout: "pause"`. */
-        wakeOnRequest: z.boolean().optional(),
+        wakeOnRequest: z.literal(true).optional(),
         suspension: z
           .strictObject({
             /** `filesystem+memory` pauses; `filesystem` stops and later cold-boots. */

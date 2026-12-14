@@ -203,7 +203,7 @@ const Configuration = z
         /** Pause the VM after this long without network activity (`idleTimeoutSeconds`). */
         idleSeconds: Lifetime.optional(),
         /** Freestyle always resumes an idle-paused VM on the next request to its public address. */
-        wakeOnRequest: z.boolean().optional(),
+        wakeOnRequest: z.literal(true).optional(),
       })
       .default({ lifetimeSeconds: DEFAULT_LIFETIME_SECONDS }),
     preview: z
