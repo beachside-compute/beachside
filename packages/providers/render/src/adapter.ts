@@ -812,7 +812,11 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
           exec: { commands: ["argv", "shell"], maxOutputBytes: MAX_OUTPUT_BYTES },
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
-          lifetime: { minSeconds: MIN_LIFETIME_SECONDS, maxSeconds: MAX_LIFETIME_SECONDS },
+          lifetime: {
+            minSeconds: MIN_LIFETIME_SECONDS,
+            maxSeconds: MAX_LIFETIME_SECONDS,
+            unlimited: true,
+          },
           // Requests to an exposed port neither keep it awake nor resume it (they get 503).
           idle: {
             seconds: { minSeconds: MIN_IDLE_SECONDS, maxSeconds: MAX_IDLE_SECONDS },
@@ -897,7 +901,11 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
           },
           async submit(input, ctx) {
             const renderNetwork = toRenderNetworkPolicy(input.networkPolicy, config.allowlist);
-            const effectiveLifetime = input.lifetimeSeconds ?? lifetimeSeconds;
+
+            // Render reads a timeout of 0 as no expiry.
+            const effectiveLifetime = input.noExpiry
+              ? 0
+              : (input.lifetimeSeconds ?? lifetimeSeconds);
 
             let created: RenderSandbox;
 

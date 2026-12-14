@@ -189,6 +189,11 @@ test("an idle sandbox pauses and wakes on request; a deleting one cannot promise
     await expect(
       deleting.sandboxes.create({ lifecycle: { wakeOnRequest: true } }),
     ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    // An idle timeout that deletes is not portable idle sleep.
+    expect((await deleting.capabilities()).idle).toBeNull();
+    await expect(
+      deleting.sandboxes.create({ lifecycle: { idleSeconds: 120 } }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
   } finally {
     await deleting.close();
   }

@@ -1929,13 +1929,15 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           createEnv: true,
           lifetime: { minSeconds: 60, maxSeconds: MAX_SESSION_SECONDS },
           secrets: SECRET_SUPPORT,
-          idle: {
-            seconds: { minSeconds: 60, maxSeconds: MAX_SESSION_SECONDS },
-            // A deleted sandbox cannot wake.
-            wakeOnRequest: config.lifecycle.onTimeout !== "delete",
-            activity: ["calls"],
-            timer: "idle",
-          },
+          // With onTimeout "delete" an idle timeout deletes, which is not portable idle sleep.
+          ...(config.lifecycle.onTimeout !== "delete" && {
+            idle: {
+              seconds: { minSeconds: 60, maxSeconds: MAX_SESSION_SECONDS },
+              wakeOnRequest: true,
+              activity: ["calls"] as const,
+              timer: "idle" as const,
+            },
+          }),
         },
         create: {
           recovery: { version: 1, token: CreateToken },
