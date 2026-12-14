@@ -72,7 +72,7 @@ try {
     cpSync(join(root, name), join(temporary, name));
   }
 
-  for (const name of ["packages", "scripts", ".changeset", "examples", "skills"]) {
+  for (const name of ["packages", "scripts", ".changeset", "examples", "recipes", "skills"]) {
     copyTree(join(root, name), join(temporary, name));
   }
 
