@@ -730,7 +730,13 @@ export function createFakeAdapter(options: {
           fileWrite: { overwrite: true, noClobber: true },
           createEnv: true,
           secrets: { delivery: "header", basicAuth: true, wildcardHosts: true, maxSecrets: 64 },
-          lifetime: { minSeconds: 1, maxSeconds: 86_400 },
+          lifetime: { minSeconds: 1, maxSeconds: 86_400, unlimited: true },
+          idle: {
+            seconds: { minSeconds: 1, maxSeconds: 86_400 },
+            wakeOnRequest: true,
+            activity: ["inbound", "calls"],
+            timer: "idle",
+          },
         },
         create: {
           recovery: { version: 1, token: Token },
@@ -752,6 +758,9 @@ export function createFakeAdapter(options: {
               // The fake has no proxy: the sandbox sees the placeholder, never the value.
               env: envWithSecretPlaceholders(input.env, input.secrets),
               lifetimeSeconds: input.lifetimeSeconds,
+              idleSeconds: input.idleSeconds,
+              wakeOnRequest: input.wakeOnRequest,
+              noExpiry: input.noExpiry,
             };
           },
           async submit(input, ctx) {
@@ -764,6 +773,9 @@ export function createFakeAdapter(options: {
                 labels: input.labels,
                 env: input.env,
                 lifetimeSeconds: input.lifetimeSeconds,
+                idleSeconds: input.idleSeconds,
+                wakeOnRequest: input.wakeOnRequest ? true : undefined,
+                noExpiry: input.noExpiry,
               }),
               ctx,
               bindingScope,

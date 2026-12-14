@@ -156,6 +156,49 @@ test("invalid labels, other regions and oversized resources are refused before a
   });
 });
 
+test("an idle sandbox pauses and wakes on request; a deleting one cannot promise to wake", async () => {
+  const { fixture, connect } = setup();
+  const client = await connect({ lifecycle: { idleSeconds: 300, wakeOnRequest: true } });
+
+  try {
+    expect((await client.capabilities()).idle).toMatchObject({
+      wakeOnRequest: true,
+      activity: ["calls"],
+    });
+
+    const box = await client.sandboxes.create({
+      lifecycle: { idleSeconds: 120, wakeOnRequest: true },
+    });
+
+    expect(creates(fixture).at(-1)?.body).toMatchObject({ idle_ttl_seconds: 120 });
+    expect((await box.inspect()).idleStop).toEqual({
+      status: "known",
+      value: { seconds: 120, action: "suspend", wakesOnRequest: true, activity: ["calls"] },
+    });
+  } finally {
+    await client.close();
+  }
+
+  await expect(
+    connect({ lifecycle: { idleSeconds: 300, onTimeout: "delete", wakeOnRequest: true } }),
+  ).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+  const deleting = await connect({ lifecycle: { idleSeconds: 300, onTimeout: "delete" } });
+
+  try {
+    await expect(
+      deleting.sandboxes.create({ lifecycle: { wakeOnRequest: true } }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    // An idle timeout that deletes is not portable idle sleep.
+    expect((await deleting.capabilities()).idle).toBeNull();
+    await expect(
+      deleting.sandboxes.create({ lifecycle: { idleSeconds: 120 } }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+  } finally {
+    await deleting.close();
+  }
+});
+
 test("labels round-trip on create and sandboxes.list, and onTimeout delete reports destroy action", async () => {
   const { fixture, connect } = setup();
 

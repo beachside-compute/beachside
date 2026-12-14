@@ -238,6 +238,9 @@ export class FakeProviderDriver implements ProviderDriver {
     labels?: Record<string, string>;
     env?: Record<string, string>;
     lifetimeSeconds?: number;
+    idleSeconds?: number;
+    wakeOnRequest?: true;
+    noExpiry?: true;
     forkOf?: SandboxRef;
   }) {
     return this.mutation(
@@ -251,6 +254,9 @@ export class FakeProviderDriver implements ProviderDriver {
         labels: input.labels,
         env: input.env,
         lifetimeSeconds: input.lifetimeSeconds,
+        idleSeconds: input.idleSeconds,
+        wakeOnRequest: input.wakeOnRequest,
+        noExpiry: input.noExpiry,
       },
       input.identity.submissionId,
     );

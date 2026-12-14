@@ -12,6 +12,8 @@ export function defaultLifetime(maxSeconds: number): number {
 export const LifetimeLimits = z.strictObject({
   minSeconds: z.number().int().positive().safe(),
   maxSeconds: z.number().int().positive().safe(),
+  /** A create may set `noExpiry`, so the sandbox never expires on its own. */
+  unlimited: z.boolean().optional(),
 });
 
 export type LifetimeLimits = z.infer<typeof LifetimeLimits>;
@@ -20,7 +22,14 @@ export type LifetimeLimits = z.infer<typeof LifetimeLimits>;
 export function lifetimeProblem(
   limits: LifetimeLimits | undefined,
   seconds: number | undefined,
+  noExpiry?: boolean,
 ): string | null {
+  if (noExpiry) {
+    if (seconds !== undefined) return "Supply a lifetime or no expiry, not both";
+
+    return limits?.unlimited ? null : "A sandbox without expiry is unsupported by this adapter";
+  }
+
   if (seconds === undefined) return null;
 
   if (!limits) return "A per-create lifetime is unsupported by this adapter";

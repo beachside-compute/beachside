@@ -627,7 +627,16 @@ export function createDaytonaAdapter(
 
         if (stop === null) return unknownSandboxFacts().idleStop;
 
-        if (stop > 0) return { status: "known", value: { seconds: stop * 60, action: "stop" } };
+        if (stop > 0)
+          return {
+            status: "known",
+            value: {
+              seconds: stop * 60,
+              action: "stop",
+              wakesOnRequest: false,
+              activity: ["inbound", "calls"],
+            },
+          };
 
         // Auto-stop and auto-pause are exclusive; only Linux VMs can pause when idle.
         if (value.sandboxClass !== "linux-vm") return { status: "known", value: null };
@@ -1197,6 +1206,13 @@ export function createDaytonaAdapter(
           },
           // Rounded up to whole minutes; inspect reports the native expiry.
           lifetime: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER },
+          // Auto-stop drops memory, and a preview request does not start a stopped sandbox.
+          idle: {
+            seconds: { minSeconds: 1, maxSeconds: 86_400 },
+            wakeOnRequest: false,
+            activity: ["inbound", "calls"],
+            timer: "idle",
+          },
         },
         imageBuild: {
           recovery: { version: 1, token: ImageToken },
@@ -1324,6 +1340,8 @@ export function createDaytonaAdapter(
                 input.lifetimeSeconds === undefined
                   ? undefined
                   : nativeMinutes(input.lifetimeSeconds),
+              autoStopMinutes:
+                input.idleSeconds === undefined ? undefined : nativeMinutes(input.idleSeconds),
             };
           },
           async submit(input, ctx) {
@@ -1338,6 +1356,7 @@ export function createDaytonaAdapter(
               env: input.env,
               secrets: input.secrets,
               ttlMinutes: input.ttlMinutes,
+              autoStopMinutes: input.autoStopMinutes,
               signal: ctx.signal,
             });
 

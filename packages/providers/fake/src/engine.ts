@@ -88,6 +88,10 @@ const ResourceSchema = z.strictObject({
   env: z.record(z.string(), z.string()).optional(),
   /** Requested wall-clock lifetime; the fake records it but never expires a sandbox. */
   lifetimeSeconds: z.number().int().positive().optional(),
+  /** Requested idle sleep; the fake records it but never sleeps a sandbox. */
+  idleSeconds: z.number().int().positive().optional(),
+  wakeOnRequest: z.literal(true).optional(),
+  noExpiry: z.literal(true).optional(),
   files: z.record(z.string(), FakeFileBytesBase64),
   sequence: z.number().int().nonnegative(),
   /** Absent on sandboxes saved before the fake recorded creation times. */
@@ -565,6 +569,9 @@ export class FakeProviderEngine {
     labels?: Record<string, string>;
     env?: Record<string, string>;
     lifetimeSeconds?: number;
+    idleSeconds?: number;
+    wakeOnRequest?: true;
+    noExpiry?: true;
     forkOf?: SandboxRef;
   }): Promise<{ result: z.infer<typeof DriverResult>; loseResponse: boolean }> {
     const requestHash = await intentSha256(input);
@@ -633,6 +640,12 @@ export class FakeProviderEngine {
         if (input.env && Object.keys(input.env).length) resource.env = { ...input.env };
 
         if (input.lifetimeSeconds !== undefined) resource.lifetimeSeconds = input.lifetimeSeconds;
+
+        if (input.idleSeconds !== undefined) resource.idleSeconds = input.idleSeconds;
+
+        if (input.wakeOnRequest) resource.wakeOnRequest = true;
+
+        if (input.noExpiry) resource.noExpiry = true;
 
         const captured = this.state.images.find(
           (image) => image.id === input.image && sameScope(image.scope, input.scope),

@@ -22,6 +22,7 @@ import {
 } from "./resources";
 import { LifecycleInput, SuspendResult, ResumeResult, RenewInput, RenewResult } from "./lifecycle";
 import { z } from "zod";
+import { idleProblem } from "./idle";
 import { lifetimeProblem } from "./lifetime";
 import { SecretBindings, secretsProblem } from "./secrets";
 import { restoreOptionProblem } from "./state";
@@ -192,6 +193,9 @@ const CreateInputSchema = z.strictObject({
   env: CreateEnv.optional(),
   secrets: SecretBindings.optional(),
   lifetimeSeconds: z.number().int().positive().safe().optional(),
+  noExpiry: z.literal(true).optional(),
+  idleSeconds: z.number().int().positive().safe().optional(),
+  wakeOnRequest: z.literal(true).optional(),
 });
 
 const ImageBuildInputSchema = z.strictObject({
@@ -686,9 +690,17 @@ function checkCapability(
 
     if (request.secrets?.some((binding) => request.env && Object.hasOwn(request.env, binding.env)))
       throw new AdapterError("INVALID_ARGUMENT", "A secret and an env entry share a name");
-    const lifetime = lifetimeProblem(session.supports.lifetime, request.lifetimeSeconds);
+
+    const lifetime = lifetimeProblem(
+      session.supports.lifetime,
+      request.lifetimeSeconds,
+      request.noExpiry,
+    );
 
     if (lifetime) throw new AdapterError("UNSUPPORTED", lifetime);
+    const idle = idleProblem(session.supports.idle, request.idleSeconds, request.wakeOnRequest);
+
+    if (idle) throw new AdapterError("UNSUPPORTED", idle);
 
     return request;
   }

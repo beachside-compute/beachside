@@ -19,6 +19,7 @@ import {
   type ProcessHandle,
   type BeachsideClient,
   type SandboxHandle,
+  type SandboxInfo,
   type Secret,
   type SandboxList,
   type SandboxListEntry,
@@ -207,6 +208,12 @@ type CreateRequest = {
   build: boolean;
   /** `--ttl`: this sandbox's lifetime in seconds, replacing the profile's. */
   lifetimeSeconds?: number;
+  /** `--ttl none`: the sandbox never expires on its own. */
+  noExpiry?: true;
+  /** `--idle`: sleep after this many idle seconds. */
+  idleSeconds?: number;
+  /** `--wake-on-request`: a preview request must wake the sleeping sandbox. */
+  wakeOnRequest?: true;
   /** `--snapshot`: restore this recorded snapshot instead of creating from an image. */
   snapshot?: string;
   /** `--retry`: keep retrying a create the provider refused before any effect, for this long. */
@@ -270,7 +277,10 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
     );
 
   const grant = grantRequest(flags);
-  const board = boardRequest(flags, ttl === undefined ? undefined : parseDuration(ttl, "ttl"));
+  const noExpiry = ttl === "none";
+  const lifetimeSeconds = ttl === undefined || noExpiry ? undefined : parseDuration(ttl, "ttl");
+  const idle = flags.string("idle");
+  const board = boardRequest(flags, lifetimeSeconds);
 
   if (board && (flags.bool("cache") || flags.bool("refresh-cache")))
     throw usage(
@@ -304,6 +314,9 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
         `--snapshot cannot be combined with --${conflicting}`,
         "a restore starts from the snapshot's image",
       );
+
+    if (noExpiry || idle !== undefined || flags.bool("wake-on-request"))
+      throw usage("--snapshot cannot be combined with --ttl none, --idle or --wake-on-request");
   }
 
   return {
@@ -315,7 +328,10 @@ function createRequest(flags: Flags, env: Record<string, string> = {}): CreateRe
     network,
     labels,
     env,
-    lifetimeSeconds: ttl === undefined ? undefined : parseDuration(ttl, "ttl"),
+    lifetimeSeconds,
+    ...(noExpiry && { noExpiry: true as const }),
+    ...(idle !== undefined && { idleSeconds: parseDuration(idle, "idle") }),
+    ...(flags.bool("wake-on-request") && { wakeOnRequest: true as const }),
     snapshot,
     retrySeconds: retry === undefined ? undefined : parseDuration(retry, "retry"),
     addons,
@@ -490,11 +506,22 @@ function createInput(request: CreateRequest): CreateInput {
       Object.keys(request.env).length || request.brokered
         ? { ...request.env, ...request.brokered }
         : undefined,
-    lifecycle:
-      request.lifetimeSeconds === undefined
-        ? undefined
-        : { lifetimeSeconds: request.lifetimeSeconds },
+    lifecycle: createLifecycle(request),
   };
+}
+
+/** The SDK `lifecycle` for `--ttl`, `--idle` and `--wake-on-request`, or undefined when none is set. */
+function createLifecycle(
+  request: CreateRequest,
+): { lifetimeSeconds?: number | null; idleSeconds?: number; wakeOnRequest?: true } | undefined {
+  const lifecycle = {
+    ...(request.lifetimeSeconds !== undefined && { lifetimeSeconds: request.lifetimeSeconds }),
+    ...(request.noExpiry && { lifetimeSeconds: null }),
+    ...(request.idleSeconds !== undefined && { idleSeconds: request.idleSeconds }),
+    ...(request.wakeOnRequest && { wakeOnRequest: true as const }),
+  };
+
+  return Object.keys(lifecycle).length ? lifecycle : undefined;
 }
 
 type Created = {
@@ -1400,6 +1427,9 @@ async function prepareCaching(
   };
 
   if (request.lifetimeSeconds !== undefined) inputs.lifetimeSeconds = request.lifetimeSeconds;
+
+  if (request.noExpiry || request.idleSeconds !== undefined || request.wakeOnRequest)
+    inputs.idle = true;
 
   if (request.snapshot !== undefined) inputs.snapshot = request.snapshot;
 
@@ -2875,6 +2905,7 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
     `provider  ${record.provider} (profile ${record.profile})`,
     `state     ${info.state}${info.nativeState ? ` (${info.nativeState})` : ""}`,
     `expires   ${info.expires.status === "known" ? `${info.expires.at} (${info.expires.action})` : info.expires.status}`,
+    `idle      ${idleLine(info.idleStop)}`,
     `observed  ${info.observedAt}`,
     ...setupLines(record.setup),
     ...addonLines(record.addons ?? []),
@@ -2891,6 +2922,67 @@ export async function inspectCommand(session: Session, flags: Flags): Promise<nu
     },
     lines.join("\n"),
   );
+
+  return 0;
+}
+
+/** How a sandbox sleeps when idle, in words, for `inspect`. */
+function idleLine(idle: SandboxInfo["idleStop"]): string {
+  if (idle.status !== "known") return "unknown";
+
+  if (!idle.value) return "never sleeps";
+  const { seconds, action, wakesOnRequest } = idle.value;
+
+  const wake =
+    wakesOnRequest === undefined
+      ? ""
+      : wakesOnRequest
+        ? "; requests wake it"
+        : "; requests do not wake it";
+
+  return `${action === "stop" ? "stops" : "sleeps"} after ${seconds}s idle${wake}`;
+}
+
+/** `beachside preview <sandbox> <port>`: the URL that reaches a port, and whether it wakes the sandbox. */
+export async function previewCommand(session: Session, flags: Flags): Promise<number> {
+  const [name, rawPort, ...extra] = flags.positionals;
+
+  if (!name || !rawPort || extra.length) throw usage("Expected a sandbox and a port");
+  const port = Number(rawPort);
+
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw usage("The port must be a whole number from 1 to 65535");
+
+  const target = await recoverCreate(
+    session,
+    await session.store(),
+    await findTarget(session, name, { cached: true }),
+  );
+
+  const { preview, info } = await onSandbox(
+    session,
+    target,
+    async (box) => ({
+      preview: await box.preview(port, { signal: session.ctx.signal }),
+      // The URL is the answer; idle details are a best-effort extra.
+      info: await box
+        .inspect({ signal: session.ctx.signal })
+        .catch(() => ({ idleStop: { status: "unknown" as const, reason: "inspect failed" } })),
+    }),
+    "beachside.cli.preview",
+    traceFlag(flags),
+    true,
+  );
+
+  const lines = [preview.url];
+
+  if (preview.access === "protected")
+    lines.push(
+      `send headers ${Object.keys(preview.headers).join(", ")} (values in --json; keep them private)`,
+    );
+
+  lines.push(`idle: ${idleLine(info.idleStop)}`);
+  session.ctx.out.success({ ...preview, idleStop: info.idleStop }, lines.join("\n"));
 
   return 0;
 }

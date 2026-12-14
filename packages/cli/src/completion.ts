@@ -31,6 +31,7 @@ const fileFlags = new Set(["config", "state-dir", "stdin-file", "env-file", "pus
 /** Commands whose positional arguments name sandboxes, and how many. */
 const sandboxArguments = new Map([
   ["inspect", 1],
+  ["preview", 1],
   ["suspend", 1],
   ["resume", 1],
   ["exec", 1],

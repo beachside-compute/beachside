@@ -202,6 +202,8 @@ const Configuration = z
         lifetimeSeconds: Lifetime.default(DEFAULT_LIFETIME_SECONDS),
         /** Pause the VM after this long without network activity (`idleTimeoutSeconds`). */
         idleSeconds: Lifetime.optional(),
+        /** Freestyle always resumes an idle-paused VM on the next request to its public address. */
+        wakeOnRequest: z.literal(true).optional(),
       })
       .default({ lifetimeSeconds: DEFAULT_LIFETIME_SECONDS }),
     preview: z
@@ -686,7 +688,12 @@ export function createFreestyleAdapter(options: FreestyleAdapterOptions = {}) {
             vm.idleTimeoutSeconds !== null &&
             vm.idleTimeoutSeconds !== undefined &&
             vm.idleTimeoutSeconds > 0
-              ? { seconds: vm.idleTimeoutSeconds, action: "suspend" }
+              ? {
+                  seconds: vm.idleTimeoutSeconds,
+                  action: "suspend",
+                  wakesOnRequest: true,
+                  activity: ["inbound"],
+                }
               : null,
         },
         resources: vmSize(vm),
@@ -800,12 +807,14 @@ export function createFreestyleAdapter(options: FreestyleAdapterOptions = {}) {
         const request: CreateVmOptions = {
           snapshotId: input.image.value,
           slug,
-          ttlSeconds: input.lifetimeSeconds ?? config.lifecycle.lifetimeSeconds,
           firewall: firewall(input.networkPolicy),
         };
 
-        if (config.lifecycle.idleSeconds !== undefined)
-          request.idleTimeoutSeconds = config.lifecycle.idleSeconds;
+        if (!input.noExpiry)
+          request.ttlSeconds = input.lifetimeSeconds ?? config.lifecycle.lifetimeSeconds;
+        const idleSeconds = input.idleSeconds ?? config.lifecycle.idleSeconds;
+
+        if (idleSeconds !== undefined) request.idleTimeoutSeconds = idleSeconds;
 
         if (input.labels && Object.keys(input.labels).length) request.metadata = input.labels;
         // Brokered secrets are egress TLS rules: the edge sets each header for its host, and the
@@ -1536,7 +1545,13 @@ export function createFreestyleAdapter(options: FreestyleAdapterOptions = {}) {
           createEnv: true,
           // Network internet only; prepare refuses brokering on a blocked VM.
           secrets: SECRET_SUPPORT,
-          lifetime: { minSeconds: 60, maxSeconds: MAX_TTL_SECONDS },
+          lifetime: { minSeconds: 60, maxSeconds: MAX_TTL_SECONDS, unlimited: true },
+          idle: {
+            seconds: { minSeconds: 60, maxSeconds: MAX_TTL_SECONDS },
+            wakeOnRequest: true,
+            activity: ["inbound"],
+            timer: "idle",
+          },
         },
         create: {
           recovery: { version: 1, token: CreateToken },

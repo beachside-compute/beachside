@@ -107,10 +107,14 @@ export type CreateInput = {
    */
   env?: Record<string, EnvValue>;
   /**
-   * Lifetime for this sandbox only, replacing the adapter setup's `lifecycle.lifetimeSeconds`.
-   * An adapter that cannot apply it exactly (or by rounding up) rejects before any effect.
+   * Per-sandbox lifecycle, replacing the adapter setup's `lifecycle` values. An adapter that
+   * cannot apply one exactly (or by rounding up) rejects before any effect.
+   *
+   * - `lifetimeSeconds`: wall-clock lifetime; `null` never expires (where the adapter allows it).
+   * - `idleSeconds`: sleep after this long idle; what counts as activity is in `capabilities().idle`.
+   * - `wakeOnRequest`: a request to a preview URL wakes the sleeping sandbox and is answered.
    */
-  lifecycle?: { lifetimeSeconds?: number };
+  lifecycle?: { lifetimeSeconds?: number | null; idleSeconds?: number; wakeOnRequest?: true };
   /**
    * Controls sandbox-wide guest OTLP trace environment injection (`OTEL_EXPORTER_OTLP_ENDPOINT`,
    * `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_SERVICE_NAME`, and
@@ -662,7 +666,11 @@ function validateCreateRequest(
       labels: z.record(z.string(), z.string()).optional(),
       env: CreateEnv.optional(),
       lifecycle: z
-        .strictObject({ lifetimeSeconds: z.number().int().positive().safe().optional() })
+        .strictObject({
+          lifetimeSeconds: z.number().int().positive().safe().nullable().optional(),
+          idleSeconds: z.number().int().positive().safe().optional(),
+          wakeOnRequest: z.literal(true).optional(),
+        })
         .optional(),
       trace: z.boolean().optional(),
       cloud: z

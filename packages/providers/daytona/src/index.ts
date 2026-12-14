@@ -1083,6 +1083,8 @@ export class DaytonaDriver implements ProviderDriver {
     secrets?: readonly SecretBinding[];
     /** This sandbox's lifetime in minutes; omitted uses the configured one. */
     ttlMinutes?: number;
+    /** This sandbox's auto-stop interval in minutes; omitted uses the configured one. */
+    autoStopMinutes?: number;
     signal?: AbortSignal;
   }): Promise<DaytonaCreateResult> {
     this.sameScope(input.scope);
@@ -1286,7 +1288,7 @@ export class DaytonaDriver implements ProviderDriver {
           subpath: mount.subpath,
         })),
         ttlMinutes: input.ttlMinutes ?? this.config.configuration.ttlMinutes,
-        autoStopInterval: this.config.configuration.autoStopMinutes,
+        autoStopInterval: input.autoStopMinutes ?? this.config.configuration.autoStopMinutes,
       };
 
       // Daytona answers a create once the sandbox is placed, which can pass 30 seconds; the

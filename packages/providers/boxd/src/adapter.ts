@@ -68,6 +68,9 @@ import {
 import { checkEnv, envFile, WRITE_ENV_FILE, withSandboxEnv } from "./env";
 import { startBoxdProcess } from "./process";
 
+/** boxd's own hibernate delay, kept after a standby idle timer. */
+const STANDBY_HIBERNATE_SECONDS = 14_400;
+
 const Configuration = z
   .strictObject({
     org: z.string().min(1).max(128),
@@ -110,6 +113,21 @@ const Configuration = z
         lifetimeSeconds: z.number().int().positive().safe().optional(),
         /** boxd pause always keeps memory; only `Preserve.FILESYSTEM_AND_MEMORY` is accepted. */
         suspension: z.strictObject({ preserve: PreserveSchema }).optional(),
+        /** Sleep after this long without network traffic; under a minute rounds up to 60. */
+        idleSeconds: z.number().int().positive().safe().optional(),
+        /** boxd always wakes a sleeping machine on an HTTPS request to its preview URL. */
+        wakeOnRequest: z.literal(true).optional(),
+      })
+      .optional(),
+    /**
+     * How an idle machine sleeps: `hibernate` writes memory to disk and bills disk only (wakes in
+     * about 85 ms); `standby` keeps memory in RAM and bills it (wakes almost instantly).
+     */
+    sleep: z.enum(["hibernate", "standby"]).default("hibernate"),
+    idle: z
+      .strictObject({
+        /** Only inbound connections keep the machine awake; its own outbound traffic does not. */
+        ignoreOutbound: z.boolean().optional(),
       })
       .optional(),
     volumes: z
@@ -199,6 +217,11 @@ function boxdAllowlist(setting: NetworkSetting | undefined) {
     : fields;
 }
 
+/** boxd idle timers get at least a minute; shorter ones round up to it. */
+function idleTimer(seconds: number | undefined): number | undefined {
+  return seconds === undefined ? undefined : Math.max(60, seconds);
+}
+
 /** boxd machines get at least a minute; shorter lifetimes round up to it. */
 function machineLifetime(seconds: number): number {
   return Math.max(60, seconds);
@@ -222,6 +245,8 @@ const CreateToken = z.strictObject({
   network: NetworkPolicy.optional(),
   /** The lifetime to install; recovery re-installs it on a machine left without one. */
   lifetimeSeconds: z.number().int().positive().safe().optional(),
+  /** The idle timer to install; recovery installs it again (idempotent). */
+  idleSeconds: z.number().int().positive().safe().optional(),
   /** The create asked for sandbox-wide env; its values are never saved, so recovery cannot write them. */
   env: z.literal(true).optional(),
 });
@@ -752,14 +777,23 @@ export function createBoxdAdapter(
             }
           : { status: "none" },
         idleStop:
-          machine.idle.suspendAfter > 0
-            ? { status: "known", value: { seconds: machine.idle.suspendAfter, action: "suspend" } }
-            : machine.idle.hibernateAfter > 0
-              ? {
-                  status: "known",
-                  value: { seconds: machine.idle.hibernateAfter, action: "suspend" },
-                }
-              : { status: "known", value: null },
+          machine.idle.suspendAfter > 0 || machine.idle.hibernateAfter > 0
+            ? {
+                status: "known",
+                value: {
+                  seconds: Math.min(
+                    ...[machine.idle.suspendAfter, machine.idle.hibernateAfter].filter(
+                      (s) => s > 0,
+                    ),
+                  ),
+                  action: "suspend",
+                  wakesOnRequest: true,
+                  activity: machine.idleIgnoreOutbound
+                    ? ["inbound", "calls"]
+                    : ["inbound", "outbound", "calls"],
+                },
+              }
+            : { status: "known", value: null },
         resources: machineSize(machine),
       });
 
@@ -963,6 +997,29 @@ export function createBoxdAdapter(
         return left;
       };
 
+      /** Install the idle timer and traffic rule this connection asks for; each call is idempotent. */
+      const applyIdle = async (
+        id: string,
+        idleSeconds: number | undefined,
+        call: ReturnType<typeof readContext>,
+      ) => {
+        if (config.idle?.ignoreOutbound !== undefined) {
+          const ignore = config.idle.ignoreOutbound;
+          await native.run(call, () => native.machines.setIdleIgnoreOutbound(id, ignore));
+        }
+
+        if (idleSeconds === undefined) return;
+
+        // Standby still hibernates, 4 hours later. Hibernate clears a standby timer a fork inherits.
+        const [suspend, hibernate] =
+          config.sleep === "standby"
+            ? [idleSeconds, idleSeconds + STANDBY_HIBERNATE_SECONDS]
+            : [0, idleSeconds];
+
+        await native.run(call, () => native.machines.setAutoSuspendTimeout(id, suspend));
+        await native.run(call, () => native.machines.setAutoHibernateTimeout(id, hibernate));
+      };
+
       /** Create from an image, or restore an exact snapshot generation; then expiry and readiness. */
       const launch = async (
         source:
@@ -970,6 +1027,9 @@ export function createBoxdAdapter(
               image: string;
               mounts: MountSpec[];
               lifetimeSeconds?: number;
+              /** No wall-clock expiry: the machine stays until it is destroyed. */
+              noExpiry?: boolean;
+              idleSeconds?: number;
               labels?: Record<string, string>;
               /** Sandbox-wide env, written to the env file before the machine is handed out. */
               env?: Record<string, string>;
@@ -990,9 +1050,15 @@ export function createBoxdAdapter(
         ctx: AttemptContext<Created>,
       ) => {
         const lifetimeSeconds =
-          source.lifetimeSeconds !== undefined
-            ? machineLifetime(source.lifetimeSeconds)
-            : config.lifetimeSeconds;
+          "noExpiry" in source && source.noExpiry
+            ? undefined
+            : source.lifetimeSeconds !== undefined
+              ? machineLifetime(source.lifetimeSeconds)
+              : config.lifetimeSeconds;
+
+        const idleSeconds = idleTimer(
+          ("idleSeconds" in source && source.idleSeconds) || config.lifecycle?.idleSeconds,
+        );
 
         const mounts = "image" in source ? source.mounts : [];
 
@@ -1069,7 +1135,13 @@ export function createBoxdAdapter(
             {
               ...readContext(ctx.signal),
               onCreate: async (id) => {
-                acknowledged = { id: Id.parse(id), stage: "created", network, lifetimeSeconds };
+                acknowledged = {
+                  id: Id.parse(id),
+                  stage: "created",
+                  network,
+                  ...(lifetimeSeconds !== undefined && { lifetimeSeconds }),
+                  ...(idleSeconds !== undefined && { idleSeconds }),
+                };
 
                 if (env) acknowledged.env = true;
                 await checkpointCreate(acknowledged, ctx, partial);
@@ -1147,11 +1219,14 @@ export function createBoxdAdapter(
                 native.machines.setEgressAllow(id, egressFor(network, config.allowlist)),
               )
               .catch(() => undefined);
-            await native
-              .run(readContext(ctx.signal), () =>
-                native.machines.setDeleteAfter(id, lifetimeSeconds),
-              )
-              .catch(() => undefined);
+
+            if (lifetimeSeconds !== undefined)
+              await native
+                .run(readContext(ctx.signal), () =>
+                  native.machines.setDeleteAfter(id, lifetimeSeconds),
+                )
+                .catch(() => undefined);
+            await applyIdle(id, idleSeconds, readContext(ctx.signal)).catch(() => undefined);
 
             return ctx.unknown(
               "boxd machine exists; creation metadata could not be verified",
@@ -1186,7 +1261,13 @@ export function createBoxdAdapter(
 
         if (acknowledged) token = acknowledged;
         else {
-          token = { id: machine.id, stage: "created", network, lifetimeSeconds };
+          token = {
+            id: machine.id,
+            stage: "created",
+            network,
+            ...(lifetimeSeconds !== undefined && { lifetimeSeconds }),
+            ...(idleSeconds !== undefined && { idleSeconds }),
+          };
 
           if (env) token.env = true;
         }
@@ -1236,7 +1317,7 @@ export function createBoxdAdapter(
         let expiryProblem: string | undefined;
 
         // boxd writes the timer with the machine; one from a server that ignored it is set now.
-        if (machine.deleteAt) token.stage = "expiry-installed";
+        if (machine.deleteAt || lifetimeSeconds === undefined) token.stage = "expiry-installed";
         else
           try {
             const expiry = await native.run(readContext(ctx.signal), () =>
@@ -1264,6 +1345,23 @@ export function createBoxdAdapter(
           await native.run(readContext(ctx.signal), () =>
             native.machines.setBotProtection(token.id, false),
           );
+        } catch {
+          return ctx.unknown(
+            "boxd machine exists but guest readiness was not confirmed; inspect without replay",
+            partial(token, ctx),
+          );
+        }
+
+        try {
+          await applyIdle(token.id, idleSeconds, readContext(ctx.signal));
+        } catch {
+          return ctx.unknown(
+            "boxd machine exists but its idle timers were not confirmed; inspect without replay",
+            partial(token, ctx),
+          );
+        }
+
+        try {
           await native.run({ ...readContext(ctx.signal), maxBytes: 32 }, () =>
             native.machines.waitUntilReady(token.id, { timeout: 30000, pollInterval: 500 }),
           );
@@ -1361,6 +1459,7 @@ export function createBoxdAdapter(
               await native
                 .run(ctx, () => native.machines.setDeleteAfter(machine.id, lifetime))
                 .catch(() => undefined);
+            await applyIdle(machine.id, token.data.idleSeconds, ctx).catch(() => undefined);
           } catch {
             return ctx.unknown(
               "boxd acknowledged machine metadata could not be verified",
@@ -1567,7 +1666,17 @@ export function createBoxdAdapter(
           network: networkPolicies,
           exec: { commands: ["argv", "shell"], maxOutputBytes: MAX_BYTES },
           fileWrite: { overwrite: true, noClobber: true },
-          lifetime: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER },
+          lifetime: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER, unlimited: true },
+          idle: {
+            seconds: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER },
+            wakeOnRequest: true,
+            // Without an explicit setting the org default decides, so outbound is not promised.
+            activity:
+              config.idle?.ignoreOutbound === false
+                ? ["inbound", "outbound", "calls"]
+                : ["inbound", "calls"],
+            timer: "idle",
+          },
           createEnv: true,
           secrets: SECRET_SUPPORT,
         },
@@ -1611,6 +1720,8 @@ export function createBoxdAdapter(
                 image: input.image.value,
                 mounts: input.mounts ?? [],
                 lifetimeSeconds: input.lifetimeSeconds,
+                noExpiry: input.noExpiry,
+                idleSeconds: input.idleSeconds,
                 labels: checkLabels(input.labels),
                 env: input.env,
                 secrets: secretPuts(input.secrets),

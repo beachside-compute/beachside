@@ -614,6 +614,16 @@ export async function restoreSnapshot(
   const snapshot = await client.snapshots.get(SnapshotReference.parse(record.reference));
   const { name, network, env, labels, lifecycle, trace, cloud } = input;
 
+  if (
+    lifecycle?.lifetimeSeconds === null ||
+    lifecycle?.idleSeconds !== undefined ||
+    lifecycle?.wakeOnRequest !== undefined
+  )
+    throw new BeachsideError(
+      "UNSUPPORTED",
+      "Idle sleep and no-expiry lifetimes are unsupported when starting from a snapshot",
+    );
+
   // The CLI runs the snapshot's recorded startup itself once the sandbox is on record.
   return snapshot.restore(
     {
@@ -621,7 +631,9 @@ export async function restoreSnapshot(
       network,
       env,
       labels,
-      lifecycle,
+      ...(lifecycle?.lifetimeSeconds !== undefined && {
+        lifecycle: { lifetimeSeconds: lifecycle.lifetimeSeconds },
+      }),
       ...(trace !== undefined && { trace }),
       ...(cloud !== undefined && { cloud }),
       recordedStartup: "skip",

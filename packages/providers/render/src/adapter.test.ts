@@ -375,7 +375,27 @@ describe("@beachside/render adapter", () => {
     // Wrong region must fail before provider IO.
     await expect(primaryClient.sandboxes.create({ region: "frankfurt" })).rejects.toThrow();
 
+    // Render suspends idle sandboxes, but a request to an exposed port does not wake them.
+    expect((await primaryClient.capabilities()).idle).toMatchObject({ wakeOnRequest: false });
+    await expect(
+      primaryClient.sandboxes.create({ lifecycle: { idleSeconds: 600, wakeOnRequest: true } }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+    await expect(
+      primaryClient.sandboxes.create({ lifecycle: { idleSeconds: 60 } }),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED" });
+
     expect(fixture.counters().httpCreates).toBe(beforeCreates);
+
+    const idle = await primaryClient.sandboxes.create({
+      lifecycle: { idleSeconds: 600, lifetimeSeconds: null },
+    });
+
+    expect((await idle.inspect()).expires).toEqual({ status: "none" });
+    expect((await idle.inspect()).idleStop).toMatchObject({
+      status: "known",
+      value: { seconds: 600, wakesOnRequest: false },
+    });
+    await idle.destroy();
 
     // Scope mismatch on reopen: sandbox created in alternate scope cannot be reopened in primary.
     const alternateClient = trackClient(

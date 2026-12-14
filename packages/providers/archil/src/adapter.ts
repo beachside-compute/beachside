@@ -182,12 +182,18 @@ const Configuration = z
         idleSeconds: Lifetime.optional(),
         /** What happens when either TTL runs out: `"pause"` (default) or `"delete"`. */
         onTimeout: z.enum(["pause", "delete"]).optional(),
+        /** Archil resumes a paused sandbox on traffic to an exposed port; needs `onTimeout: "pause"`. */
+        wakeOnRequest: z.literal(true).optional(),
         suspension: z
           .strictObject({
             /** `filesystem+memory` pauses; `filesystem` stops and later cold-boots. */
             preserve: PreserveSchema.default(Preserve.FILESYSTEM_AND_MEMORY),
           })
           .optional(),
+      })
+      .refine((value) => !(value.wakeOnRequest && value.onTimeout === "delete"), {
+        path: ["wakeOnRequest"],
+        message: "A sandbox deleted on timeout cannot wake on request; use onTimeout: pause",
       })
       .default({ lifetimeSeconds: DEFAULT_LIFETIME_SECONDS }),
     preview: z
@@ -863,7 +869,12 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
                 }
               : {
                   status: "known",
-                  value: { seconds: wire.idle_ttl_seconds, action: "suspend" },
+                  value: {
+                    seconds: wire.idle_ttl_seconds,
+                    action: "suspend",
+                    wakesOnRequest: true,
+                    activity: ["calls"],
+                  },
                 }
             : { status: "known", value: null },
         resources:
@@ -1838,7 +1849,7 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           vcpu_count: vcpus,
           mem_size_mib: memoryMiB,
           max_ttl_seconds: input.lifetimeSeconds ?? config.lifecycle.lifetimeSeconds,
-          idle_ttl_seconds: config.lifecycle.idleSeconds ?? 0,
+          idle_ttl_seconds: input.idleSeconds ?? config.lifecycle.idleSeconds ?? 0,
         };
 
         if (config.lifecycle.onTimeout) body.on_timeout = config.lifecycle.onTimeout;
@@ -1918,6 +1929,15 @@ export function createArchilAdapter(options: ArchilAdapterOptions = {}) {
           createEnv: true,
           lifetime: { minSeconds: 60, maxSeconds: MAX_SESSION_SECONDS },
           secrets: SECRET_SUPPORT,
+          // With onTimeout "delete" an idle timeout deletes, which is not portable idle sleep.
+          ...(config.lifecycle.onTimeout !== "delete" && {
+            idle: {
+              seconds: { minSeconds: 60, maxSeconds: MAX_SESSION_SECONDS },
+              wakeOnRequest: true,
+              activity: ["calls"] as const,
+              timer: "idle" as const,
+            },
+          }),
         },
         create: {
           recovery: { version: 1, token: CreateToken },

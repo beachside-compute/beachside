@@ -497,6 +497,71 @@ test("boxd expiry comes from lifecycle, the deprecated top-level key or a per-cr
   ).toMatchObject({ code: "INVALID_ARGUMENT" });
 });
 
+test("boxd idle sleep hibernates or stands by, wakes on request and can skip expiry", async () => {
+  const { fixture, adapter } = await setup();
+
+  const hibernating = await Beachside.connect({
+    adapter,
+    config: { org: "main", network: "internet", idle: { ignoreOutbound: true } },
+    credentials: { apiKey: "fixture-main" },
+  });
+
+  try {
+    expect((await hibernating.capabilities()).idle).toEqual({
+      seconds: { minSeconds: 1, maxSeconds: Number.MAX_SAFE_INTEGER },
+      wakeOnRequest: true,
+      activity: ["inbound", "calls"],
+      timer: "idle",
+    });
+
+    const box = await hibernating.sandboxes.create({
+      lifecycle: { lifetimeSeconds: null, idleSeconds: 30, wakeOnRequest: true },
+    });
+
+    const machine = fixture.machines.get(box.id);
+
+    // Under a minute rounds up; boxd's standby stays off, so the machine hibernates.
+    expect(machine).toMatchObject({
+      autoSuspendTimeoutSecs: 0,
+      autoHibernateTimeoutSecs: 60,
+      idleIgnoreOutbound: true,
+      deleteAtMs: 0,
+    });
+    expect((await box.inspect()).idleStop).toEqual({
+      status: "known",
+      value: {
+        seconds: 60,
+        action: "suspend",
+        wakesOnRequest: true,
+        activity: ["inbound", "calls"],
+      },
+    });
+    await box.destroy();
+  } finally {
+    await hibernating.close();
+  }
+
+  const standby = await Beachside.connect({
+    adapter,
+    config: { org: "main", network: "internet", sleep: "standby", lifecycle: { idleSeconds: 300 } },
+    credentials: { apiKey: "fixture-main" },
+  });
+
+  try {
+    // Without ignoreOutbound the org default decides, so only inbound traffic is promised.
+    expect((await standby.capabilities()).idle?.activity).toEqual(["inbound", "calls"]);
+    const box = await standby.sandboxes.create();
+    expect(fixture.machines.get(box.id)).toMatchObject({
+      autoSuspendTimeoutSecs: 300,
+      autoHibernateTimeoutSecs: 14_700,
+    });
+    expect(fixture.machines.get(box.id)?.deleteAtMs).toBeGreaterThan(Date.now());
+    await box.destroy();
+  } finally {
+    await standby.close();
+  }
+});
+
 test("fresh credentials reopen saved references; warm lifecycle and renewal report native effects", async () => {
   const { connect } = await setup();
   let client = await connect();
