@@ -388,6 +388,7 @@ describe("@beachside/render adapter", () => {
 
     const idle = await primaryClient.sandboxes.create({
       lifecycle: { idleSeconds: 600, lifetimeSeconds: null },
+
     });
     expect((await idle.inspect()).expires).toEqual({ status: "none" });
     expect((await idle.inspect()).idleStop).toMatchObject({
