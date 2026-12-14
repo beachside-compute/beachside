@@ -156,7 +156,10 @@ export interface ProcessHandle<F extends ProcessOutputFormat = "text"> {
   closeStdin(options?: { signal?: AbortSignal }): Promise<void>;
   status(options?: { signal?: AbortSignal }): Promise<ProcessStatus>;
   terminate(options?: { signal?: AbortSignal }): Promise<ProcessTermination>;
-  /** Dispose local IO and cancel pending local controls; never terminate the remote process. */
+  /**
+   * Dispose local IO and cancel pending local controls; never terminate the remote process.
+   * Rejects with `UNSUPPORTED`, leaving the handle usable, where the process cannot outlive it.
+   */
   detach(): Promise<void>;
 }
 
@@ -218,7 +221,7 @@ class LocalProcess<F extends ProcessOutputFormat> implements ProcessHandle<F> {
   private listeners = new Set<() => void>();
   private removeOutputAbort?: () => void;
   private readonly closed = () => {
-    void this.detach();
+    this.dispose();
   };
   constructor(
     readonly provider: string,
@@ -599,7 +602,7 @@ class LocalProcess<F extends ProcessOutputFormat> implements ProcessHandle<F> {
             this.releaseOutput();
             this.notify();
           }
-        } else await this.detach();
+        } else this.dispose();
 
         return { done: true, value: undefined };
       },
@@ -1149,9 +1152,16 @@ class LocalProcess<F extends ProcessOutputFormat> implements ProcessHandle<F> {
   }
   async abandonPreservingInput(): Promise<void> {
     this.cleanupPreservesInput = true;
-    await this.detach();
+    this.dispose();
   }
   async detach(): Promise<void> {
+    const problem = this.detached ? undefined : this.native?.detachProblem;
+
+    if (problem) throw this.terminationFailure(problem.code, problem.message);
+    this.dispose();
+  }
+  /** Local cleanup after use; unlike an explicit detach it promises nothing about the process. */
+  dispose(): void {
     this.clientSignal.removeEventListener("abort", this.closed);
     this.queue = [];
     this.queuedBytes = 0;
@@ -1369,7 +1379,7 @@ export async function startProcess<F extends ProcessOutputFormat = "text">(
     process.fail(failure);
 
     if (reopening) await process.abandonPreservingInput();
-    else await process.detach();
+    else process.dispose();
     throw Object.assign(failure, { provider: client.provider, sandboxId: sandbox.id });
   } finally {
     clearTimeout(timer);
@@ -1713,6 +1723,6 @@ export async function callbackExec(
 
     // Stop reading input the command no longer takes, releasing the caller's stream.
     if (!delivered) source?.cancel();
-    await process.detach();
+    process.dispose();
   }
 }

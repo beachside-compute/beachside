@@ -207,6 +207,11 @@ export interface NativeProcess {
   status?(ctx: ReadContext): Promise<NativeProcessStatus>;
   /** One native termination request, not confirmed exit. Local IO bounds only. */
   terminate?(ctx: ReadContext): Promise<{ status: "requested" | "not-found" }>;
+  /**
+   * Set while the provider would end the process once nothing observes it. An explicit `detach()`
+   * then rejects with this error and changes nothing; implicit local cleanup still runs.
+   */
+  readonly detachProblem?: AdapterError;
   detach(): Promise<void>;
 }
 

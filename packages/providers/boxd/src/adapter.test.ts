@@ -973,7 +973,7 @@ test("public and protected previews pin configured routes with explicit auth and
     ).toMatchObject({
       config: { network: { proxies: [{ name: "beachside-3000", port: 3000, auth: "off" }] } },
     });
-    expect(fixture.machines.get(box.id)?.botProtection).toBe(false);
+    expect(fixture.machines.get(box.id)?.botProtectionMode).toBe("on");
     expect(await box.preview(3000)).toMatchObject({
       access: "public",
       url: expect.stringContaining("https://beachside-3000."),
@@ -1001,7 +1001,7 @@ test("public and protected previews pin configured routes with explicit auth and
     ).toMatchObject({
       config: { network: { proxies: [{ name: "beachside-3000", port: 3000, auth: "on" }] } },
     });
-    expect(fixture.machines.get(box.id)?.botProtection).toBe(false);
+    expect(fixture.machines.get(box.id)?.botProtectionMode).toBe("on");
     const before = fixture.calls.length;
     const access = await box.preview(3000);
     expect(Date.parse(access.expiresAt ?? "")).toBeGreaterThan(Date.now());
@@ -1317,6 +1317,30 @@ test("boxd leaves a machine's egress unrestricted by default, without an allowli
   }
 });
 
+test("bot protection can be turned off, and previews work in every mode", async () => {
+  const { fixture, adapter } = await setup();
+
+  const client = await Beachside.connect({
+    adapter,
+    config: { org: "main", network: "internet", botProtection: "off" },
+    credentials: { apiKey: "fixture-main" },
+  });
+
+  try {
+    const box = await client.sandboxes.create();
+    const machine = fixture.machines.get(box.id)!;
+    expect(machine.botProtectionMode).toBe("off");
+
+    for (const mode of ["off", "sleep_only", "on"]) {
+      machine.botProtectionMode = mode;
+      machine.botProtection = mode !== "off";
+      expect(await box.preview(3000)).toMatchObject({ access: "public" });
+    }
+  } finally {
+    await client.close();
+  }
+});
+
 test("boxd labels and blocked egress reach the machine before it is handed out", async () => {
   const { fixture, adapter } = await setup();
 
@@ -1586,7 +1610,7 @@ test("snapshots capture memory under a unique name and restore that exact versio
     });
     const machine = structuredClone(fixture.machines.get(restored.id));
     expect(machine).toMatchObject({
-      botProtection: false,
+      botProtectionMode: "on",
       sourceInfo: { kind: "snapshot", version: 1, id: snapshot.reference.nativeId },
     });
     expect(machine?.deleteAtMs).toBeGreaterThan(Date.now());
