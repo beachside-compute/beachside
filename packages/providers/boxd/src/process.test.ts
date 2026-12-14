@@ -170,3 +170,88 @@ test("incremental stdin is refused before any command runs", async () => {
     await client.close();
   }
 });
+
+test("a process on an image with systemd outlives its handle and its client", async () => {
+  const { fixture, client, box } = await setup();
+
+  try {
+    fixture.systemd();
+    fixture.execFrames([{ data: new TextEncoder().encode("ready"), exitCode: 0 }]);
+    fixture.holdExec();
+
+    const process = await box.processes.start({
+      command: { kind: "argv", argv: ["server"] },
+      env: { PORT: "3000" },
+      output: { mode: "stream" },
+    });
+
+    expect((await process.output()[Symbol.asyncIterator]().next()).value?.text).toBe("ready");
+
+    // The user command runs behind the launcher, which puts it in its own session.
+    const launch = fixture.calls.find(
+      (call) => call.method === "Exec" && JSON.stringify(call.request).includes("mkdir -m 700"),
+    );
+
+    expect(launch?.request).toMatchObject({
+      command: expect.stringMatching(/beachside \/tmp\/beachside-proc\.[0-9a-f-]{36} server$/),
+    });
+    await process.detach();
+
+    for (let attempt = 0; attempt < 50 && fixture.execCancelled === 0; attempt++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+    // The connection is gone and nothing asked the command to stop.
+    expect(fixture.execCancelled).toBe(1);
+    expect(fixture.terminated).toBe(0);
+  } finally {
+    await client.close();
+  }
+});
+
+test("terminating an independent process signals its group and confirms the exit", async () => {
+  const { fixture, client, box } = await setup();
+
+  try {
+    fixture.systemd();
+    fixture.execFrames([{ data: new TextEncoder().encode("ready"), exitCode: 143 }]);
+    fixture.holdExec();
+
+    const process = await box.processes.start({
+      command: { kind: "argv", argv: ["server"] },
+      output: { mode: "stream" },
+    });
+
+    expect((await process.output()[Symbol.asyncIterator]().next()).value?.text).toBe("ready");
+    expect((await process.terminate()).status).toBe("requested");
+    expect(fixture.terminated).toBe(1);
+    expect(await process.wait()).toMatchObject({ exitCode: 143 });
+    await process.detach();
+  } finally {
+    await client.close();
+  }
+});
+
+test("detach is refused, changing nothing, where the image ends processes with their command", async () => {
+  const { fixture, client, box } = await setup();
+
+  try {
+    fixture.execFrames([{ data: new TextEncoder().encode("ready"), exitCode: 0 }]);
+    fixture.holdExec();
+
+    const process = await box.processes.start({
+      command: { kind: "argv", argv: ["server"] },
+      output: { mode: "stream" },
+    });
+
+    await expect(process.detach()).rejects.toMatchObject({ code: "UNSUPPORTED", effect: "none" });
+    expect(fixture.execCancelled).toBe(0);
+
+    // The handle still works, and detaching from the finished process is fine.
+    expect((await process.output()[Symbol.asyncIterator]().next()).value?.text).toBe("ready");
+    fixture.releaseExec();
+    expect(await process.wait()).toMatchObject({ exitCode: 0 });
+    await process.detach();
+  } finally {
+    await client.close();
+  }
+});

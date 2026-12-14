@@ -40,6 +40,7 @@ const Request = z.object({
   expiresInSecs: z.number().default(0),
   timeoutSecs: z.number().default(0),
   enabled: z.boolean().default(false),
+  mode: z.string().default(""),
   diskId: z.string().default(""),
   name: z.string().default(""),
   path: z.string().default(""),
@@ -100,6 +101,7 @@ type MachineRecord = {
   isolated: boolean;
   deleteAtMs: number;
   botProtection: boolean;
+  botProtectionMode?: string;
   autoSuspendTimeoutSecs?: number;
   autoHibernateTimeoutSecs?: number;
   idleIgnoreOutbound?: boolean;
@@ -291,6 +293,9 @@ export async function boxdFixture() {
   let holdExec = false;
   let releaseExec: (() => void) | undefined;
   let execCancelled = 0;
+  /** Like boxd's default image: commands can leave processes that outlive them. */
+  let systemd = false;
+  let terminated = 0;
   let localFilesystem = false;
   let lostHelper = "";
   let execFailures = 0;
@@ -338,11 +343,29 @@ export async function boxdFixture() {
 
     if (name === "Exec") {
       implementation[name] = (call: ServerDuplexStream<unknown, object>) => {
+        let command = "";
         // oxlint-disable-next-line anti-slop/no-unknown-parameters -- Capture decoded native frames for assertions without interpreting command contents.
         call.on("data", (request: unknown) => {
+          command += JSON.stringify(request);
           calls.push({ method: name, request });
         });
         call.on("end", () => {
+          // The adapter's own control commands answer apart from the scripted user command.
+          const controlExit = command.includes("/proc/1/comm")
+            ? Number(!systemd)
+            : command.includes("[ ! -s ")
+              ? 0
+              : command.includes("kill -s TERM")
+                ? (terminated++, releaseExec?.(), 0)
+                : undefined;
+
+          if (controlExit !== undefined) {
+            call.write({ data: new Uint8Array(), exitCode: controlExit });
+            call.end();
+
+            return;
+          }
+
           if (execFailures > 0) {
             execFailures--;
             call.emit("error", { code: status.UNAVAILABLE, details: "guest agent unavailable" });
@@ -814,6 +837,7 @@ export async function boxdFixture() {
             if (!machine) missing();
             else {
               machine.botProtection = req.enabled;
+              machine.botProtectionMode = req.mode;
               ok();
             }
 
@@ -1197,6 +1221,13 @@ export async function boxdFixture() {
       if (!releaseExec) throw Error("No held exec");
       releaseExec();
       releaseExec = undefined;
+    },
+    /** Boot machines like the default image, whose processes can outlive their command. */
+    systemd() {
+      systemd = true;
+    },
+    get terminated() {
+      return terminated;
     },
     get execCancelled() {
       return execCancelled;

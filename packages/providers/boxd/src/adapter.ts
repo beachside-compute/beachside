@@ -66,7 +66,8 @@ import {
   type CallContext,
 } from "./transport";
 import { checkEnv, envFile, WRITE_ENV_FILE, withSandboxEnv } from "./env";
-import { startBoxdProcess } from "./process";
+import { CAN_DETACH } from "./job";
+import { checkProcess, startBoxdProcess } from "./process";
 
 /** boxd's own hibernate delay, kept after a standby idle timer. */
 const STANDBY_HIBERNATE_SECONDS = 14_400;
@@ -99,6 +100,12 @@ const Configuration = z
           .default([3000]),
       })
       .default({ access: "public", ports: [3000] }),
+    /**
+     * Browser check on the machine's main `<name>.boxd.sh` address. `on` (default) keeps crawlers
+     * from waking the machine or keeping it awake. Preview URLs are subdomain routes, which boxd
+     * never checks, so webhooks and API clients reach them in every mode.
+     */
+    botProtection: z.enum(["on", "sleep_only", "off"]).default("on"),
     /** Minimum size; the smallest boxd size class that meets it is used. */
     resources: ResourceMinimums.optional(),
     /** @deprecated Use `resources: { vcpus }`. */
@@ -703,6 +710,9 @@ export function createBoxdAdapter(
         return machine;
       };
 
+      /** Whether a machine's processes can outlive their call; fixed by its image. */
+      const detachable = new Map<string, boolean>();
+
       const disks = (ctx: ReadContext) => native.run(ctx, () => native.disks.list());
 
       /**
@@ -887,8 +897,6 @@ export function createBoxdAdapter(
         const machine = await find(token.id, ctx);
 
         if (!machine || machine.status !== "running") return null;
-
-        if (machine.botProtection !== false) return null;
 
         if (machine.name !== nativeName(creation.submission))
           throw new AdapterError(
@@ -1343,7 +1351,7 @@ export function createBoxdAdapter(
           await requireMachine({ id: token.id }, readContext(ctx.signal));
 
           await native.run(readContext(ctx.signal), () =>
-            native.machines.setBotProtection(token.id, false),
+            native.machines.setBotProtection(token.id, config.botProtection),
           );
         } catch {
           return ctx.unknown(
@@ -1839,6 +1847,7 @@ export function createBoxdAdapter(
 
             try {
               await native.run(readContext(ctx.signal), () => native.machines.delete(input.id));
+              detachable.delete(input.id);
             } catch (error) {
               if (definitiveRejection(error)) {
                 if (frozen) await settleDisks(input.id, writable, "-u", ctx.signal);
@@ -1948,9 +1957,45 @@ export function createBoxdAdapter(
         processes: {
           supports: { sustainedOutput: true, binaryOutput: true, execCapture: "bytes" },
           async start(input, ctx) {
+            checkProcess(input, ctx);
             await requireRunning(input.sandbox, ctx);
 
-            return startBoxdProcess(native, input, ctx);
+            const control = async (command: string[], read: ReadContext) => {
+              await requireRunning(input.sandbox, read);
+
+              const call: CallContext = {
+                ...read,
+                maxBytes: 4096,
+                truncated: false,
+                cancelOnAbort: true,
+              };
+
+              // A nonzero exit can reject natively; the confirmed code is the answer either way.
+              await native
+                .run(call, () =>
+                  native.machines.exec(input.sandbox.id, { command, encoding: "buffer" }),
+                )
+                .catch((error) => {
+                  if (call.confirmedExit === undefined) throw nativeError(error);
+                });
+
+              if (call.confirmedExit === undefined)
+                throw new AdapterError("UNAVAILABLE", "boxd command exit was not confirmed");
+
+              return call.confirmedExit;
+            };
+
+            // Callback exec waits for its command, so it keeps the plain call.
+            let independent = false;
+
+            if (!input.capture) {
+              const known = detachable.get(input.sandbox.id);
+
+              independent = known === undefined ? (await control(CAN_DETACH, ctx)) === 0 : known;
+              detachable.set(input.sandbox.id, independent);
+            }
+
+            return startBoxdProcess(native, input, ctx, independent, control);
           },
         },
         ssh: {
@@ -2014,11 +2059,8 @@ export function createBoxdAdapter(
             );
           const machine = await requireMachine(input.sandbox, ctx);
 
-          if (machine.status !== "running" || machine.botProtection !== false)
-            throw new AdapterError(
-              "CONFLICT",
-              "boxd preview requires running compute with browser protection disabled",
-            );
+          if (machine.status !== "running")
+            throw new AdapterError("CONFLICT", "boxd preview requires running compute");
           const proxies = await native.run(ctx, () => native.machines.proxies.list(machine.id));
 
           if (proxies.some((route) => route.machineId !== machine.id))

@@ -74,6 +74,10 @@ async function fixture(
     },
   };
 
+  const refuseDetach = (message: string) => {
+    Object.assign(native, { detachProblem: new AdapterError("UNSUPPORTED", message) });
+  };
+
   if (options.interactive)
     Object.assign(native, {
       outputDone: outputEnd.promise,
@@ -221,6 +225,7 @@ async function fixture(
     get starts() {
       return starts;
     },
+    refuseDetach,
     get detaches() {
       return detaches;
     },
@@ -276,6 +281,23 @@ test("wait abort affects only one waiter; start signal no longer controls establ
   expect(f.detaches).toBe(0);
   f.exit.resolve({ exitCode: 0 });
   expect(await b).toMatchObject({ exitCode: 0 });
+  await f.client.close();
+});
+
+test("a refused detach changes nothing, and local cleanup still releases the process", async () => {
+  const f = await fixture();
+  f.refuseDetach("The process cannot outlive its handle");
+  const p = await f.box.processes.start(input);
+
+  expect(await p.detach().catch((error) => error)).toMatchObject({
+    code: "UNSUPPORTED",
+    message: "The process cannot outlive its handle",
+    effect: "none",
+  });
+  expect(f.detaches).toBe(0);
+  await p.output()[Symbol.asyncIterator]().return!();
+  expect(f.detaches).toBe(1);
+  await p.detach();
   await f.client.close();
 });
 

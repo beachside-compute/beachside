@@ -5,24 +5,15 @@ import {
   type NativeProcessExit,
   type ProcessStartContext,
   type ProcessStartInput,
+  type ReadContext,
 } from "@beachside/adapter";
 import { withSandboxEnv } from "./env";
+import { awaitJob, jobDirectory, launchJob, terminateJob } from "./job";
 import type { BoxdNativeClient, CallContext } from "./transport";
 
-/**
- * One native `Exec` call per process. boxd sends output frames as the command writes them and
- * kills the command's process group when the call is cancelled, so the call is the process:
- * terminate cancels it, and detach keeps it open, unobserved, until the command exits.
- */
-export function startBoxdProcess(
-  native: BoxdNativeClient,
-  input: ProcessStartInput,
-  ctx: ProcessStartContext,
-): NativeProcess {
-  const binaryOutput = input.output?.format === "bytes";
-  const onOutputBytes = ctx.onOutputBytes;
-
-  if (binaryOutput && !onOutputBytes)
+/** Throws before any guest command for a request boxd processes cannot serve. */
+export function checkProcess(input: ProcessStartInput, ctx: ProcessStartContext): void {
+  if (input.output?.format === "bytes" && !ctx.onOutputBytes)
     throw new AdapterError("INVALID_ARGUMENT", "Byte process output requires a byte consumer");
 
   if (input.terminal)
@@ -32,6 +23,25 @@ export function startBoxdProcess(
     throw new AdapterError("UNSUPPORTED", "boxd processes take no incremental stdin");
 
   if (ctx.signal.aborted) throw new AdapterError("UNAVAILABLE", "Process setup stopped");
+}
+
+/**
+ * One native `Exec` call per process, which sends output frames as the command writes them.
+ *
+ * `independent` processes run in their own session (see `job.ts`): the call only observes them, so
+ * detach drops it and terminate signals the process group. Otherwise the call is the process:
+ * cancelling it ends the command, so terminate cancels it and an explicit detach is refused.
+ */
+export async function startBoxdProcess(
+  native: BoxdNativeClient,
+  input: ProcessStartInput,
+  ctx: ProcessStartContext,
+  independent: boolean,
+  /** Runs one short guest control command on the running machine and returns its exit code. */
+  control: (command: string[], ctx: ReadContext) => Promise<number>,
+): Promise<NativeProcess> {
+  const binaryOutput = input.output?.format === "bytes";
+  const onOutputBytes = ctx.onOutputBytes;
 
   const local = new AbortController();
 
@@ -74,15 +84,15 @@ export function startBoxdProcess(
 
   let confirmedExit: NativeProcessExit | undefined;
 
+  const argv =
+    input.command.kind === "argv" ? input.command.argv : ["/bin/sh", "-c", input.command.script];
+
+  const directory = independent ? jobDirectory() : undefined;
+
   const finished = native
     .run(call, () =>
       native.machines.exec(input.sandbox.id, {
-        command: withSandboxEnv(
-          input.command.kind === "argv"
-            ? input.command.argv
-            : ["/bin/sh", "-c", input.command.script],
-          input.env,
-        ),
+        command: withSandboxEnv(directory ? launchJob(directory, argv) : argv, input.env),
         cwd: input.cwd,
         env: input.env,
         encoding: "buffer",
@@ -126,15 +136,47 @@ export function startBoxdProcess(
 
   void capture?.catch(() => undefined);
 
+  // Until the command runs in its own session, dropping the call could still end it.
+  if (directory) {
+    const started = control(awaitJob(directory), ctx).then((code) => code === 0);
+
+    const settled = finished.then(
+      () => true,
+      () => true,
+    );
+
+    if (!(await Promise.race([started, settled]).catch(() => false)) && !confirmedExit) {
+      local.abort();
+      throw new AdapterError("UNAVAILABLE", "boxd process start was not confirmed");
+    }
+  }
+
   return {
     get confirmedExit() {
       return confirmedExit;
     },
+    get detachProblem() {
+      return directory || confirmedExit || local.signal.aborted
+        ? undefined
+        : new AdapterError(
+            "UNSUPPORTED",
+            "This boxd image ends a command's processes when its connection closes, so the process cannot be detached; use boxd's default image or one that runs systemd",
+          );
+    },
     outputDone,
     capture,
     wait: () => finished,
-    async terminate() {
+    async terminate(call) {
       if (confirmedExit) return { status: "not-found" as const };
+
+      if (directory)
+        return {
+          status:
+            (await control(terminateJob(directory), call)) === 0
+              ? ("requested" as const)
+              : ("not-found" as const),
+        };
+
       local.abort();
 
       return { status: "requested" as const };
@@ -143,8 +185,10 @@ export function startBoxdProcess(
       observing = false;
     },
     async detach() {
-      // Cancelling the call would kill the command, so only local observation stops.
       observing = false;
+
+      // Without its own session the command ends with the call, so there only observation stops.
+      if (directory) local.abort();
     },
   };
 }

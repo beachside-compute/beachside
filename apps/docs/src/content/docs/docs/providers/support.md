@@ -60,7 +60,7 @@ This table covers the supported providers. Vercel Sandbox, Boat, exe.dev, and Mo
 
 - A machine created from an OCI image gets its egress (`blocked` or an allowlist) a moment after it starts, so the image's own startup can briefly reach the internet. Restores and forks have their egress from the first boot.
 - Snapshots of machines with mounted disks are rejected, and restores keep the captured size.
-- Anything a command leaves in the background stops when the command returns; use `processes.start()` and `detach()` for servers.
+- Use an image that runs systemd, such as boxd's default, for servers: on other images a process ends when the connection that started it closes, and `detach()` is refused.
 - Disks survive destroy and must be deleted explicitly.
 
 **Freestyle**

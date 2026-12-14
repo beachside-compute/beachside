@@ -345,9 +345,9 @@ export class TestResources {
   }
 
   /**
-   * Starts a long-running guest program. boxd runs each command in its own PID namespace, so
-   * anything a command backgrounds ends with it; there the program is a detached process instead,
-   * which keeps running after detach.
+   * Starts a long-running guest program. On the plain image used here, boxd runs each
+   * command in its own PID namespace, so anything a command backgrounds ends with it. There the
+   * program is an attached process instead, which runs while this client stays connected.
    */
   async background(box: AdapterSandbox, command: string) {
     // boxd ends an exec's background children with it; Archil documents detached processes.
@@ -362,7 +362,7 @@ export class TestResources {
       { signal: this.signal },
     );
 
-    await job.detach();
+    if (this.client.provider !== "boxd") await job.detach();
   }
 
   async destroy(role: string) {

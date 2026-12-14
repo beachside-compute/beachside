@@ -3813,7 +3813,8 @@ async function streamExec(
       "unknown",
     );
   } finally {
-    await running.detach();
+    // The command's own outcome is already decided; a refused detach must not replace it.
+    await running.detach().catch(() => undefined);
   }
 }
 

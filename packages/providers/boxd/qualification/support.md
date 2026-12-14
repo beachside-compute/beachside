@@ -23,8 +23,12 @@ Adapter support and live validation are separate facts. **Supported** means impl
 | Directory primitives                | [Conditional · passed at fc3671e7](#boxd-directories)   |
 | OCI image builds                    | [Unsupported · not-run](#boxd-oci)                      |
 | Measured network controls           | [Conditional · not-run](#boxd-network)                  |
+| Egress allowlists                   | [Conditional · not-run](#boxd-egressAllowlist)          |
 | Cold snapshot with selected storage | [Unsupported · not-run](#boxd-storageComposition)       |
 | Snapshot roundtrip                  | [Conditional · passed at 1db711fd](#boxd-snapshots)     |
+| Native sandbox fork                 | [Conditional · not-run](#boxd-fork)                     |
+| SSH access                          | [Conditional · not-run](#boxd-ssh)                      |
+| Create-time labels                  | [Conditional · not-run](#boxd-labels)                   |
 | Volume CRUD                         | [Conditional · passed at 1db711fd](#boxd-volumes)       |
 | Mounted persistence                 | [Conditional · passed at 1db711fd](#boxd-persistence)   |
 
@@ -48,19 +52,19 @@ Native pause/wake retain filesystem, RAM, processes and sockets. Inspect/reopen 
 
 ### Protected HTTP preview
 
-Pinned routes created with `auth: "on"` and browser bot protection disabled; lookup verifies `auth` on and mints a short-lived machine-scoped `bxdm_` Bearer token (which also allows exec/file/lifecycle access on that machine).
+Pinned routes created with `auth: "on"`, which boxd's bot protection never checks; lookup verifies `auth` on and mints a short-lived machine-scoped `bxdm_` Bearer token (which also allows exec/file/lifecycle access on that machine).
 
 <a id="boxd-previewPublic"></a>
 
 ### Public HTTP preview
 
-Pinned routes created with `auth: "off"` and browser bot protection disabled; read-only lookup verifies route identity and `auth` off.
+Pinned routes created with `auth: "off"`, which boxd's bot protection never checks; read-only lookup verifies route identity and `auth` off.
 
 <a id="boxd-termination"></a>
 
 ### Local-handle process termination
 
-Terminate cancels the native exec call, which kills the command's process group.
+On images that run systemd, SIGTERM to the process group, then SIGKILL after 5 seconds; elsewhere terminate cancels the native exec call, which ends the command.
 
 <a id="boxd-renewal"></a>
 
@@ -84,7 +88,7 @@ Buffered argv and shell with `cwd`, `env` and create-time `env`; exact stdout/st
 
 ### Process streaming
 
-Sustained byte and text output streams from native exec, and detach keeps the command running unobserved. Terminals and incremental stdin are unsupported, so the shared streams-and-terminals workflow does not apply.
+Sustained byte and text output streams from native exec. On images that run systemd, detach leaves the process running on its own; elsewhere it is refused. Terminals and incremental stdin are unsupported, so the shared streams-and-terminals workflow does not apply.
 
 <a id="boxd-finiteStdin"></a>
 
@@ -116,6 +120,12 @@ OCI images boot directly; no Beachside image-build hook or retained image artifa
 
 Internet (the setup default), blocked and `{ allow }` allowlists through the native egress allowlist. A create from an OCI image applies it right after create, before hand-out; restores send it in the machine spec, in force from first boot. Peer/metadata isolation is enabled either way.
 
+<a id="boxd-egressAllowlist"></a>
+
+### Egress allowlists
+
+Hostnames, wildcards and IPv4 CIDRs via `network: { allow: [...] }`; checked live by hand.
+
 <a id="boxd-storageComposition"></a>
 
 ### Cold snapshot with selected storage
@@ -127,6 +137,24 @@ Not implemented by this adapter.
 ### Snapshot roundtrip
 
 Native memory + disk capture of a running machine without mounted disks, with a brief pause; restore pins `snapshotVersion` natively and resumes captured processes at the captured size with no mounts.
+
+<a id="boxd-fork"></a>
+
+### Native sandbox fork
+
+Native memory + filesystem fork of a running machine with independent lifecycle; checked live by hand.
+
+<a id="boxd-ssh"></a>
+
+### SSH access
+
+Native SSH access via `box.sshTarget()` using boxd's SSH gateway; fixture-tested.
+
+<a id="boxd-labels"></a>
+
+### Create-time labels
+
+Native create, restore and fork key-value labels; fixture-tested.
 
 <a id="boxd-volumes"></a>
 

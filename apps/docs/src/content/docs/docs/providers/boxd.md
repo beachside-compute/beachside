@@ -44,7 +44,8 @@ The package also exports `boxd()`, which takes credentials and config in one obj
 | `lifecycle.wakeOnRequest`       | none                                  | Only `true`: boxd always wakes a sleeping machine on a request to its preview URL.                                                                                                                                                                                                                                                           |
 | `sleep`                         | `hibernate`                           | `hibernate` writes memory to disk and bills only disk; it wakes in about 85 ms. `standby` keeps memory in RAM and bills it; it wakes almost instantly, and boxd still hibernates it 4 hours later. Applies only to an idle timer from `lifecycle.idleSeconds` or a per-create `idleSeconds`; without one, boxd's own 4-hour hibernate stays. |
 | `idle.ignoreOutbound`           | the org default                       | `true`: only inbound connections keep the machine awake, not its own outbound traffic.                                                                                                                                                                                                                                                       |
-| `preview.access`                | `public`                              | `public` pins routes with `auth: "off"` and turns off browser bot protection. `protected` pins routes with `auth: "on"`, turns off browser bot protection, and mints a short-lived machine-scoped `bxdm_` Bearer token on `preview(port)`. See [Previews](#previews).                                                                        |
+| `botProtection`                 | `on`                                  | boxd's browser check on the machine's main `<name>.boxd.sh` address: `on`, `sleep_only` or `off`. Preview URLs are never checked. See [Sleep and wake](#sleep-and-wake).                                                                                                                                                                     |
+| `preview.access`                | `public`                              | `public` pins routes with `auth: "off"`. `protected` pins routes with `auth: "on"` and mints a short-lived machine-scoped `bxdm_` Bearer token on `preview(port)`. See [Previews](#previews).                                                                                                                                                |
 | `preview.ports`                 | `[3000]`                              | 1 to 16 distinct ports to route at create and restore.                                                                                                                                                                                                                                                                                       |
 | `volumes.sizeBytes`             | 10 GiB                                | Size of each new disk, from 1 GiB to 1 TiB, subject to your quota.                                                                                                                                                                                                                                                                           |
 | `snapshots.preserve`            | `Preserve.FILESYSTEM_AND_MEMORY`      | Snapshots always keep memory. `Preserve.FILESYSTEM` is rejected at connect.                                                                                                                                                                                                                                                                  |
@@ -98,7 +99,16 @@ Copies and streamed writes without overwrite need hard links in the destination 
 
 ## Background processes
 
-boxd runs every command in its own process namespace, so anything a command leaves in the background (`nohup server &`, `setsid`, a double fork) stops when that command returns. To keep a server running, start it with `box.processes.start()` and `detach()`; it keeps running after `detach()`, even once your client closes, until it exits or the machine is destroyed. For a server that must survive restarts, use a service manager such as systemd inside the image.
+Start a server with `box.processes.start()` and call `detach()` to leave it running. On boxd's default image, and on any image that runs systemd, the process runs in its own session: it keeps running after `detach()` and after your program exits, until it ends or the machine is destroyed. It also survives sleep, because boxd keeps the machine's memory. Detaching closes the connection to boxd. Output written after that is discarded, so redirect it to a file if you need it. Plain shell backgrounding works there too, for example `nohup ./server > server.log 2>&1 &` with `box.exec()`.
+
+```ts
+const server = await box.processes.start({ command: { kind: "argv", argv: ["./server"] } });
+await server.detach();
+```
+
+On other images, such as `python:3.12-slim`, boxd gives each command its own process namespace, and everything in it stops when the command's connection closes. `nohup` and `setsid` do not help. There `detach()` rejects with `UNSUPPORTED` and changes nothing: the process keeps running only while your program stays connected.
+
+A detached process is not restarted if it crashes or the machine reboots. For that, run it as a systemd service through `box.exec()`, for example `sudo systemd-run --unit=server --property=Restart=always /home/boxd/server`; a unit made by `systemd-run` survives crashes, and an enabled unit file also survives reboots.
 
 ## Previews
 
@@ -109,6 +119,8 @@ With `preview: { access: "protected", ports: [3000] }`, configured ports are pin
 ## Sleep and wake
 
 A machine with `idleSeconds` sleeps after that long without network traffic and wakes when a request reaches its preview URL, with memory, processes and disk intact. `wakeOnRequest: true` is always accepted. By default any traffic in either direction keeps it awake; with `idle.ignoreOutbound: true` only inbound connections do. Without the setting, the org default decides, so `capabilities().idle` promises only inbound connections and `inspect()` reports the machine's own rule. CPU work alone looks idle, and cron jobs and timers do not run while the machine sleeps.
+
+Every machine also has a main address, `<name>.boxd.sh`, which crawlers find and probe within seconds. Each probe would reset the idle timer or wake the machine, so Beachside leaves [bot protection](https://docs.boxd.sh/guides/bot-protection.md) on: boxd answers requests to that address with a browser check. Preview URLs are separate subdomain routes that boxd never checks, so webhooks and API clients reach them, and a crawler that finds one can still wake the machine. Set `botProtection: "off"` only if non-browser clients must use the main address.
 
 ## SSH
 
@@ -141,7 +153,7 @@ A refused create carries a matching code and boxd's reason, for example `CAPACIT
 - Snapshots of machines with mounted disks are rejected, and restores cannot attach disks or change the captured size.
 - Image builds and image management are unsupported, and restores take no `env`. Each connection works in one region.
 - Buffered command output, stdin and file transfers are limited to 1 MiB; most filesystem operations need Python 3.
-- Background processes end with the command that started them; use `processes.start()` and `detach()` for servers.
+- On images that do not run systemd, processes end when the connection that started them closes, and `detach()` is refused.
 - Disks survive destroy and must be deleted explicitly. Closing the client destroys nothing.
 
 See the [provider research issue](https://github.com/beachside-compute/beachside/issues/41), [live test evidence](https://github.com/beachside-compute/beachside/blob/main/packages/providers/boxd/qualification/live-qualification.md) and the [boxd TypeScript SDK docs](https://docs.boxd.sh/reference/typescript-sdk).

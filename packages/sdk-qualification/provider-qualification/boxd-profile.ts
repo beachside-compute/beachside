@@ -48,9 +48,9 @@ const notes: Partial<Record<keyof typeof features, string>> = {
   finiteStdin:
     "Native byte frames (at most 64 KiB each), up to 1 MiB input followed by native half-close/EOF.",
   previewPublic:
-    'Pinned routes created with `auth: "off"` and browser bot protection disabled; read-only lookup verifies route identity and `auth` off.',
+    'Pinned routes created with `auth: "off"`, which boxd\'s bot protection never checks; read-only lookup verifies route identity and `auth` off.',
   previewProtected:
-    'Pinned routes created with `auth: "on"` and browser bot protection disabled; lookup verifies `auth` on and mints a short-lived machine-scoped `bxdm_` Bearer token (which also allows exec/file/lifecycle access on that machine).',
+    'Pinned routes created with `auth: "on"`, which boxd\'s bot protection never checks; lookup verifies `auth` on and mints a short-lived machine-scoped `bxdm_` Bearer token (which also allows exec/file/lifecycle access on that machine).',
   suspension:
     "Native pause/wake retain filesystem, RAM, processes and sockets. Inspect/reopen use metadata only; native inbound traffic may wake compute.",
   volumes:
@@ -60,8 +60,9 @@ const notes: Partial<Record<keyof typeof features, string>> = {
   snapshots:
     "Native memory + disk capture of a running machine without mounted disks, with a brief pause; restore pins `snapshotVersion` natively and resumes captured processes at the captured size with no mounts.",
   streaming:
-    "Sustained byte and text output streams from native exec, and detach keeps the command running unobserved. Terminals and incremental stdin are unsupported, so the shared streams-and-terminals workflow does not apply.",
-  termination: "Terminate cancels the native exec call, which kills the command's process group.",
+    "Sustained byte and text output streams from native exec. On images that run systemd, detach leaves the process running on its own; elsewhere it is refused. Terminals and incremental stdin are unsupported, so the shared streams-and-terminals workflow does not apply.",
+  termination:
+    "On images that run systemd, SIGTERM to the process group, then SIGKILL after 5 seconds; elsewhere terminate cancels the native exec call, which ends the command.",
   network:
     "Internet (the setup default), blocked and `{ allow }` allowlists through the native egress allowlist. A create from an OCI image applies it right after create, before hand-out; restores send it in the machine spec, in force from first boot. Peer/metadata isolation is enabled either way.",
   egressAllowlist:
