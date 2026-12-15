@@ -29,12 +29,12 @@ const base = "a".repeat(40);
 const tree = "b".repeat(40);
 const updated = "c".repeat(40);
 const commit = "d".repeat(40);
-const script = "export function label(item) { return item.name; }";
+const script = 'export function label(item) { return item == null ? "unknown" : item.name; }';
 const secret = "a private stack frame";
 
 const proposal = {
   path: "src/label.mjs",
-  before: "item.name",
+  before: 'item == null ? "unknown" : item.name',
   after: 'item?.name ?? ""',
   test: 'import test from "node:test"; import assert from "node:assert/strict"; import {label} from "../src/label.mjs"; test("absent",()=>assert.equal(label(null),""));',
 };
@@ -62,6 +62,7 @@ type Options = {
   loseAck?: boolean;
   hidden?: boolean;
   wrongSha?: boolean;
+  changedAfterWrite?: boolean;
   denied?: boolean;
   unsafe?: boolean;
   mismatch?: boolean;
@@ -110,7 +111,8 @@ function fixture(options: Options = {}) {
       proposals++;
       expect(auth).toBe("Bearer fixture-model");
       expect(init.body).not.toContain(secret);
-      expect(init.body).toContain(script);
+      const prompt = JSON.parse(String(init.body)).messages[1].content;
+      expect(JSON.parse(prompt).source).toEqual({ [proposal.path]: script });
       expect(init.body).not.toContain("fixture-repo");
       const value = options.unsafe ? { ...proposal, path: ".github/workflows/ci.yml" } : proposal;
 
@@ -163,7 +165,7 @@ function fixture(options: Options = {}) {
             draft: true,
             user: { login: config.GITHUB_LOGIN },
             head: { ref: body.head, repo, sha: options.wrongSha ? base : commit },
-            base: { ref: "main", repo, sha: base },
+            base: { ref: "main", repo, sha: options.changedAfterWrite ? updated : base },
           },
         ]);
 
@@ -204,13 +206,13 @@ function fixture(options: Options = {}) {
     throw new Error("Unexpected request");
   };
 
-  const checks: TestResult[] = options.tests ?? ["assertion-failed", "passed"];
+  const checks: TestResult[] = options.tests ?? ["assertion-failed", "passed", "passed"];
 
   const agent = investigator(config, send, async (snapshot, tests) => {
     expect(snapshot[proposal.path]).toBe(
       runs === 0 ? script : script.replace(proposal.before, proposal.after),
     );
-    expect(tests).toHaveLength(runs + 1);
+    expect(tests).toHaveLength(runs === 2 ? 2 : 1);
     expect(JSON.stringify(snapshot)).not.toContain("fixture-repo");
 
     return checks[runs++] ?? "inconclusive";
@@ -265,6 +267,7 @@ test("require a reproduced error, passing fix and unchanged base, and constrain 
     [{ tests: ["passed"] }, "not-reproduced"],
     [{ tests: ["inconclusive"] }, "not-reproduced"],
     [{ tests: ["assertion-failed", "assertion-failed"] }, "tests-failed"],
+    [{ tests: ["assertion-failed", "passed", "inconclusive"] }, "tests-failed"],
     [{ changedBase: true }, "needs-review"],
     [{ unsafe: true }, "needs-review"],
   ];
@@ -285,7 +288,7 @@ test("verify one draft after a lost response and reconcile a later retry from a 
   expect(f.models()).toBe(1);
   expect(f.writes).toEqual(["/git/trees", "/git/commits", "/git/refs", "/pulls"]);
 
-  for (const options of [{ hidden: true }, { wrongSha: true }]) {
+  for (const options of [{ hidden: true }, { wrongSha: true }, { changedAfterWrite: true }]) {
     const uncertain = fixture(options);
     expect(await uncertain.run()).toEqual({ state: "unknown" });
     expect(uncertain.writes.filter((path) => path === "/pulls")).toHaveLength(1);

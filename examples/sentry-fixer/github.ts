@@ -297,6 +297,7 @@ export async function github(
       !pr ||
       !matches(pr) ||
       pr.head.sha !== result.sha ||
+      pr.base.sha !== project.base ||
       !pr.draft ||
       pr.state !== "open" ||
       (posted && pr.number !== posted.number)

@@ -187,12 +187,11 @@ export function investigator(config: Settings, request: Transport = fetch, run =
     if ((await run(reproduction, [project.regression], signal)) !== "assertion-failed")
       return { state: "not-reproduced" };
 
+    const patched = { ...project.files, ...change };
+
     if (
-      (await run(
-        { ...project.files, ...change },
-        [...project.tests, project.regression],
-        signal,
-      )) !== "passed"
+      (await run(patched, [project.regression], signal)) !== "passed" ||
+      (await run(patched, [...project.tests, project.regression], signal)) !== "passed"
     )
       return { state: "tests-failed" };
 
