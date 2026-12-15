@@ -34,3 +34,78 @@ bun test
 ```
 
 On a fresh Ubuntu 24.04 machine with bubblewrap, Node, util-linux and coreutils installed, run `bun --no-env-file check-isolation.ts` as the intended unprivileged listener user before provisioning secrets. It checks namespace and environment separation and reproduces a synthetic regression through the real test harness.
+
+## Install on boxd
+
+Work from a reviewed copy of this directory and a clean operator shell with the Beachside CLI. Keep the files and any local adaptations in Git. Check for an existing deployment first. Use the customer's `BOXD_API_KEY` and `BOXD_ORG` on the operator machine only. Review any active profile, default setup and org overrides. There is no login step.
+
+```sh
+beachside doctor --provider boxd --offline --json
+```
+
+Check `data.credentials.status=ok`, `data.create.status=supported`, `data.capabilities.idle.wakeOnRequest=true` and `data.capabilities.lifetime`. Confirm public HTTP previews on port 3000 and internet egress for the selected image and account. Doctor may have no ingress field. Verify the [provider settings](https://beachside.run/docs/providers/boxd/) before spending money and check the actual machine afterward. Stop on missing credentials, unsupported settings, unsuitable code, or missing consent for model processing, public ingress or GitHub writes.
+
+Agree on a fresh name, region, budget and lifetime. This bounded trial expires in 20 minutes, including time asleep. For ongoing use explicitly approve `--ttl none` and check that `lifetime.unlimited` is true. The normal boxd default of 900 seconds is unsuitable. No code inside a sleeping machine renews its lifetime.
+
+```sh
+name=sentry-trial
+beachside create --provider boxd --name "$name" --network internet --ttl 20m \
+  --idle 5m --wake-on-request --no-default-setup --no-cache --no-trace --json
+beachside inspect "$name" --no-trace --json
+```
+
+Confirm the returned identity, `data.info.idleStop.value` (300 seconds, suspend, wakesOnRequest and actual activity sources), `expires` and `resources`. Stop on uncertainty. CPU-only activity can go to sleep. One investigation has a three-minute budget, shorter than this idle timer. A backlog can still be suspended. An incoming request or an operator can wake it.
+
+On a fresh default Ubuntu 24.04 boxd machine, prepare the unprivileged `boxd` account before supplying any secrets. Inspect `prepare.sh` first. It uses sudo to install Ubuntu packages, installs pinned Bun for the user, runs offline fixtures and checks actual isolation. Run this from the copied directory, using an empty staging directory outside the checkout.
+
+```sh
+stage=$(mktemp -d)
+cp delivery.ts delivery.test.ts queue.ts github.ts investigate.ts investigate.test.ts \
+  isolate.ts check-isolation.ts main.ts prepare.sh start.sh package.json bun.lock "$stage/"
+work=/home/boxd/fixer
+beachside cp -r "$stage" "$name:$work" --no-trace
+beachside exec "$name" --cwd "$work" --timeout 2m --no-trace -- sh prepare.sh
+beachside preview "$name" 3000 --no-trace --json
+```
+
+Check `data.access=public` and use that exact HTTPS `data.url`. Sentry cannot send a provider access token. Anyone can wake a public URL and incur costs. TLS routing can take time. Never copy `.env`, use sandbox-wide environment, upload the project, or snapshot the running listener.
+
+## Credentials and launch
+
+Have an authorized human configure a dedicated test integration and select a single repository. Leave delivery paused until the endpoint is ready.
+
+- Set `SENTRY_ORG`, `SENTRY_PROJECT_ID`, `SENTRY_INSTALLATION`, `SENTRY_CLIENT_SECRET` and `SENTRY_READ_TOKEN`. The default API host is `sentry.io`. Pass `--env SENTRY_HOST` for `us.sentry.io` or `de.sentry.io`. [Internal integration tokens](https://docs.sentry.io/integrations/integration-platform/internal-integration/) are org-wide within their permissions and don't expire automatically. Use a dedicated test org if that scope is too broad.
+- Set `GITHUB_REPOSITORY` to `OWNER/REPO`, `GITHUB_REPOSITORY_ID` to its numeric ID, and `GITHUB_LOGIN` to the actual publisher. Check `gh api repos/OWNER/REPO --jq '{name:.full_name,id,default_branch}'`. Use an expiring, single-repository `GITHUB_TOKEN` with contents and pull requests read/write and metadata read. Keep Actions and workflow write access off. Enforce branch protection for the publisher.
+- Choose a JSON-capable `OPENROUTER_MODEL` and an approved, spend-limited `OPENROUTER_API_KEY`. Set budget alerts and check the selected model's data policy.
+
+Provide these through the operator's secret manager as process environment. Pass only the variable names. Keep shell tracing off. A trusted machine administrator can inspect the listener's memory. boxd may persist memory during hibernation.
+
+```sh
+beachside exec "$name" --cwd "$work" --no-trace \
+  --env SENTRY_ORG --env SENTRY_PROJECT_ID --env SENTRY_INSTALLATION \
+  --env SENTRY_CLIENT_SECRET --env SENTRY_READ_TOKEN \
+  --env GITHUB_REPOSITORY --env GITHUB_REPOSITORY_ID --env GITHUB_LOGIN --env GITHUB_TOKEN \
+  --env OPENROUTER_MODEL --env OPENROUTER_API_KEY -- sh start.sh
+```
+
+Save the machine reference, listener PID and reviewed revision. The process runs after CLI disconnect with no privilege escalation, core dumps or output logs. The exclusive lock prevents a second listener in the same directory. Confirm a 204 on `GET /health` and 401 on an unsigned `POST /events`. Never follow redirects. Then configure the exact `/events` URL in Sentry. New or rotated credentials require a listener restart.
+
+## Verify and operate
+
+A receipt returns 202 even for a duplicate. Read the last 50 jobs privately on the machine (this can wake it).
+
+```sh
+beachside exec "$name" --cwd "$work" --no-trace -- ./bun --no-env-file main.ts --status
+```
+
+`verified` means the draft was confirmed at publication. `existing` means an earlier PR was found. Check its current state independently via `gh pr view NUMBER --repo OWNER/REPO --json url,isDraft,state,author,headRefName,headRefOid,baseRefName`. Match the issue, branch and incident marker. For `access-denied` check expiration and scopes. For `unconfirmed-event` check the environment, frame and timestamps. For `needs-review`, `not-reproduced` or `tests-failed` investigate manually. For `failed`, `interrupted` or `unknown` reconcile GitHub branches, commits and PRs before deciding on further work. A duplicate doesn't rerun a completed or failed investigation.
+
+**Separately authorized live test.** Obtain approval for a test Sentry org, one test repo with no sensitive data or privileged automation, provider spend, source disclosure and a draft PR. Pick a small reproducible bug with a deterministic assertion failure in that test project. Allow time for two idle windows. Close the CLI, observe suspend via inspect, then send one controlled error tagged `production` with an in-repo source path. Record the wake, HTTP latency, event identity and time to one verified draft. Redeliver the same signed occurrence. Check the ledger and GitHub for exactly one draft, then check for suspend again without polling the preview. Record human interventions and actual costs. A wake can exceed Sentry's timeout. Separate model and GitHub fixtures from real results.
+
+**Recovery and updates.** Keep the default deployment single-process. After a crash there is no automatic restart. With no new traffic an external operator must wake the VM, check its identity and restart the app with fresh credentials. An HTTP wake alone cannot resurrect a dead process. For updates, pause the sender, drain work, confirm the recorded PID still belongs to this directory's listener and send it TERM. Preserve `jobs.sqlite` and any WAL files together. Test reviewed changes in a fresh directory without secrets. Move the stopped ledger only with an unchanged mapping and compatible schema. Start once, check health and reconcile missed issues before resuming. If the machine expires, the local ledger is lost. Replace the machine, update Sentry once, reconcile GitHub and request redelivery of missed events where available. Direct delivery has no durable external inbox.
+
+**Rotation and removal.** Revoke compromised access at the issuer immediately. For planned rotation replace each token before expiry, stop the old listener, relaunch and verify, then revoke the old value. Coordinate client-secret replacement with the sender. A future workload grant would need per-project reads, repository and model restrictions, renewal by an authenticated workload on wake and immediate revocation. Webhook signing never grants those rights. Keep org issuer keys outside the app.
+
+To uninstall, disable the subscription, drain and inspect jobs, revoke dedicated tokens and client access, retain required records under the customer's policy and confirm the machine still belongs to this install. With permission to discard its disk, run `beachside rm "$name" --no-trace --json` and check `destroyed` and retained resources. On ambiguous results inspect first. Never delete shared credentials or auto-close PRs.
+
+**Cost.** At [boxd list rates](https://boxd.sh/pricing), five minutes of fully active 1 vCPU and 4 GiB cost about €0.00725 plus disk and model usage. At 20 GiB written, hibernation costs about €0.0016 per hour. Check actual machine size, retention, activity and model billing.
