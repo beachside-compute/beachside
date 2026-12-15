@@ -3,6 +3,7 @@ import { identity } from "./delivery";
 import { destination } from "./inbox";
 import {
   initial,
+  diagnoseRegression,
   machine,
   owner,
   pilot,
@@ -114,7 +115,7 @@ test("refuse unsafe addresses, unproven routes, reused keys, unauthorized change
       cloud.connect(owner, initial, first.key, async () => Response.redirect(replacement.url)),
     ).rejects.toThrow("unverified");
     await cloud.connect(owner, initial, first.key, first.handle);
-    expect((await cloud.ingest(upstream("wrong"))).status).toBe(401);
+    expect((await cloud.ingest(upstream({ secret: "wrong" }))).status).toBe(401);
     expect(cloud.inspect(developer).delivery).toBe("empty");
     cloud.pause(owner, true);
     expect((await cloud.ingest(upstream())).status).toBe(202);
@@ -178,6 +179,21 @@ test("a late response from a revoked destination cannot acknowledge the new rout
     old.db.close();
     next.db.close();
   }
+});
+
+test("an accepted regression whose baseline passes needs investigation, not delivery replay", async () => {
+  const result = await diagnoseRegression();
+  const id = identity({ ...event, kind: "regressed" });
+  expect(id).not.toBe(identity(event));
+  expect(result.cloud).toMatchObject({
+    event: id,
+    delivery: "accepted",
+    outcome: "unknown",
+    attempts: [{ result: 202 }],
+  });
+  expect(result.job).toEqual({ id, state: "not-reproduced" });
+  expect(result.modelCalls).toBe(1);
+  expect(result.writes).toBe(0);
 });
 
 test("separate failed investigation from exhausted transport and expire even paused receipts", async () => {

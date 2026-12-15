@@ -65,15 +65,16 @@ export function signed(target: Destination, key: Buffer, now: number, incident?:
   return { request, proof };
 }
 
-export function upstream(secret = "fixture-signature") {
+export function upstream({ secret = "fixture-signature", regression = false } = {}) {
   const body = JSON.stringify({
-    action: "created",
+    action: regression ? "unresolved" : "created",
     installation: { uuid: source.installation },
     data: {
       issue: {
         id: event.issue,
         project: { id: event.project },
         status: "unresolved",
+        substatus: regression ? "regressed" : "new",
         issueCategory: "error",
         firstSeen: event.observed,
         lastSeen: event.observed,
@@ -301,4 +302,30 @@ export async function recover() {
   }
 }
 
-if (import.meta.main) console.log(JSON.stringify(await recover(), null, 2));
+export async function diagnoseRegression() {
+  const cloud = pilot();
+  const app = machine(initial, cloud.now);
+  const upstreams = fixture({ tests: ["passed"] });
+
+  try {
+    await cloud.connect(owner, initial, app.key, app.handle);
+    await cloud.ingest(upstream({ regression: true }));
+    await cloud.send();
+    await app.work.drain(upstreams.investigate, upstreams.lookup);
+
+    return {
+      simulation: true,
+      cloud: cloud.inspect(owner),
+      job: app.db.query("SELECT id, state FROM jobs").get(),
+      modelCalls: upstreams.models(),
+      writes: upstreams.writes.length,
+    };
+  } finally {
+    app.db.close();
+  }
+}
+
+if (import.meta.main) {
+  const run = process.argv[2] === "--regression" ? diagnoseRegression : recover;
+  console.log(JSON.stringify(await run(), null, 2));
+}
