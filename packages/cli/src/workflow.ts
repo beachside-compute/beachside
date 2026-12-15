@@ -15,12 +15,13 @@ const repositoryName = z
   .refine((name) => !/\/\.{1,2}$/.test(name));
 
 const integrationId = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const githubId = z.string().regex(/^[1-9]\d*$/);
 const audience = z.string().regex(/^[!-~]{1,256}$/);
 
 const policy = z.object({
   repository: repositoryName,
-  repositoryId: z.string().optional(),
-  repositoryOwnerId: z.string().optional(),
+  repositoryId: githubId.optional(),
+  repositoryOwnerId: githubId.optional(),
   ref: z.string().min(1),
   workflowRef: z.string().min(1),
   jobWorkflowRef: z.string().optional(),
@@ -30,10 +31,7 @@ const policy = z.object({
   allRepositories: z.boolean().optional(),
 });
 
-const brokerPolicy = policy.extend({
-  repositoryId: z.string().regex(/^[1-9]\d*$/),
-  repositoryOwnerId: z.string().regex(/^[1-9]\d*$/),
-});
+const brokerPolicy = policy.required({ repositoryId: true, repositoryOwnerId: true });
 
 const installation = z.object({
   installationId: z.int().positive(),
@@ -163,6 +161,13 @@ async function hosted(session: Session, repository: string) {
       "use a self-hosted broker with --broker <name> and its admin key",
     );
 
+  if (etag && trust.workflows.some((rule) => !rule.repositoryId || !rule.repositoryOwnerId))
+    throw new CliError(
+      "UNAVAILABLE",
+      "Cloud did not identify every repository in the versioned workflow listing",
+      "check the selected Cloud deployment before creating trust",
+    );
+
   const [owner] = repository.toLowerCase().split("/");
 
   const githubIds = github.installations.flatMap((app) => {
@@ -243,7 +248,7 @@ async function hosted(session: Session, repository: string) {
           "inspect this repository's connections and workflow trust again",
         );
 
-      const result = await parseBody(response, policy);
+      const result = await parseBody(response, etag ? brokerPolicy : policy);
 
       if (response.status !== 201 || !result.success || !samePolicy(result.data, workflow))
         throw unknownWrite(workflow);

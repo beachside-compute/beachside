@@ -380,6 +380,18 @@ test("pin an offered workflow ETag through preview and reject a race or downgrad
   expect(conditions).toEqual([tag]);
 });
 
+test("require repository identity on versioned Cloud rules and creation receipts", async () => {
+  const path = `${base}/workflows`;
+  replies.set(path, () => Response.json(trust, { headers: { etag: tag } }));
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  replies.set(path, () => Response.json({ ...trust, workflows: [] }, { headers: { etag: tag } }));
+  const preview = await cli(args);
+  reply(`POST ${path}`, { ...rule, repositoryId: "314" }, 201);
+  const result = await cli([...args, "--apply", preview.data.planId]);
+  expect(result.error).toMatchObject({ code: "OUTCOME_UNKNOWN", retryable: false });
+  expect(conditions).toEqual([tag]);
+});
+
 test("match the broker's case-sensitive workflow path and use Cloud's own audience", async () => {
   const renamed = args.map((arg) => (arg === "pr-review.yml" ? "PR-review.yml" : arg));
   expect((await cli(renamed)).data.action).toBe("create");
