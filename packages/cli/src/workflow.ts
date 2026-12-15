@@ -1,0 +1,244 @@
+import { createCredentialBrokerAdmin, CredentialBrokerError } from "@beachside/credential-client";
+import { z } from "zod";
+import { brokerTarget } from "./broker";
+import { fetchMe, signedIn, signInHint } from "./cloud-auth";
+import { callCloud, parseBody } from "./cloud-http";
+import type { Flags } from "./commands";
+import { CliError, usage } from "./output";
+import type { Session } from "./session";
+
+const repositoryName = z
+  .string()
+  .regex(/^[a-zA-Z0-9-]+\/[\w.-]+$/)
+  .refine((name) => !/\/\.{1,2}$/.test(name));
+
+const integrationId = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const audience = z.string().regex(/^[!-~]{1,256}$/);
+
+const policy = z.object({
+  repository: repositoryName,
+  repositoryId: z.string().optional(),
+  repositoryOwnerId: z.string().optional(),
+  ref: z.string().min(1),
+  workflowRef: z.string().min(1),
+  jobWorkflowRef: z.string().optional(),
+  event: z.string().min(1),
+  integrations: z.array(integrationId),
+  githubAccess: z.enum(["read-only", "pr-review", "write"]).optional(),
+  allRepositories: z.boolean().optional(),
+});
+
+const installation = z.object({
+  installationId: z.int().positive(),
+  accountLogin: z.string(),
+  suspended: z.boolean(),
+  integrationId: integrationId.nullable(),
+  repositorySelection: z.enum(["all", "selected"]),
+  repositories: z.array(z.string()),
+  permissions: z.object({ contents: z.string().optional(), pull_requests: z.string().optional() }),
+});
+
+const brokerOrigin = z
+  .url({ protocol: /^https$/ })
+  .refine((value) => new URL(value).origin === value.replace(/\/$/, ""))
+  .transform((value) => new URL(value).origin);
+
+const brokerStatus = z.object({ status: z.string(), url: brokerOrigin.nullable() });
+const connection = z.object({ id: integrationId, kind: z.string(), enabled: z.boolean() });
+
+function matchingPolicies(repository: string, policies: z.infer<typeof policy>[]) {
+  return policies.filter((rule) => rule.repository.toLowerCase() === repository.toLowerCase());
+}
+
+async function hosted(session: Session, repository: string) {
+  if (session.ctx.env.BEACHSIDE_TOKEN?.trim())
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "Workflow management needs a personal Beachside Cloud sign-in",
+      "unset BEACHSIDE_TOKEN and run `beachside login`",
+    );
+
+  const { url, token, config } = await signedIn(session);
+
+  if (/^(bst|bsw|bsi)_/.test(token))
+    throw new CliError("UNAUTHENTICATED", "A machine token cannot manage workflows", signInHint);
+
+  const me = await fetchMe(session, url, token);
+  const org = me.orgs.find((entry) => entry.id === config.org);
+
+  if (!org)
+    throw new CliError(
+      "NOT_FOUND",
+      "The selected org is missing or you are no longer a member",
+      "choose an org with `beachside org use <slug>`",
+    );
+
+  const { id, slug, role } = org;
+  const path = `/api/orgs/${encodeURIComponent(id)}`;
+
+  async function get<T>(route: string, schema: z.ZodType<T>): Promise<T> {
+    const response = await callCloud(session, url, `${path}/${route}`, {
+      token,
+      timeoutMs: 15_000,
+    });
+
+    if (response.status === 401)
+      throw new CliError("UNAUTHENTICATED", "Your Cloud sign-in has expired", signInHint);
+
+    if (response.status === 403)
+      throw new CliError(
+        "FORBIDDEN",
+        "Cloud denied access to this org's workflow settings",
+        "check your org and role with `beachside whoami`",
+      );
+
+    const parsed = await parseBody(response, schema);
+
+    if (!response.ok || !parsed.success)
+      throw new CliError(
+        "UNAVAILABLE",
+        `Could not verify ${route} for the selected org (HTTP ${response.status})`,
+        "check the org and its broker on the Credentials page",
+      );
+
+    return parsed.data;
+  }
+
+  const orgId = z.literal(id);
+  const managed = z.boolean();
+
+  const [broker, keys, github, trust] = await Promise.all([
+    get("broker", brokerStatus),
+    get("integrations", z.object({ orgId, managed, integrations: z.array(connection) })),
+    get(
+      "github",
+      z.object({ orgId, available: z.boolean(), installations: z.array(installation) }),
+    ),
+    get("workflows", z.object({ orgId, managed, audience, workflows: z.array(policy) })),
+  ]);
+
+  if (broker.status !== "active" || !broker.url)
+    throw new CliError(
+      "UNAVAILABLE",
+      "The org's broker is not active or returned an invalid origin",
+      "check the broker on the Credentials page",
+    );
+
+  if (!keys.managed || !trust.managed)
+    throw new CliError(
+      "FORBIDDEN",
+      "Cloud cannot manage this broker",
+      "use a self-hosted broker with --broker <name> and its admin key",
+    );
+
+  const [owner] = repository.toLowerCase().split("/");
+
+  const githubIds = github.installations.flatMap((app) => {
+    const covers =
+      app.repositorySelection === "all" ||
+      app.repositories.some((name) => name.toLowerCase() === repository.toLowerCase());
+
+    return github.available &&
+      !app.suspended &&
+      app.accountLogin.toLowerCase() === owner &&
+      covers &&
+      app.integrationId === `github-${app.installationId}` &&
+      (app.permissions.contents === "read" || app.permissions.contents === "write") &&
+      app.permissions.pull_requests === "write"
+      ? [app.integrationId]
+      : [];
+  });
+
+  return {
+    repository,
+    org: { id, slug, role },
+    broker: { kind: "cloud" as const, url: broker.url, audience: trust.audience },
+    github: githubIds,
+    integrations: keys.integrations.flatMap(({ id, kind, enabled }) =>
+      enabled && kind !== "github" ? [{ id, kind }] : [],
+    ),
+    workflows: matchingPolicies(repository, trust.workflows),
+  };
+}
+
+async function inspect(session: Session, repository: string, chosen?: string) {
+  const target = await brokerTarget(session, chosen);
+
+  if (target.kind === "cloud") return hosted(session, repository);
+
+  const apiKey = await target.adminKey();
+
+  if (!apiKey)
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "Inspecting self-hosted workflow trust needs a broker admin key",
+      "configure its admin key on the operator machine or ask the broker administrator",
+    );
+
+  try {
+    const admin = createCredentialBrokerAdmin({ url: target.url, apiKey });
+    const options = { signal: session.ctx.signal };
+
+    const [keys, trust] = await Promise.all([
+      admin.integrations.list(options),
+      admin.workflows.list(options),
+    ]);
+
+    const parsed = z
+      .object({ audience: audience.nullable(), workflows: z.array(policy) })
+      .safeParse(trust);
+
+    if (!parsed.success)
+      throw new CliError("UNAVAILABLE", "The broker returned invalid workflow settings");
+
+    const usable = keys.filter((key) => key.enabled && key.issuable !== false);
+
+    return {
+      repository,
+      org: null,
+      broker: {
+        kind: "self-hosted" as const,
+        url: new URL(target.url).origin,
+        audience: parsed.data.audience,
+        source: trust.source,
+      },
+      github: usable.flatMap(({ id, kind }) => (kind === "github" ? [id] : [])),
+      integrations: usable.flatMap(({ id, kind }) => (kind !== "github" ? [{ id, kind }] : [])),
+      workflows: matchingPolicies(repository, parsed.data.workflows),
+    };
+  } catch (cause) {
+    if (!(cause instanceof CredentialBrokerError)) throw cause;
+
+    throw new CliError(
+      cause.code,
+      "Could not read the selected broker's workflow settings",
+      "check the broker URL, admin key and workflow support",
+    );
+  }
+}
+
+export async function workflowCommand(session: Session, flags: Flags): Promise<number> {
+  const [action, name, ...rest] = flags.positionals;
+  const repository = repositoryName.safeParse(name);
+
+  if (action !== "inspect" || !repository.success || rest.length)
+    throw usage("Use `beachside workflow inspect <owner/repo>`");
+
+  const data = await inspect(session, repository.data, flags.string("broker"));
+
+  session.ctx.out.success(
+    data,
+    [
+      `${data.repository} on ${data.broker.url}`,
+      data.org ? `Org: ${data.org.slug} (${data.org.role})` : "Self-hosted broker",
+      `Audience: ${data.broker.audience ?? "not configured"}`,
+      `GitHub: ${data.github.join(", ") || "no review connection"}`,
+      `Integrations: ${data.integrations.map((entry) => `${entry.id} (${entry.kind})`).join(", ") || "none"}`,
+      ...data.workflows.map(
+        (rule) => `${rule.workflowRef} (${rule.event}): ${rule.integrations.join(", ")}`,
+      ),
+    ].join("\n"),
+  );
+
+  return 0;
+}
