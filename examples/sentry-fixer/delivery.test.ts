@@ -1,0 +1,187 @@
+import { Database } from "bun:sqlite";
+import { expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { identity, maxBytes, receiver, sentry, type Incident } from "./delivery";
+import { AccessDenied, queue, type Investigation, type Lookup } from "./queue";
+
+const source = {
+  installation: "48deda3f-f57a-452b-a313-620cd02e50a4",
+  project: "1123",
+  repositoryId: "314",
+  environment: "production" as const,
+};
+
+const secret = "fixture-value";
+const privateDetail = "private customer detail";
+const firstSeen = "2026-12-08T12:20:00.123000+00:00";
+const lastSeen = "2026-12-14T14:21:00.999000+00:00";
+
+const issue = {
+  title: privateDetail,
+  id: "413",
+  project: { id: source.project },
+  firstSeen,
+  lastSeen,
+  status: "unresolved",
+  substatus: "new",
+  issueCategory: "error",
+};
+
+const payload = {
+  installation: { uuid: source.installation },
+  data: { issue },
+  action: "created",
+};
+
+const verify = sentry(source, secret);
+
+function send(body = JSON.stringify(payload), key = secret, resource = "issue") {
+  return new Request("https://receiver.invalid/events", {
+    method: "POST",
+    body,
+    headers: {
+      "sentry-hook-signature": createHmac("sha256", key).update(body).digest("hex"),
+      "sentry-hook-resource": resource,
+    },
+  });
+}
+
+const lookup: Lookup = async () => ({ state: "unknown" });
+const noWrite: Investigation = async () => ({ state: "needs-review" });
+
+test("check the raw body before parsing and return success only after a durable insert", async () => {
+  const jobs: Incident[] = [];
+  const handle = receiver(verify, (job) => jobs.push(job));
+  const invalid = send("broken", "different");
+
+  expect((await handle(invalid)).status).toBe(401);
+  expect((await handle(send("broken"))).status).toBe(400);
+  const tampered = new Request(send(), { method: "POST", body: JSON.stringify(payload, null, 2) });
+  expect((await handle(tampered)).status).toBe(401);
+  expect((await handle(send("x".repeat(maxBytes + 1)))).status).toBe(413);
+  expect(jobs).toEqual([]);
+
+  const fail = receiver(verify, () => {
+    throw new Error(privateDetail);
+  });
+
+  const unavailable = await fail(send());
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.text()).toBe("");
+  expect((await handle(send(JSON.stringify(payload, null, 2)))).status).toBe(202);
+  expect(jobs).toEqual([
+    { ...source, kind: "created", issue: "413", observed: "2026-12-08T12:20:00.123Z" },
+  ]);
+  expect(JSON.stringify(jobs)).not.toContain(privateDetail);
+});
+
+test("only route errors from the configured installation and project, with a distinct regression identity", async () => {
+  const db = new Database(":memory:");
+  const work = queue(db, source);
+  const handle = receiver(verify, work.accept);
+
+  for (const ignored of [
+    { ...payload, action: "assigned" },
+    { ...payload, action: "resolved" },
+    { ...payload, action: "archived" },
+    { ...payload, action: "unresolved", data: { issue: { ...issue, substatus: "escalating" } } },
+    { ...payload, installation: { uuid: crypto.randomUUID() } },
+    { ...payload, data: { issue: { ...issue, project: { id: "99" } } } },
+    { ...payload, data: { issue: { ...issue, issueCategory: "outage" } } },
+  ])
+    expect((await handle(send(JSON.stringify(ignored)))).status).toBe(204);
+  expect((await handle(send(undefined, secret, "comment"))).status).toBe(204);
+
+  const regression = JSON.stringify({
+    ...payload,
+    action: "unresolved",
+    data: { issue: { ...issue, substatus: "regressed" } },
+  });
+
+  for (const body of [
+    JSON.stringify(payload),
+    regression,
+    regression,
+    JSON.stringify(payload),
+    regression.replace(lastSeen, "2026-12-15T12:34:56Z"),
+  ])
+    expect((await handle(send(body))).status).toBe(202);
+
+  const calls: Incident[] = [];
+  await work.drain(async (event) => {
+    calls.push(event);
+
+    return { state: "needs-review" };
+  }, lookup);
+  expect(calls.map((item) => item.kind)).toEqual(["created", "regressed", "regressed"]);
+  expect(new Set(calls.map(identity)).size).toBe(3);
+  db.close();
+});
+
+test("restart after acknowledgement and process overlapping arrivals one at a time", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "fixer-"));
+  const path = join(tmp, "jobs.sqlite");
+  const db = new Database(path);
+
+  try {
+    const accept = receiver(verify, queue(db, source).accept);
+    expect((await accept(send())).status).toBe(202);
+    db.close();
+    const restarted = new Database(path);
+
+    try {
+      const work = queue(restarted, source);
+      const gate = Promise.withResolvers<void>();
+      const calls: string[] = [];
+
+      const first = work.drain(async (event) => {
+        calls.push(event.issue);
+        await gate.promise;
+
+        if (calls.length === 1) throw new AccessDenied();
+
+        return { state: "not-reproduced" };
+      }, lookup);
+
+      await receiver(
+        verify,
+        work.accept,
+      )(send(JSON.stringify({ ...payload, data: { issue: { ...issue, id: "555" } } })));
+      await work.drain(noWrite, lookup);
+      expect(calls).toEqual(["413"]);
+      gate.resolve();
+      await first;
+      expect(calls).toEqual(["413", "555"]);
+      expect(restarted.query("SELECT state FROM jobs ORDER BY rowid").all()).toEqual([
+        { state: "access-denied" },
+        { state: "not-reproduced" },
+      ]);
+      expect(JSON.stringify(restarted.query("SELECT * FROM jobs").all())).not.toContain(
+        privateDetail,
+      );
+    } finally {
+      restarted.close();
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a crash during publication permits only a read-back, never a second mutation", async () => {
+  const db = new Database(":memory:");
+  await receiver(verify, queue(db, source).accept)(send());
+  db.exec("UPDATE jobs SET state = 'publishing'");
+  const work = queue(db, source);
+  let started = 0;
+  await work.drain(async () => {
+    started++;
+
+    return { state: "needs-review" };
+  }, lookup);
+  expect(started).toBe(0);
+  expect(db.query("SELECT state FROM jobs").get()).toEqual({ state: "unknown" });
+  db.close();
+});
