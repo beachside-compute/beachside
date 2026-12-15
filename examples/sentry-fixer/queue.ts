@@ -28,9 +28,15 @@ export function queue(db: Database, source: Mapping) {
       url TEXT,
       updated INTEGER NOT NULL
     );
-    UPDATE jobs SET state = 'interrupted' WHERE state = 'investigating';
-    UPDATE jobs SET state = 'checking' WHERE state = 'publishing';
   `);
+
+  function recoverAfterRestart() {
+    if (running) throw new Error("Recovery requires an idle worker");
+    db.exec(`
+      UPDATE jobs SET state = 'interrupted' WHERE state = 'investigating';
+      UPDATE jobs SET state = 'checking' WHERE state = 'publishing';
+    `);
+  }
 
   const insert = db.query(
     "INSERT INTO jobs (id, payload, state, updated) VALUES (?, ?, 'queued', ?) ON CONFLICT(id) DO NOTHING",
@@ -104,5 +110,5 @@ export function queue(db: Database, source: Mapping) {
     }
   }
 
-  return { accept, drain };
+  return { accept, drain, recoverAfterRestart };
 }

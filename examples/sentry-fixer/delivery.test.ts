@@ -62,6 +62,22 @@ test("check the raw body before parsing and return success only after a durable 
   const tampered = new Request(send(), { method: "POST", body: JSON.stringify(payload, null, 2) });
   expect((await handle(tampered)).status).toBe(401);
   expect((await handle(send("x".repeat(maxBytes + 1)))).status).toBe(413);
+  const oversized = send();
+  oversized.headers.set("content-length", String(maxBytes + 1));
+  expect((await handle(oversized)).status).toBe(413);
+  expect(oversized.bodyUsed).toBe(false);
+
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(maxBytes));
+      controller.enqueue(new Uint8Array(1));
+    },
+  });
+
+  expect(
+    (await handle(new Request("https://receiver.invalid/events", { method: "POST", body: stream })))
+      .status,
+  ).toBe(413);
   expect(jobs).toEqual([]);
 
   const fail = receiver(verify, () => {
@@ -170,18 +186,46 @@ test("restart after acknowledgement and process overlapping arrivals one at a ti
   }
 });
 
-test("a crash during publication permits only a read-back, never a second mutation", async () => {
+test("recover real checkpoints by reading GitHub only after publication began", async () => {
   const db = new Database(":memory:");
-  await receiver(verify, queue(db, source).accept)(send());
-  db.exec("UPDATE jobs SET state = 'publishing'");
   const work = queue(db, source);
-  let started = 0;
-  await work.drain(async () => {
-    started++;
+  const accept = receiver(verify, work.accept);
+  await accept(send());
+  const snapshots: Buffer[] = [];
+  let attempts = 0;
 
-    return { state: "needs-review" };
+  await work.drain(async (_, beforePublish) => {
+    snapshots.push(db.serialize());
+    beforePublish();
+    attempts++;
+    queue(db, source);
+    snapshots.push(db.serialize());
+    beforePublish();
+    attempts++;
+    throw new Error("Unexpected repeated attempt");
   }, lookup);
-  expect(started).toBe(0);
+  await accept(send());
+  await work.drain(noWrite, lookup);
+  expect(attempts).toBe(1);
   expect(db.query("SELECT state FROM jobs").get()).toEqual({ state: "unknown" });
   db.close();
+
+  let reads = 0;
+
+  for (const [index, snapshot] of snapshots.entries()) {
+    const copy = Database.deserialize(snapshot);
+    const restarted = queue(copy, source);
+    restarted.recoverAfterRestart();
+    await restarted.drain(noWrite, async () => {
+      reads++;
+
+      return { state: "unknown" };
+    });
+    expect(copy.query("SELECT state FROM jobs").get()).toEqual({
+      state: index === 0 ? "interrupted" : "unknown",
+    });
+    copy.close();
+  }
+
+  expect(reads).toBe(1);
 });

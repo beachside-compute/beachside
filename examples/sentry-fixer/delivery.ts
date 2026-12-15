@@ -94,6 +94,37 @@ export function sentry(source: Mapping, secret: string) {
 
 export type Verify = ReturnType<typeof sentry>;
 
+async function readBounded(request: Request) {
+  const length = request.headers.get("content-length");
+
+  if (length && (!/^\d+$/.test(length) || Number(length) > maxBytes)) return null;
+
+  if (!request.body) return new Uint8Array();
+
+  const reader = request.body.getReader();
+  const raw = new Uint8Array(maxBytes);
+  let size = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) return raw.subarray(0, size);
+
+      if (size + value.byteLength > maxBytes) {
+        await reader.cancel();
+
+        return null;
+      }
+
+      raw.set(value, size);
+      size += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export function receiver(verify: Verify, accept: (event: Incident) => void) {
   return async (request: Request) => {
     const path = new URL(request.url).pathname;
@@ -103,9 +134,9 @@ export function receiver(verify: Verify, accept: (event: Incident) => void) {
     if (path !== "/events" || request.method !== "POST") return new Response(null, { status: 404 });
 
     try {
-      const raw = new Uint8Array(await request.arrayBuffer());
+      const raw = await readBounded(request);
 
-      if (raw.length > maxBytes) return new Response(null, { status: 413 });
+      if (!raw) return new Response(null, { status: 413 });
 
       const result = verify(request.headers, raw);
 
