@@ -22,6 +22,7 @@ Read the following upstream files from one reviewed revision. Run these commands
 ```sh
 set -eu
 recipe=$(mktemp -d)
+printf 'Recipe directory %s\n' "$recipe"
 upstream=repos/beachside-compute/beachside
 rev=$(gh api --hostname github.com "$upstream/commits/main" --jq .sha)
 printf 'Recipe revision %s\n' "$rev"
@@ -31,15 +32,15 @@ for file in README.md workflow.yml main.ts review.ts sandbox.ts review.test.ts p
 done
 ```
 
-Review the code, dependency pins and README before running it. Run `(cd "$recipe" && bun install --frozen-lockfile --ignore-scripts && bun test)`. Then from the consumer run `bun --no-env-file "$recipe/preflight.ts"` with the same broker choice. This only reads connection and secret metadata.
+Review the code, dependency pins and README before running it. In a new shell assign `recipe` to the printed absolute directory first. Run `(cd "${recipe:?}" && bun install --frozen-lockfile --ignore-scripts && bun test)`. Then from the consumer run `bun --no-env-file "${recipe:?}/preflight.ts"` with the same broker choice. This only reads connection and secret metadata.
 
-- `github_unavailable` or `openrouter_unavailable` means check repository coverage, installation permissions and enabled integrations. Select by kind. For `*_ambiguous` use an existing choice or ask which ID to use. Pass `--github ID` or `--openrouter ID` to the check. Never guess from a conventional name.
+- For `github_unavailable` or `openrouter_unavailable` compare any supplied ID with the inspected candidates, then check repository coverage, installation permissions and enabled integrations. Select by kind. For `*_ambiguous` use an existing choice or ask which ID to use. Pass `--github ID` or `--openrouter ID` to the check. Never guess from a conventional name.
 - `freestyle_secret_missing` means the operator needs to supply `FREESTYLE_API_KEY` directly in Actions. For `freestyle_secret_unverified` have an authorized operator confirm repository or shared org availability. Metadata doesn't prove the key works. Local profiles don't establish Actions access.
 - Preview `beachside workflow trust OWNER/REPO pr-review.yml --event pull_request_target --integration GITHUB_ID --integration ROUTER_ID --github-access pr-review --json` with actual IDs. Use the actual filename for an existing install. For an unconfigured self-hosted audience agree on `--audience VALUE` with the administrator. Check repository, default branch, two IDs, org, broker and all warnings. Disclose **issues write** in addition to PR write and contents/metadata read. Explain model data sharing and any move to runtime policy. Stop on conflicts. A missing rule needs developer or owner access in Cloud.
 
 Compare the preview with `gh api --hostname github.com repos/OWNER/REPO --jq '{name:.full_name,repo:.id,owner:.owner.id,branch:.default_branch}'`. For the hosted App, check `gh api --hostname github.com apps/beachside-compute --jq .slug`. Its login is the App slug followed by `[bot]`. For a self-hosted token use its confirmed account.
 
-Copy only the files listed in the consumer README to their specified locations. Replace the four workflow placeholders with the verified broker origin, audience and IDs. Quote literal YAML values safely. Keep credentials in Actions or the broker, the provider key on the runner and PR code in the sandbox. Keep the exact head checks, trusted default-branch checkout, eligibility filters and bounded cleanup. Check the Git diff and run the copied tests as described in the README.
+Copy only the files listed in the consumer README to their specified locations. Replace the four workflow placeholders with the verified broker origin, audience and IDs. Set `REVIEW_LOGIN` to the confirmed account and `REVIEW_MODEL` to the agreed OpenRouter model. Quote literal YAML values safely. Keep credentials in Actions or the broker, the provider key on the runner and PR code in the sandbox. Keep the exact head checks, trusted default-branch checkout, eligibility filters and bounded cleanup. Check the Git diff and run the copied tests as described in the README.
 
 Follow normal branch protections. Report the setup PR and wait for merge before enabling new trust. Do not merge it yourself. Once merged, verify the default-branch files and repeat the preview. Reuse `unchanged`. Only with the operator's authorization for this exact scope, repeat `create` with `--apply PLAN_ID`. Record the `created` receipt with the setup change for later removal. Recheck the rule. Don't rerun an unknown write.
 

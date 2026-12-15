@@ -46,9 +46,9 @@ Install [the recipe skill](https://github.com/beachside-compute/beachside/blob/m
 
 Agents can read every Beachside documentation page as Markdown. [`/llms.txt`](https://beachside.run/llms.txt) lists every page, and each page is available with `.md` in place of its trailing slash (for example `https://beachside.run/docs/agents/skills.md`).
 
-## What the skills do not do
+## Credentials and cleanup
 
-Beachside skills never store credentials. The SDK skill reads keys from environment variables. The CLI skill uses your configured profiles and secret references. The recipe skill checks for existing access and leaves secret entry to you. Live sandboxes cost money. Check cleanup and investigate unknown outcomes before repeating an operation.
+Beachside skills never store credentials. The SDK skill reads keys from environment variables. The CLI skill uses your configured profiles and secret references. The recipe skill checks for existing access and leaves secret entry to you. Live sandboxes cost money. Verify that temporary machines were destroyed and investigate unknown outcomes before repeating an operation.
 
 ## Contributor and self-hosting skills
 
