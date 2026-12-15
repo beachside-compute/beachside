@@ -56,14 +56,7 @@ function workflowTag(response: Response) {
 
   if (tag === null) return;
 
-  if (!/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag))
-    throw new CliError(
-      "UNAVAILABLE",
-      "The deployment returned an unusable workflow version",
-      "check the broker and Cloud versions before creating trust",
-    );
-
-  return tag;
+  return /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag) ? tag : null;
 }
 
 function matchingPolicies(repository: string, policies: z.infer<typeof policy>[]) {
@@ -95,7 +88,7 @@ async function hosted(session: Session, repository: string) {
 
   const { id, slug, role } = org;
   const path = `/api/orgs/${encodeURIComponent(id)}`;
-  let etag: string | undefined;
+  let etag: string | null | undefined;
 
   async function get<T>(route: string, schema: z.ZodType<T>): Promise<T> {
     const response = await callCloud(session, url, `${path}/${route}`, {
@@ -144,7 +137,16 @@ async function hosted(session: Session, repository: string) {
       "github",
       z.object({ orgId, available: z.boolean(), installations: z.array(installation) }),
     ),
-    get("workflows", z.object({ orgId, managed, audience, workflows: z.array(policy) })),
+    get(
+      "workflows",
+      z.object({
+        orgId,
+        managed,
+        audience,
+        workflows: z.array(policy),
+        supportsCreateFor: z.boolean().optional(),
+      }),
+    ),
   ]);
 
   if (broker.status !== "active" || !broker.url)
@@ -161,13 +163,7 @@ async function hosted(session: Session, repository: string) {
       "use a self-hosted broker with --broker <name> and its admin key",
     );
 
-  if (etag && trust.workflows.some((rule) => !rule.repositoryId || !rule.repositoryOwnerId))
-    throw new CliError(
-      "UNAVAILABLE",
-      "Cloud did not identify every repository in the versioned workflow listing",
-      "check the selected Cloud deployment before creating trust",
-    );
-
+  const supportsCreateFor = trust.supportsCreateFor === true;
   const [owner] = repository.toLowerCase().split("/");
 
   const githubIds = github.installations.flatMap((app) => {
@@ -201,6 +197,7 @@ async function hosted(session: Session, repository: string) {
     data,
     actor: me.user.id,
     etag,
+    supportsCreateFor,
     async add(workflow: BrokerWorkflowInput, file: string) {
       const {
         repository,
@@ -224,10 +221,12 @@ async function hosted(session: Session, repository: string) {
           integrations,
           githubAccess,
           allRepositories,
-          createFor: {
-            repositoryId: workflow.repositoryId,
-            repositoryOwnerId: workflow.repositoryOwnerId,
-          },
+          ...(supportsCreateFor && {
+            createFor: {
+              repositoryId: workflow.repositoryId,
+              repositoryOwnerId: workflow.repositoryOwnerId,
+            },
+          }),
         },
       });
 
@@ -248,7 +247,7 @@ async function hosted(session: Session, repository: string) {
           "inspect this repository's connections and workflow trust again",
         );
 
-      const result = await parseBody(response, etag ? brokerPolicy : policy);
+      const result = await parseBody(response, etag || supportsCreateFor ? brokerPolicy : policy);
 
       if (response.status !== 201 || !result.success || !samePolicy(result.data, workflow))
         throw unknownWrite(workflow);
@@ -273,7 +272,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     );
 
   try {
-    let etag: string | undefined;
+    let etag: string | null | undefined;
     let stale = false;
 
     const admin = createCredentialBrokerAdmin({
@@ -327,6 +326,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
       data,
       actor: null,
       etag,
+      supportsCreateFor: false,
       async add(workflow: BrokerWorkflowInput, _file: string, audience: string) {
         const updated = await admin.workflows
           .add(workflow, { ...options, audience })

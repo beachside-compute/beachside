@@ -125,13 +125,31 @@ export async function trustWorkflow(
   access: WorkflowAccess,
   file: string | undefined,
 ): Promise<number> {
-  const { data, actor } = access;
+  const { data, actor, etag, supportsCreateFor } = access;
   const { broker, org } = data;
   const event = events.safeParse(flags.string("event"));
   const integrations = flags.strings("integration").sort();
   const githubAccess = presets.optional().safeParse(flags.string("github-access"));
   const audience = flags.string("audience") ?? broker.audience;
   const approved = flags.string("apply");
+
+  if (etag === null)
+    throw new CliError(
+      "UNAVAILABLE",
+      "The deployment returned an unusable workflow version",
+      "use `beachside workflow inspect` to read the rules and check the deployment before creating trust",
+    );
+
+  if (
+    broker.kind === "cloud" &&
+    (etag || supportsCreateFor) &&
+    data.workflows.some((rule) => !rule.repositoryId || !rule.repositoryOwnerId)
+  )
+    throw new CliError(
+      "UNAVAILABLE",
+      "Cloud did not identify the repository and owner for every matching rule",
+      "check the selected Cloud deployment before creating trust",
+    );
 
   if (!file || !/^[\w.-]+\.ya?ml$/.test(file))
     throw usage("Pass the file name in .github/workflows, such as pr-review.yml");
@@ -216,10 +234,15 @@ export async function trustWorkflow(
   const target = { org, broker: { ...broker, audience }, workflow };
 
   const planId = createHash("sha256")
-    .update(JSON.stringify({ actor, target, etag: access.etag }))
+    .update(JSON.stringify({ actor, target, etag, supportsCreateFor }))
     .digest("hex");
 
   const warnings: string[] = [];
+
+  if (!existing.length && broker.kind === "cloud" && !supportsCreateFor)
+    warnings.push(
+      "This Cloud deployment cannot check repository IDs against your preview. Verify ownership after transfers or renames.",
+    );
 
   if (
     broker.kind === "cloud" &&
@@ -229,7 +252,7 @@ export async function trustWorkflow(
       "This Cloud deployment omits repository IDs. Verify ownership after transfers or renames.",
     );
 
-  if (!existing.length && !access.etag)
+  if (!existing.length && !etag)
     warnings.push(
       "This deployment has no conditional trust updates. Coordinate edits with other administrators.",
     );
