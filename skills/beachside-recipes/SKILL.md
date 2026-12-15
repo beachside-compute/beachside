@@ -1,6 +1,6 @@
 ---
 name: beachside-recipes
-description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including GitHub PR reviews with OpenRouter and reviews on new commits.
+description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including GitHub PR reviews with OpenRouter, reviews on new commits and Sentry issue fixes on boxd.
 ---
 
 # Beachside recipes
@@ -45,3 +45,13 @@ Copy only the files listed in the consumer README to their specified locations. 
 Follow normal branch protections. Report the setup PR and wait for merge before enabling new trust. Do not merge it yourself. Once merged, verify the default-branch files and repeat the preview. Reuse `unchanged`. Only with the operator's authorization for this exact scope, repeat `create` with `--apply PLAN_ID`. Record the `created` receipt with the setup change for later removal. Recheck the rule. Don't rerun an unknown write.
 
 **Verify.** Follow the consumer README on an authorized test PR. Verify the GitHub review URL, author, ID, marker, state and SHA against the current head. A successful job alone is insufficient. For new commits check rapid pushes and redelivery. Record time to the first verified review, runner and VM minutes, model spend, interventions and cleanup. Explicitly identify any result that remains unverified.
+
+## Sentry fixes on boxd
+
+Find an existing Sentry integration, listener, machine reference, PR or local copy before creating anything. Read the target's tests and push workflows. This example fits one project, one production environment and one small dependency-free JavaScript repository. Preserve edits. Don't install two listeners for one source.
+
+1. Use the customer's existing local profile and `beachside doctor --provider boxd --offline --json`. Check the credential and create statuses, `data.capabilities.idle.wakeOnRequest`, ingress, outbound access and lifetime. If ingress is absent from doctor, check the provider guide and account for public preview port 3000. Verify the actual machine after create. A finite lifetime includes sleep. No Beachside login or workflow trust is required.
+2. Resolve `rev` as above. Fetch `examples/sentry-fixer/README.md` from the same reviewed revision. If it isn't published, report setup pending. Review and copy just the files in its staging list plus the README to a new directory in the consumer repository. Keep this app out of a parent Bun workspace and exclude runtime state from Git. Run the standalone frozen install and tests. Review the isolation and publication boundaries before adapting unsupported projects.
+3. Report unmet prerequisites before spending money. Get authorization for public ingress, machine lifetime and cost, a dedicated Sentry integration, model disclosure, single-repository GitHub writes and a live test. Have the human supply missing credentials through a secret manager. Leave the provider key on the operator machine. Use the runbook's per-command environment names only. Never expose listener credentials to project tests.
+4. Follow the README for create, inspect, install, preview and startup. Compare expiry and actual idle settings with the approved plan. Test routing and signature rejection before enabling delivery. An external operator is needed after a crash, expiry or lost delivery. Don't promise a timer in a sleeping machine will recover anything.
+5. Verify one approved test incident from sleep through the local ledger and a GitHub draft on the expected branch and account. Replay the same receipt and check the draft count, timing, spend, interventions and return to sleep. Distinguish accepted delivery, an unconfirmed investigation and verified publication. For updates, rotation and removal follow the copied README. Reconcile interrupted writes first and protect the customer's ledger.

@@ -9,7 +9,7 @@ description: Create, use and clean up cloud sandboxes from the shell with the `b
 
 `beachside skill` prints this guide as shipped with the installed CLI. If a command or flag here is rejected, trust `beachside <command> --help` and `beachside schema` over this text.
 
-For a repository automation such as PR review, use the [shared recipe skill](https://github.com/beachside-compute/beachside/blob/main/skills/beachside-recipes/SKILL.md). Inspect existing workflow access with `beachside workflow inspect OWNER/REPO --json`. Preview `beachside workflow trust` before granting access and preserve explicit self-hosted broker choices.
+For PR reviews or production Sentry fixes, use the [shared recipe skill](https://github.com/beachside-compute/beachside/blob/main/skills/beachside-recipes/SKILL.md). For Actions, inspect existing access with `beachside workflow inspect OWNER/REPO --json`. Preview `beachside workflow trust` before granting access and preserve explicit self-hosted broker choices. A direct Sentry listener needs no workflow trust.
 
 ## Check the setup first
 
