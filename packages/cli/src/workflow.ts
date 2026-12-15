@@ -92,13 +92,20 @@ async function hosted(session: Session, repository: string) {
         "check your org and role with `beachside whoami`",
       );
 
-    const parsed = await parseBody(response, schema);
-
-    if (!response.ok || !parsed.success)
+    if (!response.ok)
       throw new CliError(
-        "UNAVAILABLE",
+        response.status === 404 ? "NOT_FOUND" : "UNAVAILABLE",
         `Could not verify ${route} for the selected org (HTTP ${response.status})`,
         "check the org and its broker on the Credentials page",
+      );
+
+    const parsed = await parseBody(response, schema);
+
+    if (!parsed.success)
+      throw new CliError(
+        "UNAVAILABLE",
+        `Beachside Cloud returned an unexpected ${route} response`,
+        "check the CLI version and selected Cloud deployment",
       );
 
     return parsed.data;
@@ -172,7 +179,9 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     throw new CliError(
       "UNAUTHENTICATED",
       "Inspecting self-hosted workflow trust needs a broker admin key",
-      "configure its admin key on the operator machine or ask the broker administrator",
+      target.name
+        ? `configure brokers.${target.name}.adminKey in beachside.json or set BEACHSIDE_BROKER_ADMIN_KEY on the operator machine`
+        : "set BEACHSIDE_BROKER_ADMIN_KEY on the operator machine",
     );
 
   try {

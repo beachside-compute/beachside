@@ -220,13 +220,31 @@ test("never fall back to a personal org after loss of membership or accept misma
 
   reply("/api/me", { user, orgs: [org] });
   reply(`${base}/workflows`, { ...trust, orgId: "another" });
-  expect((await cli()).error.code).toBe("UNAVAILABLE");
+  expect((await cli()).error).toMatchObject({
+    code: "UNAVAILABLE",
+    message: "Beachside Cloud returned an unexpected workflows response",
+  });
+
+  reply(`${base}/workflows`, { error: { message: hidden } }, 404);
+  expect((await cli()).error.code).toBe("NOT_FOUND");
 
   reply(`${base}/workflows`, { ...trust, managed: false });
   expect((await cli()).error.code).toBe("FORBIDDEN");
 
   reply(`${base}/workflows`, { error: { message: hidden } }, 403);
   expect((await cli()).error.code).toBe("FORBIDDEN");
+});
+
+test("name the missing self-hosted admin setting without reading Cloud", async () => {
+  await config({ brokers: { own: { url: server.url.origin } } });
+  expect((await cli(["inspect", "acme/web", "--broker", "own"])).error.hint).toContain(
+    "brokers.own.adminKey",
+  );
+  await config({});
+  expect((await cli(undefined, { BEACHSIDE_BROKER_URL: server.url.origin })).error.hint).toContain(
+    "BEACHSIDE_BROKER_ADMIN_KEY",
+  );
+  expect(calls).toEqual([]);
 });
 
 test("self-hosted admin discovery works signed out and remains selected after login", async () => {
