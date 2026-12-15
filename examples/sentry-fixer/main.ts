@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { z } from "zod";
 import { mapping, maxBytes, receiver, sentry, type Mapping, type Verify } from "./delivery";
 import { investigator, settings } from "./investigate";
 import { queue } from "./queue";
@@ -25,22 +26,30 @@ export function listen(source: Mapping, verify: Verify, worker: ReturnType<typeo
     error: () => new Response(null, { status: 503 }),
   });
 
+  work.recoverAfterRestart();
   schedule();
 
   return server;
 }
 
-function start() {
-  const env = process.env;
+const startup = settings.extend({
+  SENTRY_INSTALLATION: mapping.shape.installation,
+  SENTRY_PROJECT_ID: mapping.shape.project,
+  GITHUB_REPOSITORY_ID: mapping.shape.repositoryId,
+  SENTRY_CLIENT_SECRET: z.string().trim().min(1),
+});
 
-  const source = mapping.parse({
+function start(check: boolean) {
+  const env = startup.parse(process.env);
+
+  const source: Mapping = {
     installation: env.SENTRY_INSTALLATION,
     project: env.SENTRY_PROJECT_ID,
     repositoryId: env.GITHUB_REPOSITORY_ID,
     environment: "production",
-  });
+  };
 
-  listen(source, sentry(source, env.SENTRY_CLIENT_SECRET ?? ""), investigator(settings.parse(env)));
+  if (!check) listen(source, sentry(source, env.SENTRY_CLIENT_SECRET), investigator(env));
 }
 
 function status() {
@@ -60,10 +69,13 @@ function status() {
 if (import.meta.main) {
   try {
     if (process.argv[2] === "--status") status();
-    else if (process.argv.length === 2) start();
+    else if (process.argv[2] === "--check" || process.argv.length === 2)
+      start(process.argv[2] === "--check");
     else throw new Error();
-  } catch {
-    console.error("Check the fixer configuration, listener, and local job database.");
+  } catch (error) {
+    if (error instanceof z.ZodError)
+      console.error("Check these settings", error.issues.map((issue) => issue.path[0]).join(", "));
+    else console.error("Check the fixer command, listener port and local job database.");
     process.exit(1);
   }
 }

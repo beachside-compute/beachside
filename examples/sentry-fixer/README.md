@@ -61,14 +61,15 @@ On a fresh default Ubuntu 24.04 boxd machine, prepare the unprivileged `boxd` ac
 ```sh
 stage=$(mktemp -d)
 cp delivery.ts delivery.test.ts queue.ts github.ts investigate.ts investigate.test.ts \
-  isolate.ts check-isolation.ts main.ts prepare.sh start.sh package.json bun.lock "$stage/"
+  isolate.ts check-isolation.ts main.ts main.test.ts prepare.sh start.sh package.json bun.lock "$stage/"
 work=/home/boxd/fixer
+beachside exec "$name" --no-trace -- test ! -e "$work" || exit 1
 beachside cp -r "$stage" "$name:$work" --no-trace
 beachside exec "$name" --cwd "$work" --timeout 2m --no-trace -- sh prepare.sh
 beachside preview "$name" 3000 --no-trace --json
 ```
 
-Check `data.access=public` and use that exact HTTPS `data.url`. Sentry cannot send a provider access token. Anyone can wake a public URL and incur costs. TLS routing can take time. Never copy `.env`, use sandbox-wide environment, upload the project, or snapshot the running listener.
+If the path already exists, inspect its contents and the outcome of earlier steps. Never overwrite a live install. For a verified complete copy interrupted during setup, rerun `prepare.sh` there before sending secrets. Check `data.access=public` and use that exact HTTPS `data.url`. Sentry cannot send a provider access token. Anyone can wake a public URL and incur costs. TLS routing can take time. Never copy `.env`, use sandbox-wide environment, upload the project, or snapshot the running listener.
 
 ## Credentials and launch
 

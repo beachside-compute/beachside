@@ -16,7 +16,12 @@ sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap nod
 npm install --prefix "$HOME/fixer-tools" --no-fund --no-audit --ignore-scripts "@oven/bun-linux-$arch@1.4.4"
 bun="$HOME/fixer-tools/node_modules/@oven/bun-linux-$arch/bin/bun"
 test "$("$bun" --version)" = 1.4.4
-ln -s "$bun" ./bun
+if test -L ./bun; then
+  test "$(readlink ./bun)" = "$bun"
+else
+  ln -sT "$bun" ./bun
+fi
+/usr/bin/node --version
 ./bun --no-env-file install --frozen-lockfile --ignore-scripts
 ./bun --no-env-file test
 setpriv --no-new-privs ./bun --no-env-file check-isolation.ts
