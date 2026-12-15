@@ -30,6 +30,11 @@ const policy = z.object({
   allRepositories: z.boolean().optional(),
 });
 
+const brokerPolicy = policy.extend({
+  repositoryId: z.string().regex(/^[1-9]\d*$/),
+  repositoryOwnerId: z.string().regex(/^[1-9]\d*$/),
+});
+
 const installation = z.object({
   installationId: z.int().positive(),
   accountLogin: z.string(),
@@ -240,7 +245,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     ]);
 
     const parsed = z
-      .object({ audience: audience.nullable(), workflows: z.array(policy) })
+      .object({ audience: audience.nullable(), workflows: z.array(brokerPolicy) })
       .safeParse(trust);
 
     if (!parsed.success)
@@ -267,7 +272,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
       actor: null,
       async add(workflow: BrokerWorkflowInput, _file: string, audience: string) {
         const updated = await admin.workflows.add(workflow, { ...options, audience });
-        const result = z.array(policy).safeParse(updated.workflows);
+        const result = z.array(brokerPolicy).safeParse(updated.workflows);
 
         if (
           updated.audience !== audience ||

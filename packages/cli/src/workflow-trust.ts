@@ -70,8 +70,9 @@ export function samePolicy(actual: WorkflowPolicy, desired: BrokerWorkflowInput)
   return (
     actual.workflowRef === desired.workflowRef &&
     actual.repository === desired.repository &&
-    (!actual.repositoryId || actual.repositoryId === desired.repositoryId) &&
-    (!actual.repositoryOwnerId || actual.repositoryOwnerId === desired.repositoryOwnerId) &&
+    (actual.repositoryId === undefined || actual.repositoryId === desired.repositoryId) &&
+    (actual.repositoryOwnerId === undefined ||
+      actual.repositoryOwnerId === desired.repositoryOwnerId) &&
     actual.ref === desired.ref &&
     actual.event === desired.event &&
     !actual.jobWorkflowRef &&
@@ -137,6 +138,9 @@ export async function trustWorkflow(
 
   if (!event.success) throw usage(`--event takes one of ${events.options.join(", ")}`);
 
+  if (broker.kind === "cloud" && flags.has("audience"))
+    throw usage("Cloud supplies the workflow audience. Omit --audience.");
+
   if (
     !integrations.length ||
     integrations.length > 16 ||
@@ -192,8 +196,7 @@ export async function trustWorkflow(
   };
 
   const existing = data.workflows.filter(
-    (rule) =>
-      rule.workflowRef.toLowerCase() === workflowRef.toLowerCase() && rule.event === workflow.event,
+    (rule) => rule.workflowRef === workflowRef && rule.event === workflow.event,
   );
 
   if (existing.length && (existing.length !== 1 || !samePolicy(existing[0]!, workflow)))
@@ -213,6 +216,11 @@ export async function trustWorkflow(
   const target = { org, broker: { ...broker, audience }, workflow };
   const planId = createHash("sha256").update(JSON.stringify({ actor, target })).digest("hex");
   const warnings: string[] = [];
+
+  if (broker.kind === "cloud")
+    warnings.push(
+      "Cloud resolves repository IDs itself and omits them from its trust view. Verify ownership after transfers or renames.",
+    );
 
   if (githubAccess.data === "pr-review")
     warnings.push(

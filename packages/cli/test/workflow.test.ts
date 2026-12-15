@@ -349,6 +349,15 @@ test("preview and create trust once, then reuse the same integration set in any 
   expect(writes).toHaveLength(1);
 });
 
+test("match the broker's case-sensitive workflow path and use Cloud's own audience", async () => {
+  const renamed = args.map((arg) => (arg === "pr-review.yml" ? "PR-review.yml" : arg));
+  expect((await cli(renamed)).data.action).toBe("create");
+  expect((await cli([...args, "--audience", trust.audience])).error.code).toBe("USAGE");
+  reply(`${base}/workflows`, { ...trust, audience: null });
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  expect(writes).toHaveLength(0);
+});
+
 test("refuse to overwrite a different preset, repository scope, integration set or reusable workflow", async () => {
   for (const change of [
     { githubAccess: "read-only" },
@@ -448,4 +457,8 @@ test("the first self-hosted trust pins repository IDs and discloses the change f
   expect((await cli([...request, "--apply", data.planId])).data.action).toBe("created");
   expect(JSON.parse(writes[0]!)).toEqual({ audience: "own", workflow });
   expect(calls.every((call) => call.includes("/v1/admin/"))).toBe(true);
+
+  reply("POST /v1/admin/workflows", { source: "runtime", audience: "own", workflows: [rule] });
+  expect((await cli([...request, "--apply", data.planId])).error.code).toBe("OUTCOME_UNKNOWN");
+  expect(writes).toHaveLength(2);
 });
