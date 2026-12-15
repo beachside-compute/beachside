@@ -1,4 +1,5 @@
 import { createCredentialBrokerAdmin, CredentialBrokerError } from "@beachside/credential-client";
+import type { BrokerWorkflowInput } from "@beachside/credential-client";
 import { z } from "zod";
 import { brokerTarget } from "./broker";
 import { fetchMe, signedIn, signInHint } from "./cloud-auth";
@@ -6,6 +7,7 @@ import { callCloud, parseBody } from "./cloud-http";
 import type { Flags } from "./commands";
 import { CliError, usage } from "./output";
 import type { Session } from "./session";
+import { trustWorkflow, samePolicy, unknownWrite } from "./workflow-trust";
 
 const repositoryName = z
   .string()
@@ -156,7 +158,7 @@ async function hosted(session: Session, repository: string) {
       : [];
   });
 
-  return {
+  const data = {
     repository,
     org: { id, slug, role },
     broker: { kind: "cloud" as const, url: broker.url, audience: trust.audience },
@@ -165,6 +167,50 @@ async function hosted(session: Session, repository: string) {
       enabled && kind !== "github" ? [{ id, kind }] : [],
     ),
     workflows: matchingPolicies(repository, trust.workflows),
+  };
+
+  return {
+    data,
+    actor: me.user.id,
+    async add(workflow: BrokerWorkflowInput, file: string) {
+      const {
+        repository,
+        ref: branch,
+        event,
+        integrations,
+        githubAccess,
+        allRepositories,
+      } = workflow;
+
+      const response = await callCloud(session, url, `${path}/workflows`, {
+        token,
+        method: "POST",
+        timeoutMs: 15_000,
+        body: { repository, file, branch, event, integrations, githubAccess, allRepositories },
+      });
+
+      if (response.status === 401)
+        throw new CliError("UNAUTHENTICATED", "Your Cloud sign-in has expired", signInHint);
+
+      if (response.status === 403)
+        throw new CliError(
+          "FORBIDDEN",
+          "Cloud refused the trust change",
+          "ask a developer or owner of this org to add workflow trust",
+        );
+
+      if (response.status >= 400 && response.status < 500 && response.status !== 408)
+        throw new CliError(
+          "CONFLICT",
+          `Cloud refused the trust change (HTTP ${response.status})`,
+          "inspect this repository's connections and workflow trust again",
+        );
+
+      const result = await parseBody(response, policy);
+
+      if (response.status !== 201 || !result.success || !samePolicy(result.data, workflow))
+        throw unknownWrite(workflow);
+    },
   };
 }
 
@@ -202,7 +248,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
 
     const usable = keys.filter((key) => key.enabled && key.issuable !== false);
 
-    return {
+    const data = {
       repository,
       org: null,
       broker: {
@@ -215,6 +261,22 @@ async function inspect(session: Session, repository: string, chosen?: string) {
       integrations: usable.flatMap(({ id, kind }) => (kind !== "github" ? [{ id, kind }] : [])),
       workflows: matchingPolicies(repository, parsed.data.workflows),
     };
+
+    return {
+      data,
+      actor: null,
+      async add(workflow: BrokerWorkflowInput, _file: string, audience: string) {
+        const updated = await admin.workflows.add(workflow, { ...options, audience });
+        const result = z.array(policy).safeParse(updated.workflows);
+
+        if (
+          updated.audience !== audience ||
+          !result.success ||
+          !result.data.some((entry) => samePolicy(entry, workflow))
+        )
+          throw unknownWrite(workflow);
+      },
+    };
   } catch (cause) {
     if (!(cause instanceof CredentialBrokerError)) throw cause;
 
@@ -226,14 +288,40 @@ async function inspect(session: Session, repository: string, chosen?: string) {
   }
 }
 
+export type WorkflowAccess = Awaited<ReturnType<typeof inspect>>;
+
+export type WorkflowPolicy = z.infer<typeof policy>;
+
 export async function workflowCommand(session: Session, flags: Flags): Promise<number> {
-  const [action, name, ...rest] = flags.positionals;
+  const [action, name, file, ...rest] = flags.positionals;
   const repository = repositoryName.safeParse(name);
 
-  if (action !== "inspect" || !repository.success || rest.length)
-    throw usage("Use `beachside workflow inspect <owner/repo>`");
+  if (!repository.success || rest.length || (action !== "inspect" && action !== "trust"))
+    throw usage(
+      "Use `beachside workflow inspect <owner/repo>` or `beachside workflow trust <owner/repo> <file>`",
+    );
 
-  const data = await inspect(session, repository.data, flags.string("broker"));
+  if (
+    action === "inspect" &&
+    (file !== undefined ||
+      ["integration", "github-access", "event", "apply", "audience"].some((flag) =>
+        flags.has(flag),
+      ))
+  )
+    throw usage("Use `beachside workflow inspect <owner/repo> [--broker <name>]`");
+
+  if (action === "trust" && session.ctx.env.GITHUB_ACTIONS === "true")
+    throw new CliError(
+      "FORBIDDEN",
+      "Workflows cannot grant workflow trust",
+      "run this command on the operator machine",
+    );
+
+  const access = await inspect(session, repository.data, flags.string("broker"));
+
+  if (action === "trust") return trustWorkflow(session, flags, access, file);
+
+  const { data } = access;
 
   session.ctx.out.success(
     data,

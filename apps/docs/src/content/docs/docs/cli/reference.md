@@ -821,20 +821,26 @@ beachside org use sandcastle
 
 ## workflow
 
-Inspect a repository's GitHub Actions trust and broker connections.
+Inspect broker connections, preview GitHub Actions trust or add a missing rule.
 
 ```sh
-beachside workflow inspect <owner/repo> [--broker <name>]
+beachside workflow inspect <owner/repo> [--broker <name>] | trust <owner/repo> <file.yml> --event <event> --integration <id>... [--github-access <preset>] [--audience <aud>] [--broker <name>] [--apply <plan-id>]
 ```
 
-| Flag              | Description                                                 |
-| ----------------- | ----------------------------------------------------------- |
-| `--broker <name>` | Use a configured broker or the signed-in org's cloud broker |
+| Flag                       | Description                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------- |
+| `--broker <name>`          | Use a configured broker or the signed-in org's cloud broker                     |
+| `--event <event>`          | GitHub Actions event for this default-branch workflow                           |
+| `--integration <id>`       | Allow this exact integration (repeatable)                                       |
+| `--github-access <preset>` | Required for GitHub connections, read-only or pr-review (includes issues write) |
+| `--audience <aud>`         | First self-hosted trust only, the OIDC audience for this broker                 |
+| `--apply <plan-id>`        | Create the missing rule if this preview still matches                           |
 
 Examples:
 
 ```sh
 beachside workflow inspect acme/web --json
+beachside workflow trust acme/web pr-review.yml --event pull_request_target --integration github-42 --integration reviews-router --github-access pr-review --json
 ```
 
 ## token

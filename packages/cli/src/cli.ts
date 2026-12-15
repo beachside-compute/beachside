@@ -1029,18 +1029,49 @@ export const commands: readonly CommandSpec[] = [
   },
   {
     name: "workflow",
-    summary: "Inspect a repository's GitHub Actions trust and broker connections",
-    usage: "beachside workflow inspect <owner/repo> [--broker <name>]",
+    summary: "Inspect broker connections, preview GitHub Actions trust or add a missing rule",
+    usage:
+      "beachside workflow inspect <owner/repo> [--broker <name>] | trust <owner/repo> <file.yml> --event <event> --integration <id>... [--github-access <preset>] [--audience <aud>] [--broker <name>] [--apply <plan-id>]",
     flags: {
       broker: {
         type: "string",
         value: "name",
         description: "Use a configured broker or the signed-in org's cloud broker",
       },
+      event: {
+        type: "string",
+        value: "event",
+        description: "GitHub Actions event for this default-branch workflow",
+      },
+      integration: {
+        type: "string",
+        value: "id",
+        multiple: true,
+        description: "Allow this exact integration (repeatable)",
+      },
+      "github-access": {
+        type: "string",
+        value: "preset",
+        description:
+          "Required for GitHub connections, read-only or pr-review (includes issues write)",
+      },
+      audience: {
+        type: "string",
+        value: "aud",
+        description: "First self-hosted trust only, the OIDC audience for this broker",
+      },
+      apply: {
+        type: "string",
+        value: "plan-id",
+        description: "Create the missing rule if this preview still matches",
+      },
     },
     passthrough: false,
     remoteExit: false,
-    examples: ["beachside workflow inspect acme/web --json"],
+    examples: [
+      "beachside workflow inspect acme/web --json",
+      "beachside workflow trust acme/web pr-review.yml --event pull_request_target --integration github-42 --integration reviews-router --github-access pr-review --json",
+    ],
     run: workflowCommand,
   },
   {
@@ -1617,7 +1648,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           skill: ["show", "setup", "status", "remove"],
           broker: [...brokerActions, ...managedGroups],
           org: orgActions,
-          workflow: ["inspect"],
+          workflow: ["inspect", "trust"],
           token: tokenActions,
           config: configActions,
           env: envActions,

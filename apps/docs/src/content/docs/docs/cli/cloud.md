@@ -52,6 +52,23 @@ Cloud uses your `beachside login` session and the exact org you chose. Unset `BE
 
 The usual [broker selection](/docs/cli/reference/#broker) also works signed out. For example, `beachside workflow inspect acme/web --broker work --json` reads the selected self-hosted broker with its admin key. Its GitHub IDs are candidates only. Verify the underlying token's repository scope and permissions yourself. Keep the admin key on the operator machine.
 
+### Add a missing rule
+
+Use an authenticated [GitHub CLI](https://cli.github.com/) on the operator machine. Choose IDs from the inspection result. This example trusts one workflow on the repository's default branch.
+
+```sh
+beachside workflow trust acme/web pr-review.yml --event pull_request_target \
+  --integration github-42 --integration reviews-router --github-access pr-review --json
+```
+
+Check `data.workflow`, `data.broker`, the org and `data.warnings` before continuing. The `pr-review` preset requests metadata and contents read plus **pull requests and issues write**. Reviews only use pull requests write. GitHub App installation permissions further limit access. The `read-only` preset requests read access to all four. Neither preset grants access to other repositories through the hosted App. A self-hosted token must itself have the right scope.
+
+An exact match returns `unchanged`. A conflicting rule stops the command. A missing rule returns `create` and a `planId`. Once authorized, repeat the command with `--apply <plan-id>`. The CLI looks up the broker, user membership, repository IDs, default branch and current trust again. Only developers and owners can add Cloud trust. A workflow cannot use this command to authorize itself.
+
+Record a `created` result with the setup change so the operator knows which rule this setup added. If the outcome is unknown, inspect again before acting. The broker replaces a matching rule on write and has no conditional update, so coordinate with other operators editing the same workflow. Do not remove a pre-existing, changed or shared rule.
+
+For the first self-hosted workflow, supply a unique public `--audience` if none is configured. Adding a runtime rule copies the deployment workflow list. Further changes to `BROKER_CONFIG` workflows no longer take effect. Use the broker's workflow management commands for later changes.
+
 ## In CI
 
 ### GitHub Actions OIDC (no stored secret)

@@ -10,6 +10,7 @@ const adminKey = "self-hosted-admin-fixture-0123456789";
 const hidden = "sensitive-key-hint-and-grant-label";
 const org = { id: "org_acme", slug: "acme", role: "developer", personal: false, name: "Acme" };
 const user = { name: "Operator", id: "u1", email: "user@example.test" };
+const repo = { id: 314, owner: { id: 27 }, full_name: "acme/web", default_branch: "main" };
 const base = `/api/orgs/${org.id}`;
 
 const app = {
@@ -49,6 +50,7 @@ const trust = {
 
 const replies = new Map<string, () => Response>();
 const calls: string[] = [];
+const writes: string[] = [];
 let dir: string;
 let server: ReturnType<typeof Bun.serve>;
 
@@ -62,18 +64,34 @@ function reply<T>(path: string, value: T, status = 200) {
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "beachside-workflow-"));
+  await writeFile(join(dir, "repository.json"), JSON.stringify(repo));
+  await writeFile(
+    join(dir, "gh"),
+    `#!/bin/sh
+test "$*" = "api --hostname github.com repos/acme/web" || exit 1
+/bin/cat "$HOME/repository.json"
+`,
+    { mode: 0o700 },
+  );
   calls.length = 0;
+  writes.length = 0;
   replies.clear();
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
+    async fetch(request) {
       const path = new URL(request.url).pathname;
       calls.push(`${request.method} ${path}`);
       const key = path.startsWith("/v1/") ? adminKey : token;
 
       if (request.headers.get("authorization") !== `Bearer ${key}`)
         return Response.json({ message: hidden }, { status: 401 });
+
+      if (request.method === "POST") {
+        writes.push(await request.text());
+
+        return replies.get(`POST ${path}`)?.() ?? new Response("Unexpected write", { status: 500 });
+      }
 
       return replies.get(path)?.() ?? new Response("Unexpected request", { status: 500 });
     },
@@ -97,6 +115,7 @@ async function cli(args = ["inspect", "acme/web"], env: Record<string, string> =
     cwd: dir,
     env: {
       HOME: dir,
+      PATH: dir,
       BEACHSIDE_TELEMETRY: "0",
       BEACHSIDE_CONFIG: join(dir, "beachside.json"),
       BEACHSIDE_CLOUD_URL: server.url.origin,
@@ -282,4 +301,151 @@ test("self-hosted admin discovery works signed out and remains selected after lo
   }
 
   expect(calls.every((call) => call.startsWith("GET /v1/admin/"))).toBe(true);
+});
+
+const args = [
+  "trust",
+  "acme/web",
+  "pr-review.yml",
+  "--event",
+  "pull_request_target",
+  "--integration",
+  model.id,
+  "--integration",
+  app.integrationId,
+  "--github-access",
+  "pr-review",
+];
+
+test("preview and create trust once, then reuse the same integration set in any order", async () => {
+  reply(`${base}/workflows`, { ...trust, workflows: [] });
+  const preview = await cli(args);
+
+  expect(preview.data).toMatchObject({
+    action: "create",
+    workflow: { ...rule, repositoryId: "314", repositoryOwnerId: "27" },
+  });
+  expect(preview.data.warnings.join(" ")).toContain("issues write");
+  expect(writes).toHaveLength(0);
+  reply(`POST ${base}/workflows`, rule, 201);
+  const apply = [...args, "--apply", preview.data.planId];
+
+  expect((await cli(apply)).data.action).toBe("created");
+  expect(JSON.parse(writes[0]!)).toEqual({
+    repository: rule.repository,
+    file: "pr-review.yml",
+    branch: rule.ref,
+    event: rule.event,
+    integrations: rule.integrations,
+    githubAccess: "pr-review",
+    allRepositories: false,
+  });
+
+  reply(`${base}/workflows`, {
+    ...trust,
+    workflows: [{ ...rule, integrations: [...rule.integrations].reverse() }],
+  });
+  expect((await cli(apply)).data.action).toBe("unchanged");
+  expect(writes).toHaveLength(1);
+});
+
+test("refuse to overwrite a different preset, repository scope, integration set or reusable workflow", async () => {
+  for (const change of [
+    { githubAccess: "read-only" },
+    { githubAccess: "write" },
+    { allRepositories: true },
+    { integrations: [...rule.integrations, "other"] },
+    { integrations: [model.id] },
+    { jobWorkflowRef: "acme/workflow/.github/workflows/shared.yml@refs/heads/main" },
+    { repositoryId: "9999" },
+  ]) {
+    reply(`${base}/workflows`, { ...trust, workflows: [{ ...rule, ...change }] });
+    expect((await cli(args)).error.code).toBe("CONFLICT");
+  }
+
+  expect(writes).toHaveLength(0);
+});
+
+test("refuse workflow self-authorization, missing integrations and unsupported trust changes", async () => {
+  expect((await cli(args, { GITHUB_ACTIONS: "true" })).error.code).toBe("FORBIDDEN");
+  expect(calls).toHaveLength(0);
+  expect((await cli([...args, "--integration", "missing"])).error.code).toBe("NOT_FOUND");
+  expect((await cli(args.map((arg) => (arg === rule.event ? "issues" : arg)))).error.code).toBe(
+    "USAGE",
+  );
+  expect((await cli(args.map((arg) => (arg === "pr-review" ? "write" : arg)))).error.code).toBe(
+    "USAGE",
+  );
+  await writeFile(join(dir, "repository.json"), hidden);
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  expect(writes).toHaveLength(0);
+});
+
+test("bind preview to the default branch, repository identity and operator, and recheck role", async () => {
+  reply(`${base}/workflows`, { ...trust, workflows: [] });
+  const { data } = await cli(args);
+  const apply = [...args, "--apply", data.planId];
+
+  for (const change of [{ id: 315 }, { default_branch: "production" }, { owner: { id: 13 } }]) {
+    await writeFile(join(dir, "repository.json"), JSON.stringify({ ...repo, ...change }));
+    expect((await cli(apply)).error.code).toBe("CONFLICT");
+  }
+
+  await writeFile(join(dir, "repository.json"), JSON.stringify(repo));
+  reply("/api/me", { user: { ...user, id: "different-operator" }, orgs: [org] });
+  expect((await cli(apply)).error.code).toBe("CONFLICT");
+  reply("/api/me", { user, orgs: [{ ...org, role: "viewer" }] });
+  expect((await cli(apply)).error.code).toBe("FORBIDDEN");
+  expect(writes).toHaveLength(0);
+});
+
+test("a refused write stays refused and uncertain publication is never retried", async () => {
+  reply(`${base}/workflows`, { ...trust, workflows: [] });
+  const { data } = await cli(args);
+  const apply = [...args, "--apply", data.planId];
+
+  reply(`POST ${base}/workflows`, { message: hidden }, 403);
+  expect((await cli(apply)).error).toMatchObject({ code: "FORBIDDEN", outcome: "rejected" });
+
+  for (const status of [201, 503]) {
+    reply(`POST ${base}/workflows`, { ...rule, allRepositories: true, message: hidden }, status);
+    const result = await cli(apply);
+
+    expect(result.error).toMatchObject({
+      code: "OUTCOME_UNKNOWN",
+      outcome: "unknown",
+      retryable: false,
+    });
+    expect(result.error.hint).toContain("workflow inspect acme/web");
+  }
+
+  expect(writes).toHaveLength(3);
+});
+
+test("the first self-hosted trust pins repository IDs and discloses the change from deployment config", async () => {
+  await config({ brokers: { own: { url: server.url.origin, adminKey } } });
+  const keys = [model, { ...model, id: app.integrationId, kind: "github" }];
+
+  reply("/v1/admin/integrations", {
+    integrations: keys.map((key) => ({
+      ...key,
+      credentialSource: "encrypted-store",
+      credentialVersion: 1,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    })),
+  });
+
+  reply("/v1/admin/workflows", { source: "deployment", audience: null, workflows: [] });
+  expect((await cli(args)).error.code).toBe("USAGE");
+  const request = [...args, "--audience", "own"];
+  const { data } = await cli(request);
+
+  expect(data.warnings.join(" ")).toContain("BROKER_CONFIG");
+  const workflow = { ...rule, repositoryId: "314", repositoryOwnerId: "27" };
+
+  reply("POST /v1/admin/workflows", { source: "runtime", audience: "own", workflows: [workflow] });
+  expect((await cli([...request, "--apply", data.planId])).data.action).toBe("created");
+  expect(JSON.parse(writes[0]!)).toEqual({ audience: "own", workflow });
+  expect(calls.every((call) => call.includes("/v1/admin/"))).toBe(true);
 });
