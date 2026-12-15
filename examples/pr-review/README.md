@@ -1,5 +1,7 @@
 # Review pull requests with Pi
 
+For another repository, use the [portable OpenRouter reviewer](portable/README.md). It ships its own lockfile, keeps publication on the runner and verifies the GitHub review. The rest of this page describes Beachside's own Kilo workflow with its optional image cache and tracing.
+
 The docs walk through this example as a recipe: [beachside.run/docs/recipes/pr-review/](https://beachside.run/docs/recipes/pr-review/).
 
 A GitHub Actions workflow that reviews each pull request when it is opened ready for review, or when a draft is marked ready. Pi runs in a Freestyle sandbox, reads the change in a clone of the repository without building or running it, and posts one comment-only review: a brief summary plus an inline comment on each line it has a finding about.
