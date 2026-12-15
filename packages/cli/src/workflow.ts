@@ -53,6 +53,21 @@ const brokerOrigin = z
 const brokerStatus = z.object({ status: z.string(), url: brokerOrigin.nullable() });
 const connection = z.object({ id: integrationId, kind: z.string(), enabled: z.boolean() });
 
+function workflowTag(response: Response) {
+  const tag = response.headers.get("etag");
+
+  if (tag === null) return;
+
+  if (!/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag))
+    throw new CliError(
+      "UNAVAILABLE",
+      "The deployment returned an unusable workflow version",
+      "check the broker and Cloud versions before creating trust",
+    );
+
+  return tag;
+}
+
 function matchingPolicies(repository: string, policies: z.infer<typeof policy>[]) {
   return policies.filter((rule) => rule.repository.toLowerCase() === repository.toLowerCase());
 }
@@ -82,6 +97,7 @@ async function hosted(session: Session, repository: string) {
 
   const { id, slug, role } = org;
   const path = `/api/orgs/${encodeURIComponent(id)}`;
+  let etag: string | undefined;
 
   async function get<T>(route: string, schema: z.ZodType<T>): Promise<T> {
     const response = await callCloud(session, url, `${path}/${route}`, {
@@ -114,6 +130,8 @@ async function hosted(session: Session, repository: string) {
         `Beachside Cloud returned an unexpected ${route} response`,
         "check the CLI version and selected Cloud deployment",
       );
+
+    if (route === "workflows") etag = workflowTag(response);
 
     return parsed.data;
   }
@@ -177,6 +195,7 @@ async function hosted(session: Session, repository: string) {
   return {
     data,
     actor: me.user.id,
+    etag,
     async add(workflow: BrokerWorkflowInput, file: string) {
       const {
         repository,
@@ -191,7 +210,20 @@ async function hosted(session: Session, repository: string) {
         token,
         method: "POST",
         timeoutMs: 15_000,
-        body: { repository, file, branch, event, integrations, githubAccess, allRepositories },
+        headers: etag ? { "if-match": etag } : undefined,
+        body: {
+          repository,
+          file,
+          branch,
+          event,
+          integrations,
+          githubAccess,
+          allRepositories,
+          createFor: {
+            repositoryId: workflow.repositoryId,
+            repositoryOwnerId: workflow.repositoryOwnerId,
+          },
+        },
       });
 
       if (response.status === 401)
@@ -236,7 +268,26 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     );
 
   try {
-    const admin = createCredentialBrokerAdmin({ url: target.url, apiKey });
+    let etag: string | undefined;
+    let stale = false;
+
+    const admin = createCredentialBrokerAdmin({
+      url: target.url,
+      apiKey,
+      async fetch(request) {
+        const rules = new URL(request.url).pathname === "/v1/admin/workflows";
+
+        if (rules && request.method === "POST" && etag) request.headers.set("if-match", etag);
+        const response = await fetch(request);
+
+        if (rules && request.method === "GET") etag = workflowTag(response);
+
+        if (rules && request.method === "POST" && response.status === 412) stale = true;
+
+        return response;
+      },
+    });
+
     const options = { signal: session.ctx.signal };
 
     const [keys, trust] = await Promise.all([
@@ -270,8 +321,20 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     return {
       data,
       actor: null,
+      etag,
       async add(workflow: BrokerWorkflowInput, _file: string, audience: string) {
-        const updated = await admin.workflows.add(workflow, { ...options, audience });
+        const updated = await admin.workflows
+          .add(workflow, { ...options, audience })
+          .catch((cause) => {
+            if (stale)
+              throw new CliError(
+                "CONFLICT",
+                "Workflow trust changed during the request",
+                "inspect the current rules and preview again",
+              );
+            throw cause;
+          });
+
         const result = z.array(brokerPolicy).safeParse(updated.workflows);
 
         if (

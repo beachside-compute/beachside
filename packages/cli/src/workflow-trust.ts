@@ -214,12 +214,24 @@ export async function trustWorkflow(
     );
 
   const target = { org, broker: { ...broker, audience }, workflow };
-  const planId = createHash("sha256").update(JSON.stringify({ actor, target })).digest("hex");
+
+  const planId = createHash("sha256")
+    .update(JSON.stringify({ actor, target, etag: access.etag }))
+    .digest("hex");
+
   const warnings: string[] = [];
 
-  if (broker.kind === "cloud")
+  if (
+    broker.kind === "cloud" &&
+    existing.some((rule) => !rule.repositoryId || !rule.repositoryOwnerId)
+  )
     warnings.push(
-      "Cloud resolves repository IDs itself and omits them from its trust view. Verify ownership after transfers or renames.",
+      "This Cloud deployment omits repository IDs. Verify ownership after transfers or renames.",
+    );
+
+  if (!existing.length && !access.etag)
+    warnings.push(
+      "This deployment has no conditional trust updates. Coordinate edits with other administrators.",
     );
 
   if (githubAccess.data === "pr-review")
