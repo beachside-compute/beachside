@@ -122,6 +122,7 @@ export async function candidates(
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const edits = /\.(?:test|spec)\.[jt]s$/.test(path) ? duplicateTests(file) : [];
 
+  // A nested comment belongs to a surviving statement whose text must stay byte-for-byte intact.
   for (const node of [...file.statements, file.endOfFileToken]) {
     for (const comment of ts.getLeadingCommentRanges(text, node.getFullStart()) ?? []) {
       const raw = text.slice(comment.pos, comment.end);

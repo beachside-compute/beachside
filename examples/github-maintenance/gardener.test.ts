@@ -10,7 +10,7 @@ const skipped = 'test.skip("old", () => assert.equal(prefix("abc"), "a"));\n';
 const expired = "// TODO(drop-after-merge #37): remove the temporary warning\n";
 const path = "tests/prefix.test.ts";
 
-test("an uncertain removal is never proposed", async () => {
+test("only unambiguous top-level removals become candidates", async () => {
   for (const source of [
     imports + skipped,
     imports + kept + skipped.replace('"abc"', '"def"'),
@@ -18,25 +18,32 @@ test("an uncertain removal is never proposed", async () => {
     imports.replace("node:test", "./local") + kept + skipped,
     imports + kept + skipped.replace("test.skip", "test"),
     imports + kept + skipped.replace("old", "flaky case #27"),
-    imports + kept + "const n = 1\n" + skipped + "(function run(){})()\n",
     imports + kept + skipped + 'test.only("focus", () => {});\n',
     imports + kept + skipped + "const broken = ;",
     `const example = \x60\n${expired}\x60;\n`,
+    `function keep() {\n  ${expired}  return true;\n}\n`,
     "// TODO: ask about #37\n",
   ]) {
-    const edits = await candidates(path, source, async () => true);
-    expect(remove(source, edits) ?? source).toBe(source);
+    expect(await candidates(path, source, async () => true)).toEqual([]);
   }
 
   expect(await candidates(path, expired, async () => false)).toEqual([]);
-  expect(await candidates(path, expired, async (number) => number === 37)).toMatchObject([
-    { line: 1, evidence: { merged: 37 } },
-  ]);
 });
 
-test("preserve surrounding bytes and line endings", async () => {
-  const text = (imports + kept + skipped).replaceAll("\n", "\r\n");
-  expect(remove(text, await candidates(path, text, async () => false))).toBe(
-    (imports + kept).replaceAll("\n", "\r\n"),
-  );
+test("reject a deletion that would join the surrounding statements", async () => {
+  const source = imports + kept + "const n = 1\n" + skipped + "(function run(){})()\n";
+  const edits = await candidates(path, source, async () => true);
+  expect(edits).toHaveLength(1);
+  expect(remove(source, edits)).toBeUndefined();
+});
+
+test("link each removal to its evidence and preserve surrounding bytes and line endings", async () => {
+  const suffix = "export const flag = true;\n";
+  const text = (imports + kept + skipped + expired + suffix).replaceAll("\n", "\r\n");
+  const edits = await candidates(path, text, async (number) => number === 37);
+  expect(edits).toMatchObject([
+    { line: 4, evidence: { retained: 3 } },
+    { line: 5, evidence: { merged: 37 } },
+  ]);
+  expect(remove(text, edits)).toBe((imports + kept + suffix).replaceAll("\n", "\r\n"));
 });
