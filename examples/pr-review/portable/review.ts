@@ -28,6 +28,10 @@ const event = z.object({
 const settings = z.object({
   GITHUB_REPOSITORY: name,
   GITHUB_EVENT_NAME: z.literal("pull_request_target"),
+  GITHUB_RUN_ATTEMPT: z
+    .string()
+    .regex(/^[1-9]\d*$/)
+    .default("1"),
   REVIEW_GITHUB: integration,
   REVIEW_OPENROUTER: integration,
   REVIEW_LOGIN: z.string().regex(/^[\w-]+(\[bot\])?$/),
@@ -55,6 +59,7 @@ export function targetFor(payload: string, env: NodeJS.ProcessEnv) {
     openrouter: config.REVIEW_OPENROUTER,
     login: config.REVIEW_LOGIN,
     model: config.REVIEW_MODEL,
+    attempt: config.GITHUB_RUN_ATTEMPT,
   };
 
   return eligible(target, pr) ? target : null;

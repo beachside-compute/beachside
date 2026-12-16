@@ -94,13 +94,14 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
   try {
     const flash = "deepseek/deepseek-v4.1-flash-1017";
 
-    for (const [id, integration, prefix, model, purpose, effort] of [
+    for (const [id, integration, prefix, model, purpose, effort, attempt] of [
       ["kilo", "", "KILO", flash, "review"],
       ["kilo", "kilo-gateway", "KILO_GATEWAY", flash, "review"],
-      ["openrouter", "", "OPENROUTER", flash, "review", "low"],
+      ["openrouter", "", "OPENROUTER", flash, "review", "low", "1"],
+      ["openrouter", "", "OPENROUTER", flash, "review", "none", "2"],
       ["openrouter", "team-router", "OPENROUTER", flash, "review", "low"],
-      ["openrouter", "", "OPENROUTER", "custom/reviewer", "review"],
-      ["openrouter", "", "OPENROUTER", flash, "changelog"],
+      ["openrouter", "", "OPENROUTER", "custom/reviewer", "review", undefined, "2"],
+      ["openrouter", "", "OPENROUTER", flash, "changelog", undefined, "2"],
     ] as const) {
       const base = `https://broker.example/gateway/${integration || id}${id === "openrouter" ? "/v1" : ""}`;
       const path = join(dir, `${id}-${prefix}`, "models.json");
@@ -110,6 +111,7 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
           REVIEW_GATEWAY: id,
           REVIEW_GATEWAY_INTEGRATION: integration,
           REVIEW_MODEL: model,
+          GITHUB_RUN_ATTEMPT: attempt,
         }),
         path,
         purpose,

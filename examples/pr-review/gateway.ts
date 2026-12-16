@@ -25,6 +25,7 @@ export function selectGateway(env: Record<string, string | undefined>) {
     throw new Error(`REVIEW_GATEWAY must be kilo or openrouter, not ${JSON.stringify(value)}.`);
 
   const gateway = GATEWAYS[value];
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT);
   const integration = env.REVIEW_GATEWAY_INTEGRATION?.trim() || gateway.integration;
   // An HTTP endpoint's variables are named after its id (`kilo-gateway` sets KILO_GATEWAY_*); the
   // `openrouter` kind always sets OPENROUTER_*.
@@ -36,6 +37,7 @@ export function selectGateway(env: Record<string, string | undefined>) {
     integration,
     prefixes,
     model: env.REVIEW_MODEL?.trim() || DEFAULT_MODEL,
+    rerun: Number.isSafeInteger(attempt) && attempt > 1,
   };
 }
 
@@ -70,7 +72,7 @@ export function modelsScript(
               purpose === "review" &&
               gateway.id === "openrouter" &&
               gateway.model === DEEPSEEK_FLASH
-                ? { reasoning: { effort: "low" } }
+                ? { reasoning: { effort: gateway.rerun ? "none" : "low" } }
                 : undefined,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             compat: {

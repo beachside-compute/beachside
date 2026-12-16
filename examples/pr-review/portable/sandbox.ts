@@ -103,11 +103,12 @@ When there are no findings, use an empty comments array. Do not include credenti
 
 export const configure = `const fs = require("node:fs");
 const model = process.env.REVIEW_MODEL;
+const effort = Number(process.env.GITHUB_RUN_ATTEMPT) > 1 ? "none" : "low";
 fs.mkdirSync(".pi/agent", { recursive: true });
 fs.writeFileSync(".pi/agent/models.json", JSON.stringify({ providers: { review: {
   api: "openai-completions", baseUrl: process.env.OPENROUTER_BASE_URL, apiKey: "$OPENROUTER_API_KEY",
   models: [{id: model, contextWindow: 128000, maxTokens: 8192,
-    samplingParams: model === "deepseek/deepseek-v4.1-flash-1017" ? { reasoning: { effort: "low" } } : undefined,
+    samplingParams: model === "deepseek/deepseek-v4.1-flash-1017" ? { reasoning: { effort } } : undefined,
     compat: { maxTokensField: "max_tokens", supportsDeveloperRole: false, supportsStore: false } }]
 } } }));`;
 
@@ -173,6 +174,7 @@ export async function draft(box: Box, broker: Broker, target: Target, signal: Ab
 
     await exec(box, ["node", "-e", configure], signal, {
       REVIEW_MODEL: target.model,
+      GITHUB_RUN_ATTEMPT: target.attempt,
       OPENROUTER_BASE_URL,
     });
 
