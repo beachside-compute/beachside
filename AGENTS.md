@@ -43,4 +43,6 @@ Run relevant checks and required CI gates. Run shared builds sequentially; avoid
 
 Review the diff, update affected docs/tests, and report results and untested behavior. Follow task-specific review and merge requirements; no particular editor, agent or model is required by this file.
 
-Use deterministic fixtures. Live provider calls, paid resources, publication and deployment require explicit authorization. Never commit secrets or erase user data during setup/testing.
+Use deterministic fixtures. Live provider calls, paid resources and publication require explicit authorization. Never commit secrets or erase user data during setup/testing.
+
+Use the `Deploy docs` workflow for documentation releases. The provider skills in `.agents/skills/` define the scope of provider work. Provider reviews stay read-only.
