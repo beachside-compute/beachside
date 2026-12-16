@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { z } from "zod";
 import { identity, receiver } from "./delivery";
 import { inbox } from "./inbox";
 import {
@@ -117,9 +118,15 @@ test("verify signatures and routing before deduplicating by incident across repl
     expect(await reply.text()).toBe(challenge.proof);
     expect(db.query("SELECT id FROM jobs").all()).toEqual([]);
     const wire = await make().text();
-    const invalidData = wire.replace('"data":{', '"data":{"newMetadata":true,');
+    const envelope = z.looseObject({ data: z.looseObject({}) }).parse(JSON.parse(wire));
+
+    const invalidData = JSON.stringify({
+      ...envelope,
+      data: { ...envelope.data, newMetadata: true },
+    });
+
     expect((await handle(resign(invalidData, id))).status).toBe(400);
-    const fresh = resign(wire.replace("{", '{"newMetadata":true,'), id);
+    const fresh = resign(JSON.stringify({ ...envelope, newMetadata: true }), id);
     const rotated = "v1," + Buffer.alloc(32).toString("base64");
     fresh.headers.set("webhook-signature", rotated + " " + fresh.headers.get("webhook-signature"));
     expect((await handle(fresh)).status).toBe(202);
