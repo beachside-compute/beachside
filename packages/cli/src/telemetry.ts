@@ -91,6 +91,7 @@ export const CommandEvent = z.strictObject({
       "build",
       "ls",
       "inspect",
+      "activity",
       "trust",
       "pause",
       "list",

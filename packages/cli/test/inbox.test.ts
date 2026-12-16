@@ -429,7 +429,9 @@ test("list and inspect expose scoped usage, MCP subscription details and redacte
   expect((await cli([...args, "--attempt-before", "2"])).error.code).toBe("UNAVAILABLE");
   expect((await cli([...args, "--attempt-before", "3"])).ok).toBe(true);
   expect(calls.at(-1)).toContain("&attemptBefore=3");
-  expect((await cli([...args, "--data"])).data.data).toEqual({ build: 45 });
+  const explicit = await invoke([...args, "--data", "--json"], { human: true });
+  expect(JSON.parse(explicit.stdout).data.data).toEqual({ build: 45 });
+  expect((await invoke([...args, "--data"], { human: true })).code).not.toBe(0);
   role = "developer";
   expect((await cli(args)).data).not.toHaveProperty("data");
   expect((await cli([...args, "--data"])).error.code).toBe("FORBIDDEN");
@@ -438,6 +440,88 @@ test("list and inspect expose scoped usage, MCP subscription details and redacte
   role = "viewer";
   expect((await cli(["list"])).error.code).toBe("FORBIDDEN");
   expect(previews).toHaveLength(0);
+});
+
+test("activity verifies inbox identity, separates missing data from failed reporting and checks UTC ranges", async () => {
+  const asOf = Date.UTC(2026, 11, 16, 12);
+
+  const point = {
+    bucket: asOf / 1000 - 3600,
+    latest: asOf / 1000 - 300,
+    accepted: 9,
+    accepted_bytes: 1024,
+    polled: 11,
+    streamed: 3,
+    claimed: 0,
+    duplicates: 2,
+    callbacks: 4,
+    retries: 1,
+    failures: 1,
+    under_1s: 2,
+    under_5s: 1,
+    slower: 1,
+    body: hidden,
+  };
+
+  const args = ["activity", name];
+  const base = { orgId: org.id, inboxId, name, asOf, days: 1, status: "ready", points: [point] };
+  let data = base;
+  override = (req) =>
+    new URL(req.url).pathname === path + "/metrics" ? response(data) : undefined;
+  role = "developer";
+  expect((await cli(args)).data).toMatchObject({
+    org: org.slug,
+    days: 1,
+    status: "ready",
+    points: [{ accepted: 9, polled: 11 }],
+  });
+  expect(calls.at(-1)).toBe("GET " + path + "/metrics?days=1");
+  const human = await invoke(args, { human: true });
+  expect(human.stdout).toContain("9 accepted");
+  expect(human.stdout).toContain("4 results · retries 1 · failed 1");
+
+  for (const days of [7, 30]) {
+    for (const status of ["ready", "disabled", "unavailable"]) {
+      data = { ...base, days, status, points: [] };
+      expect((await cli([...args, "--days", String(days)])).data).toMatchObject({
+        days,
+        status,
+        points: [],
+      });
+      expect(calls.at(-1)).toBe("GET " + path + "/metrics?days=" + days);
+    }
+  }
+
+  for (const invalid of [
+    { orgId: "another" },
+    { inboxId: crypto.randomUUID() },
+    { name: "other" },
+    { days: 7 },
+    { status: "disabled" },
+    { points: [point, point] },
+    { points: [{ ...point, failures: 10 }] },
+    { points: [{ ...point, latest: asOf / 1000 }] },
+  ]) {
+    data = { ...base, ...invalid };
+    expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  }
+
+  role = "viewer";
+  expect((await cli(args)).error.code).toBe("FORBIDDEN");
+  expect(submitted).toEqual([]);
+});
+
+test("inspect rejects duplicate reader IDs, control characters and invalid date ranges", async () => {
+  for (const patch of [
+    { readers: [initial.readers[0], { ...initial.readers[0], label: "agent-two" }] },
+    { readers: [initial.readers[0], { ...initial.readers[0], id: crypto.randomUUID() }] },
+    { readers: [{ ...initial.readers[0], label: "agent\nline" }] },
+    { events: [{ ...receipt, acceptedAt: Number.MAX_SAFE_INTEGER }] },
+  ]) {
+    override = (req) =>
+      new URL(req.url).pathname === path ? response({ ...view, ...patch }) : undefined;
+    expect((await cli(["inspect", name])).error.code).toBe("UNAVAILABLE");
+  }
 });
 
 test("reject mismatched scope, repeated pages, unexpected credentials and off-origin URLs", async () => {
@@ -453,6 +537,7 @@ test("reject mismatched scope, repeated pages, unexpected credentials and off-or
     { inboxId: crypto.randomUUID() },
     { endpoint: "https://foreign.example" + route },
     { endpoint: view.endpoint + "?q=" + hidden },
+    { endpoint: view.endpoint.slice(0, -36) + "018f72f3-783e-7101-986d-20d24700f112" },
     { mcp: view.mcp + "#extra" },
   ]) {
     const original = view;
@@ -464,6 +549,19 @@ test("reject mismatched scope, repeated pages, unexpected credentials and off-or
   role = "developer";
   override = (req) => (new URL(req.url).pathname === path ? response(view) : undefined);
   expect((await cli(inspect)).error.code).toBe("UNAVAILABLE");
+});
+
+test("inspection never echoes upstream diagnostics and still returns the receiver", async () => {
+  const destination = initial.destinations[0];
+
+  if (!destination) throw new Error("fixture");
+  const lastError = hidden.repeat(20);
+  const destinations = [{ ...destination, status: { ...destination.status, lastError } }];
+  override = (req) =>
+    new URL(req.url).pathname === path ? response({ ...view, destinations }) : undefined;
+  expect((await cli(["inspect", name])).data.destinations).toMatchObject([
+    { id: subscription, status: { lastError: "unknown" } },
+  ]);
 });
 
 test("personal credentials alone can manage inboxes", async () => {
@@ -483,7 +581,8 @@ test("personal credentials alone can manage inboxes", async () => {
 
 test("invalid commands refuse before contact, including secrets on the preview path", async () => {
   for (const args of [
-    [...create, "--field", "build:string"],
+    [...create, "--field", "build:string"], // The first field already declares build as an integer.
+    [...create, "--field", "branch:text"],
     [...create, "--field", "constructor:string"],
     [...create, "--secret-stdin"],
     ["inspect", name, "--event", eventId, "--before", "1"],
@@ -492,6 +591,11 @@ test("invalid commands refuse before contact, including secrets on the preview p
     ["claim", inboxId, "--max-events", "51"],
     ["rotate", name, "--apply", "wrong"],
     ["list", name],
+    ["list", "--days", "7"],
+    ["activity", name, "--days", "2"],
+    ["activity", name, "--days", "07"],
+    ["activity", name, "--apply", "bad"],
+    ["activity", name, "--event", eventId],
     ["connect", name, "--label", "out", "--url", privateUrl],
     ["inspect", name, "--apply", "abc"],
     ["pause", name, "--target", subscription],
@@ -521,6 +625,15 @@ test("creation previews preserve selected fields and accept one piped credential
     action: "create",
     source: { kind: "custom", fields: { build: "integer" }, auth: "hmac" },
   });
+});
+
+test("reject a malformed grant before sending it and allow a saved token for the reviewed plan", async () => {
+  const args = ["grant", name, "--label", "observer"];
+  const apply = confirm(args, await preview(args), true);
+  expect((await cli(apply, { stdin: key })).error.code).toBe("USAGE");
+  expect(submitted).toHaveLength(0);
+  expect((await cli(apply, { stdin: reader })).data).toMatchObject({ action: "grant" });
+  expect(submitted[0]?.secret === reader).toBe(true);
 });
 
 test("GitHub, Sentry, reader grants and rotation keep secrets off the preview request", async () => {

@@ -824,11 +824,12 @@ beachside org use sandcastle
 Manage Cloud inboxes and MCP Events readers, inspect receipts and process leased events.
 
 ```sh
-beachside inbox <list|inspect|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]
+beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]
 ```
 
 | Flag                          | Description                                                                                 |
 | ----------------------------- | ------------------------------------------------------------------------------------------- |
+| `--days <count>`              | Activity over 1 (default), 7 or 30 days                                                     |
 | `--source <kind>`             | Create a custom, github or sentry source                                                    |
 | `--event-name <name>`         | Custom event name such as build.failed                                                      |
 | `--auth <scheme>`             | Custom source authentication, hmac (default) or bearer                                      |
@@ -858,6 +859,7 @@ Examples:
 beachside inbox list --json
 beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json
 beachside inbox inspect build-alerts --json
+beachside inbox activity build-alerts --days 7 --json
 beachside inbox grant build-alerts --label investigator --webhook --json
 beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --json
 beachside inbox claim <inbox-uuid> --max-events 10 --json

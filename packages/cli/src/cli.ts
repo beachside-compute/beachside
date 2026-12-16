@@ -1034,7 +1034,7 @@ export const commands: readonly CommandSpec[] = [
     summary:
       "Manage Cloud inboxes and MCP Events readers, inspect receipts and process leased events",
     usage:
-      "beachside inbox <list|inspect|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]",
+      "beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]",
     flags: inboxFlags,
     passthrough: false,
     remoteExit: false,
@@ -1042,6 +1042,7 @@ export const commands: readonly CommandSpec[] = [
       "beachside inbox list --json",
       "beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json",
       "beachside inbox inspect build-alerts --json",
+      "beachside inbox activity build-alerts --days 7 --json",
       "beachside inbox grant build-alerts --label investigator --webhook --json",
       "beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --json",
       "beachside inbox claim <inbox-uuid> --max-events 10 --json",

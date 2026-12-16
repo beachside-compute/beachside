@@ -43,6 +43,7 @@ Directory copies (`cp -r` and `push`) transfer file contents, permission bits an
 | `cat <sandbox>:/path` | Print a file |
 | `init [<provider>] [--api-key] [--set k=v] [--network] [--store] [--default] [--try]` | Set up providers: guided in a terminal, flag-driven everywhere else |
 | `inbox list` · `inbox inspect <name>` | Check shared usage, [managed inboxes](https://beachside.run/docs/cli/cloud/#managed-inboxes), receipts and MCP Events subscriptions. Owners can preview and apply settings. |
+| `inbox activity <name> --days 7` | View aggregate intake, repeat reads and webhook attempts for the last 1, 7 or 30 days. |
 | `inbox claim <uuid>` · `inbox ack <uuid> --lease <uuid>` | Process events using an inbox reader token and an independent durable checkpoint. |
 | `doctor` | Check config, credentials and the connection; creates nothing |
 | `adapter add <provider\|package>[@version]...`, `adapter ls`, `adapter rm <provider\|package>...` | Install, list or remove adapters in `~/.config/beachside/adapters` |

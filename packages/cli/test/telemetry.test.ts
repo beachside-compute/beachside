@@ -231,6 +231,7 @@ test("inbox telemetry contains only the allowlisted action and no receipt or rec
   for (const action of [
     "list",
     "inspect",
+    "activity",
     "test",
     "create",
     "grant",

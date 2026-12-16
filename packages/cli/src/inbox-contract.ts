@@ -1,10 +1,24 @@
 import { z } from "zod";
 
-const safeText = z
+const hostname = z
   .string()
   .min(1)
   .max(253)
   .regex(/^[a-zA-Z0-9_.-]+$/);
+
+const attemptError = z.enum([
+  "connection_refused",
+  "timeout",
+  "tls_error",
+  "blocked",
+  "unavailable",
+  "http_4xx",
+  "http_5xx",
+]);
+
+const deliveryError = z
+  .string()
+  .pipe(z.enum([...attemptError.options, "challenge_failed", "unknown"]).catch("unknown"));
 
 export const uuid = z.uuidv4();
 export const receiptId = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
@@ -145,6 +159,7 @@ export function needsSecret(action: Change["action"]) {
 
 const num = z.int().nonnegative();
 const stamp = z.iso.datetime();
+const millis = num.max(8_640_000_000_000_000);
 const plan = z.enum(["free", "pro", "team"]);
 const id = uuid;
 
@@ -173,7 +188,7 @@ export const list = z.object({
   limits,
   usage: z.object({
     period: num,
-    resetAt: num,
+    resetAt: millis,
     events: num,
     reserve: num,
     spent: num,
@@ -183,7 +198,7 @@ export const list = z.object({
     overageCents: num,
     recent: num,
     spike: z.boolean(),
-    projectedAt: num.nullable(),
+    projectedAt: millis.nullable(),
   }),
   inboxes: z.array(
     row.extend({ usage: z.object({ inboxId: id, accepted: num, updatedAt: stamp }).nullable() }),
@@ -194,7 +209,7 @@ const receipt = z.object({
   seq: z.int().positive(),
   eventId: receiptId,
   name: eventName,
-  acceptedAt: num,
+  acceptedAt: millis,
   expiresAt: num,
   bytes: num,
 });
@@ -210,14 +225,14 @@ const config = z.object({
   source: inboxSource.optional(),
   endpoint: z.url().optional(),
   mcp: z.url(),
-  readers: z.array(z.object({ label: z.string(), id, webhook: z.boolean() })).optional(),
+  readers: z.array(z.object({ label: inboxName, id, webhook: z.boolean() })).optional(),
   callbacksEnabled: z.boolean(),
   destinations: z
     .array(
       z.object({
         id: target,
         label: inboxName.nullable(),
-        host: safeText,
+        host: hostname,
         mode: z.enum(["mcp", "managed"]),
         expiresAt: num.nullable(),
         pending: num,
@@ -225,7 +240,7 @@ const config = z.object({
         status: z.object({
           active: z.boolean(),
           lastDeliveryAt: stamp.nullable(),
-          lastError: safeText.nullable(),
+          lastError: deliveryError.nullable(),
           failedSince: stamp.optional(),
         }),
       }),
@@ -244,6 +259,53 @@ const config = z.object({
   nextBefore: num.optional(),
 });
 
+const interval = z.object({
+  bucket: num,
+  latest: num,
+  accepted: num,
+  accepted_bytes: num,
+  duplicates: num,
+  polled: num,
+  streamed: num,
+  claimed: num,
+  callbacks: num,
+  retries: num,
+  failures: num,
+  under_1s: num,
+  under_5s: num,
+  slower: num,
+});
+
+export const activity = z
+  .object({
+    orgId: z.string(),
+    inboxId: id,
+    name: inboxName,
+    asOf: millis,
+    days: z.union([z.literal(1), z.literal(7), z.literal(30)]),
+    status: z.enum(["ready", "disabled", "unavailable"]),
+    points: z.array(interval).max(31),
+  })
+  .refine(({ points, asOf, status, days }) => {
+    if (status !== "ready") return points.length === 0;
+    const current = Math.floor(asOf / 300_000) * 300;
+    const width = days === 1 ? 3600 : 86_400;
+
+    return points.every(
+      (p, i) =>
+        p.bucket % width === 0 &&
+        p.bucket > (points[i - 1]?.bucket ?? -1) &&
+        p.latest % 300 === 0 &&
+        p.latest >= current - days * 86_400 &&
+        p.latest < current &&
+        p.latest >= p.bucket &&
+        p.latest < p.bucket + width &&
+        p.callbacks >= p.failures &&
+        p.callbacks >= p.retries &&
+        p.under_1s + p.under_5s + p.slower === p.callbacks,
+    );
+  });
+
 export const detail = z.union([
   config,
   row.extend({ operationId: id, orgId: z.string(), state: z.enum(["creating", "removing"]) }),
@@ -261,20 +323,10 @@ export const event = z.object({
         target: z.string().regex(/^sub_[a-f0-9]{48}$/),
         messageId: z.string().regex(/^msg_[A-Za-z0-9_-]{16,90}$/),
         kind: z.enum(["event", "replay"]),
-        startedAt: num,
+        startedAt: millis,
         finishedAt: num.nullable(),
         status: z.int().min(200).max(599).nullable(),
-        error: z
-          .enum([
-            "connection_refused",
-            "timeout",
-            "tls_error",
-            "blocked",
-            "unavailable",
-            "http_4xx",
-            "http_5xx",
-          ])
-          .nullable(),
+        error: attemptError.nullable(),
       }),
     )
     .max(25),
@@ -286,7 +338,7 @@ export const event = z.object({
       attempts: num,
       at: num.nullable(),
       state: z.enum(["pending", "delivered", "failed"]),
-      error: safeText.nullable(),
+      error: deliveryError.nullable(),
     }),
   ),
   outcome: z.literal("unknown"),

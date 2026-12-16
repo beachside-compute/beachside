@@ -7,6 +7,7 @@ import type { Change } from "./inbox-contract";
 export const inboxActions = [
   "list",
   "inspect",
+  "activity",
   "create",
   "test",
   "rotate",
@@ -33,6 +34,7 @@ const option = (value: string, description: string) => ({
 const toggle = (description: string) => ({ type: "boolean" as const, description });
 
 export const inboxFlags = {
+  days: option("count", "Activity over 1 (default), 7 or 30 days"),
   source: option("kind", "Create a custom, github or sentry source"),
   "event-name": option("name", "Custom event name such as build.failed"),
   auth: option("scheme", "Custom source authentication, hmac (default) or bearer"),
@@ -72,6 +74,7 @@ type Authorization = { apply?: string; secret: boolean };
 
 export type Command =
   | { action: "list" }
+  | { action: "activity"; name: string; days: 1 | 7 | 30 }
   | {
       action: "inspect";
       name: string;
@@ -151,6 +154,15 @@ export function parseInbox(
     throw usage(
       "Choose a lowercase inbox name with up to 48 letters, digits or hyphens, starting with a letter",
     );
+
+  if (op === "activity") {
+    only("days");
+    const days = decimal.pipe(z.literal([1, 7, 30])).safeParse(text("days") ?? "1");
+
+    if (!days.success) throw usage("Use --days 1, 7 or 30 for inbox activity");
+
+    return { action: op, name: name.data, days: days.data };
+  }
 
   if (op === "inspect") {
     only("before", "event", "data", "attempt-before");

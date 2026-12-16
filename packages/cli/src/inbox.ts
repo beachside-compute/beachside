@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { parseBody, cloudUrl } from "./cloud-http";
 import type { Flags } from "./commands";
-import { claimResult, event, eventType, list, readerKey } from "./inbox-contract";
+import { activity, claimResult, event, eventType, list, readerKey } from "./inbox-contract";
 import type { Inbox } from "./inbox-contract";
 import { parseInbox } from "./inbox-flags";
 import type { Command } from "./inbox-flags";
@@ -121,6 +121,59 @@ function description(view: Inbox) {
     );
 
   return lines.join("\n");
+}
+
+async function report(auth: Operator, cmd: Extract<Command, { action: "activity" }>) {
+  const { name, days } = cmd;
+  const view = await inspect(auth, name);
+
+  if (!("version" in view)) throw new CliError("NOT_FOUND", "Activity requires an active inbox");
+  const result = await read(auth, "/" + name + "/metrics?days=" + days, activity);
+
+  if (
+    result.name !== name ||
+    result.orgId !== auth.orgId ||
+    result.inboxId !== view.inboxId ||
+    result.days !== days
+  )
+    throw malformed();
+  const { status, points } = result;
+  const last = points.at(-1);
+  const heading = auth.org + "/" + name + " · " + (days === 1 ? "24 hours" : days + " days");
+  const total = (key: keyof (typeof points)[number]) => points.reduce((sum, p) => sum + p[key], 0);
+  const lines = [heading];
+
+  if (status === "disabled")
+    lines.push("Activity reporting is disabled. Check inspect for receipts.");
+  else if (status === "unavailable")
+    lines.push("Activity reporting is unavailable. Check inspect for receipts.");
+  else if (!last) lines.push("No completed activity windows in this period.");
+  else {
+    lines.push(
+      total("accepted") + " accepted · " + total("duplicates") + " duplicates excluded",
+      "Reader events including repeats · " +
+        total("polled") +
+        " Poll · " +
+        total("streamed") +
+        " Push · " +
+        total("claimed") +
+        " claimed",
+      "Webhook attempts · " +
+        total("callbacks") +
+        " results · retries " +
+        total("retries") +
+        " · failed " +
+        total("failures"),
+      "Latest window ended " + new Date((last.latest + 300) * 1000).toISOString(),
+    );
+
+    if (result.asOf - (last.latest + 300) * 1000 > 900_000)
+      lines.push("The inbox may be quiet or reporting may be delayed.");
+  }
+
+  auth.session.ctx.out.success({ org: auth.org, ...result }, lines.join("\n"));
+
+  return 0;
 }
 
 async function show(auth: Operator, cmd: Extract<Command, { action: "inspect" }>) {
@@ -314,6 +367,8 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
   if (cmd.action === "list") return overview(auth);
 
   if (cmd.action === "inspect") return show(auth, cmd);
+
+  if (cmd.action === "activity") return report(auth, cmd);
 
   return write(auth, cmd);
 }

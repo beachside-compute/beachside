@@ -122,7 +122,9 @@ export async function inspect(auth: Operator, name: string, before?: number) {
         row.seq >= (events[i - 1]?.seq ?? before ?? Number.MAX_SAFE_INTEGER) ||
         (source && row.name !== eventType(source).name),
     ) ||
-    (readers && new Set(readers.map((r) => r.label)).size !== readers.length) ||
+    (readers &&
+      (new Set(readers.map((r) => r.label)).size !== readers.length ||
+        new Set(readers.map((r) => r.id)).size !== readers.length)) ||
     (destinations && new Set(destinations.map((d) => d.id)).size !== destinations.length)
   )
     throw malformed();

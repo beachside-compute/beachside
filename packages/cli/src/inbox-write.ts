@@ -279,7 +279,9 @@ export async function write(auth: Operator, cmd: Write) {
   const secret = cmd.secret ? await secretInput(auth.session) : undefined;
 
   if (action === "grant" && !readerKey.safeParse(secret).success)
-    throw usage("Supply bci_ followed by 32 random bytes encoded as unpadded base64url");
+    throw usage(
+      "Save a reader token in your secret store first. Pipe bci_ followed by 32 random bytes encoded as unpadded base64url",
+    );
 
   if (action === "connect" && !signingKey.safeParse(secret).success)
     throw usage("Use a Standard Webhooks key with whsec_ and 24–64 base64-encoded random bytes");
