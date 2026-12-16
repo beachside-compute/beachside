@@ -1,5 +1,16 @@
 # @beachside/freestyle
 
+## 0.29.0
+
+### Minor Changes
+
+- [#448](https://github.com/beachside-compute/beachside/pull/448) [`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Freestyle, Archil, Render and Daytona take a per-create `lifecycle.idleSeconds` and declare idle sleep in `capabilities().idle`. Freestyle and Archil wake on a preview request (`wakeOnRequest`), and Freestyle VMs can live without a deadline (`lifetimeSeconds: null`). Render and Daytona reject `wakeOnRequest` because a request does not wake their sleeping sandboxes.
+
+### Patch Changes
+
+- Updated dependencies [[`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279), [`e10be21`](https://github.com/beachside-compute/beachside/commit/e10be21fbaaa4d37c554102fa27d43a9352d6f45)]:
+  - @beachside/adapter@0.29.0
+
 ## 0.28.1
 
 ### Patch Changes

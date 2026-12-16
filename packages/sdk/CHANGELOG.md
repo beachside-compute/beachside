@@ -1,5 +1,18 @@
 # beachside
 
+## 0.33.0
+
+### Minor Changes
+
+- [#448](https://github.com/beachside-compute/beachside/pull/448) [`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Add portable idle sleep: `create({ lifecycle: { idleSeconds, wakeOnRequest } })` sleeps a sandbox when idle and, where the adapter supports it, wakes it on a request to its preview URL. `lifecycle.lifetimeSeconds: null` creates a sandbox that never expires on adapters that allow it. Adapters declare `supports.idle` and `lifetime.unlimited`; `capabilities().idle` and `inspect().idleStop` report what keeps a sandbox awake and whether a request wakes it.
+
+- [#451](https://github.com/beachside-compute/beachside/pull/451) [`e10be21`](https://github.com/beachside-compute/beachside/commit/e10be21fbaaa4d37c554102fa27d43a9352d6f45) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `detach()` on a process rejects with `UNSUPPORTED`, and changes nothing, where the provider would end the process once you disconnect. Adapters report this with `detachProblem`.
+
+### Patch Changes
+
+- Updated dependencies [[`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279), [`e10be21`](https://github.com/beachside-compute/beachside/commit/e10be21fbaaa4d37c554102fa27d43a9352d6f45)]:
+  - @beachside/adapter@0.29.0
+
 ## 0.32.0
 
 ### Minor Changes
