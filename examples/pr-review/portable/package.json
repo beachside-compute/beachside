@@ -1,0 +1,12 @@
+{
+  "name": "beachside-pr-review",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "dependencies": {
+    "@beachside/credential-client": "0.10.0",
+    "@beachside/freestyle": "0.28.1",
+    "beachside": "0.32.0",
+    "zod": "4.6.6"
+  }
+}

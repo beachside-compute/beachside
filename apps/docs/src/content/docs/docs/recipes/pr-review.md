@@ -3,7 +3,9 @@ title: Review pull requests with Pi
 description: A GitHub Actions job that runs Pi in a Freestyle sandbox and posts one review per pull request, with GitHub and model access from a credential broker grant.
 ---
 
-This recipe reviews each pull request when it is opened ready for review, or when a draft is marked ready. Pi runs in a [Freestyle](/docs/providers/freestyle/) sandbox, reads the change in a clone of the repository without building or running it, and posts one comment-only review: a short summary plus an inline comment on each line it has a finding about.
+For your own repository, start with the [portable OpenRouter reviewer](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review/portable). Copy one workflow and its editable TypeScript source with a standalone lockfile. The job runs Pi inside [Freestyle](/docs/providers/freestyle/), posts a comment-only review from the trusted runner and verifies the review ID and commit on GitHub. The [workflow CLI](/docs/cli/cloud/#inspect-github-actions-access) discovers available connections and previews trust. The portable example works with a hosted or self-hosted broker.
+
+The rest of this page describes the variant used in Beachside's own repository. It reviews each pull request when it is opened ready for review, or when a draft is marked ready. Pi reads the change in a clone of the repository without building or running it, then posts a short summary and inline findings.
 
 The repository holds no GitHub or model keys. The job mints a [credential broker](/docs/credential-broker/) grant with its own [GitHub Actions OIDC token](/docs/credential-broker/github/#github-actions). The grant lets `git` and `gh` in the sandbox reach GitHub, and Pi reach the model gateway, through the broker. The only secret in the repository is the Freestyle API key, which stays on the runner.
 
@@ -134,7 +136,7 @@ Run **PR review maintenance** once from the Actions tab. It boots `freestyle/ubu
 
 The job log shows the steps, Pi's exit code and how much it printed, but not what Pi printed, because Actions logs of a public repository are public and a pull request could try to talk Pi into printing its environment. When Pi fails, the log shows the last 20 lines of its stderr. Anything shaped like a grant, GitHub token or model key is blanked out of everything logged. Set `PR_REVIEW_DEBUG` to `true` to print Pi's full output, still redacted, and turn it off again afterwards.
 
-The grant itself is the real boundary: it can only read code, post reviews and call the model, and it expires after 30 minutes. A spend limit on the gateway key caps the rest.
+Check the underlying GitHub token's scope. The hosted `pr-review` preset requests issues write in addition to pull requests write and metadata and contents read. The grant expires after 30 minutes. Use a spend limit on the gateway key.
 
 ## Cleanup
 

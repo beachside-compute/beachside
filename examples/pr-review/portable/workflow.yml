@@ -1,0 +1,49 @@
+name: Beachside PR review
+on:
+  pull_request_target:
+    types: [opened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    if: >-
+      vars.PR_REVIEW_ENABLED != 'false' &&
+      !github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.ref == github.event.repository.default_branch &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association)
+    concurrency:
+      group: beachside-review-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/beachside/pr-review
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Install the reviewer's locked dependencies outside the project
+        run: |
+          cp -R .github/beachside/pr-review "$RUNNER_TEMP/pr-review"
+          cd "$RUNNER_TEMP/pr-review"
+          bun install --frozen-lockfile --ignore-scripts
+      - name: Review and verify on GitHub
+        run: |
+          cd "$RUNNER_TEMP/pr-review"
+          bun --no-env-file main.ts
+        env:
+          BEACHSIDE_BROKER_URL: https://replace-me.invalid
+          BEACHSIDE_BROKER_AUDIENCE: replace-me
+          REVIEW_GITHUB: replace-github
+          REVIEW_OPENROUTER: replace-openrouter
+          REVIEW_LOGIN: "beachside-compute[bot]"
+          REVIEW_MODEL: deepseek/deepseek-v4.1-flash-1017
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
