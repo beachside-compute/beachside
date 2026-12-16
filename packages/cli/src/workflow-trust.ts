@@ -219,7 +219,7 @@ export async function trustWorkflow(
 
   if (broker.kind === "cloud")
     warnings.push(
-      "Cloud resolves repository IDs itself and omits them from its trust view. Verify ownership after transfers or renames.",
+      "Cloud resolves repository IDs itself. If its receipt omits the IDs, the outcome will be unknown. Verify ownership after transfers or renames.",
     );
 
   if (githubAccess.data === "pr-review")
