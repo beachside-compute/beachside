@@ -1,6 +1,6 @@
 ---
 name: beachside-recipes
-description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including GitHub PR reviews with OpenRouter, reviews on new commits and Sentry issue fixes on boxd.
+description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including GitHub PR reviews with OpenRouter, reviews on new commits, Sentry issue fixes on boxd and daily Code Gardener cleanup drafts.
 ---
 
 # Beachside recipes
@@ -57,3 +57,9 @@ Find an existing Sentry integration, listener, machine reference, PR or local co
 5. Verify one approved test incident from sleep through the local ledger and a GitHub draft on the expected branch and account. Replay the same receipt and check the draft count, timing, spend, interventions and return to sleep. Distinguish accepted delivery, an unconfirmed investigation and verified publication. For updates, rotation and removal follow the copied README. Reconcile interrupted writes first and protect the customer's ledger.
 
 **Missed incident or replaced listener.** Check the existing receipt and private ledger before retrying. For the offline exercise fetch `examples/sentry-fixer/RECOVERY.md` from the same revision and follow its two cases with a complete standalone example. An ordinary retry can recover a lost acknowledgement. A `not-reproduced` result needs investigation. Do not treat a proposed inbox CLI or a fixture PR as a live service or result.
+
+## Daily Code Gardener
+
+Look for existing schedules, `beachside/code-gardener`, its open or closed PRs and `.github/beachside/maintenance`. Fetch `examples/github-maintenance/README.md` and its listed files from one reviewed upstream revision as above. Read and adapt the narrow path, assertion and opt-in comment rules to the project. Preserve uncertain cases. Test an isolated copy with Bun and no credentials. Keep the job on the protected default branch and the reviewed UTC schedule.
+
+Confirm the workflow has `contents: write` and `pull-requests: write` with the operator. Never display the token. Explain Actions cost, the duplicate guard and the recovery procedure. No broker or provider setup is needed. Open the setup PR with the enable variable unset. After merge, obtain authorization before enabling or testing on GitHub. Use manual workflow dispatch on the protected default branch with the same enable flag. Verify a quiet run, a draft's exact head and coverage links, then a repeated run with the same PR. Reconcile orphan branches before removal. Keep files shared with other recipes.
