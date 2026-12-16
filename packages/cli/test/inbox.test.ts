@@ -55,7 +55,7 @@ const path = `/api/orgs/${org.id}/inboxes/sentry`;
 let dir: string;
 let server: ReturnType<typeof Bun.serve>;
 let role: string;
-let view: typeof initial & { endpoint?: string };
+let view: typeof initial & { endpoint?: string; before?: string; nextBefore?: string | null };
 let failedRead: { path: string; status: number } | undefined;
 const post = z.looseObject({ action: z.string() });
 let posts: Array<z.infer<typeof post>>;
@@ -147,6 +147,26 @@ test("inspection scopes the receipt and reports unknown investigation outcome se
   expect((await cli("inspect", ["--event", "b".repeat(64)])).error.code).toBe("UNAVAILABLE");
   view.orgId = "elsewhere";
   expect((await cli("inspect")).error.code).toBe("UNAVAILABLE");
+});
+
+test("follow the returned page cursor and reject stale, repeated or ambiguous pages", async () => {
+  view.nextBefore = event.id;
+  const first = await cli("inspect");
+  expect(first.data.nextBefore).toBe(event.id);
+  const flags = ["--before", first.data.nextBefore];
+  expect((await cli("inspect", flags)).error.code).toBe("UNAVAILABLE");
+  view.before = event.id;
+  expect((await cli("inspect", flags)).error.code).toBe("UNAVAILABLE");
+  view.events[0]!.id = "e".repeat(64);
+  expect((await cli("inspect", flags)).error.code).toBe("UNAVAILABLE");
+  view.nextBefore = null;
+  expect((await cli("inspect", flags)).data.events[0].id).toBe("e".repeat(64));
+  expect(requests.at(-1)).toBe(`GET ${path}?before=${event.id}`);
+  const count = requests.length;
+  expect((await cli("inspect", [...flags, "--event", event.id])).error.code).toBe("USAGE");
+  expect((await cli("inspect", ["--before", "invalid"])).error.code).toBe("USAGE");
+  expect((await cli("remove", flags)).error.code).toBe("USAGE");
+  expect(requests).toHaveLength(count);
 });
 
 test("only the exact Cloud hook and an approved pilot receiver can be shown", async () => {

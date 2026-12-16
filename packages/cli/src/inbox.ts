@@ -59,6 +59,8 @@ const inbox = z.object({
   destination: alias.nullable(),
   state: z.enum(["unconfigured", "paused", "running", "removed"]),
   total: number,
+  before: hex.nullish(),
+  nextBefore: hex.nullish(),
   targets: z
     .array(z.object({ name: alias, targetId: hex, revision: number, url: preview }))
     .max(8)
@@ -74,6 +76,7 @@ function parse(flags: Flags) {
   const [verb, kind, ...rest] = flags.positionals;
   const action = actionSchema.safeParse(verb);
   const event = flags.string("event");
+  const before = flags.string("before");
   const destination = flags.string("destination");
   const revision = flags.string("if-revision");
   const apply = flags.string("apply");
@@ -82,7 +85,13 @@ function parse(flags: Flags) {
     throw usage("Use `beachside inbox <action> sentry`");
 
   if (verb === "inspect" && (revision !== undefined || apply !== undefined))
-    throw usage("Inspection takes only an optional --event");
+    throw usage("Inspection takes only an optional --event or --before");
+
+  if (
+    before !== undefined &&
+    (verb !== "inspect" || event !== undefined || !hex.safeParse(before).success)
+  )
+    throw usage("Use --before with an inspection cursor and without --event");
 
   if (
     (verb === "redirect") !== (destination !== undefined) ||
@@ -106,7 +115,7 @@ function parse(flags: Flags) {
   if (apply !== undefined && !hex.safeParse(apply).success)
     throw usage("Use the plan ID printed by the preview with --apply");
 
-  return { action: action.data, event, destination, revision, apply };
+  return { action: action.data, event, before, destination, revision, apply };
 }
 
 function failure(status: number) {
@@ -130,7 +139,7 @@ function failure(status: number) {
 }
 
 export async function inboxCommand(session: Session, flags: Flags): Promise<number> {
-  const { action, event, destination, revision, apply } = parse(flags);
+  const { action, event, before, destination, revision, apply } = parse(flags);
 
   if (session.ctx.env.BEACHSIDE_TOKEN?.trim() || session.ctx.env.GITHUB_ACTIONS === "true")
     throw new CliError(
@@ -151,7 +160,8 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
     throw new CliError("FORBIDDEN", "Owners manage inboxes. Developers can inspect.");
   const path = `/api/orgs/${encodeURIComponent(org.id)}/inboxes/sentry`;
   const auth = { token, timeoutMs: 15_000 };
-  const res = await callCloud(session, url, event ? `${path}?event=${event}` : path, auth);
+  const query = event ? `?event=${event}` : before ? `?before=${before}` : "";
+  const res = await callCloud(session, url, path + query, auth);
 
   if (res.status !== 200) throw failure(res.status);
   const parsed = await parseBody(res, inbox);
@@ -168,6 +178,10 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
   if (
     !parsed.success ||
     parsed.data.orgId !== org.id ||
+    (parsed.data.before ?? undefined) !== before ||
+    (before && parsed.data.events.some((item) => item.id === before)) ||
+    (parsed.data.nextBefore &&
+      (event || parsed.data.nextBefore !== parsed.data.events.at(-1)?.id)) ||
     (event && (parsed.data.events.length !== 1 || parsed.data.events[0]?.id !== event))
   )
     throw new CliError("UNAVAILABLE", "Cloud did not confirm this org and inbox receipt");
@@ -191,6 +205,9 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
           `${e.id}   issue ${e.issue}   ${e.delivery}   attempts ${e.attempts.length}   outcome ${e.outcome}`,
       ),
     ];
+
+    if (view.nextBefore)
+      lines.push(`Older receipts: beachside inbox inspect sentry --before ${view.nextBefore}`);
 
     if (view.endpoint) lines.push(view.endpoint);
     session.ctx.out.success({ org: org.slug, ...view }, lines.join("\n"));

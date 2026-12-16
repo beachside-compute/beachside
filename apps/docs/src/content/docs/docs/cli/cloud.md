@@ -82,6 +82,8 @@ beachside inbox inspect sentry --json
 beachside inbox inspect sentry --event "$RECEIPT_ID" --json
 ```
 
+Inspection lists the latest 25 receipts. To work back through the history, pass the returned `nextBefore` value to `beachside inbox inspect sentry --before "$NEXT_BEFORE" --json` until no cursor remains. Start from the newest page again if the cursor expires. Use `--event` alone to look up a known receipt.
+
 An accepted delivery means the receiver acknowledged the incident. The investigation outcome stays unknown until you check the fixer's ledger and verify the draft in GitHub. A missing inbox can mean the pilot is unavailable in this org.
 
 Each changing command first prints a preview. Check the org, Sentry project, repository ID, revision and destination. Repeat the same command with `--apply <plan-id>` to confirm. If Cloud cannot confirm a write, inspect before taking another action.

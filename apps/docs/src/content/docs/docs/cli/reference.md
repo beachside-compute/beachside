@@ -824,12 +824,13 @@ beachside org use sandcastle
 Inspect a Cloud Sentry pilot inbox or preview and apply an owner operation.
 
 ```sh
-beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]
+beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id> | --before <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]
 ```
 
 | Flag                   | Description                                            |
 | ---------------------- | ------------------------------------------------------ |
 | `--event <id>`         | Receipt ID for inspection or replay                    |
+| `--before <id>`        | List older receipts using nextBefore from inspection   |
 | `--destination <name>` | Staged receiver to prove while paused                  |
 | `--if-revision <n>`    | Require this destination revision                      |
 | `--apply <plan-id>`    | Apply a reviewed plan if the org and inbox still match |

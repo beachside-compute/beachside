@@ -1032,9 +1032,14 @@ export const commands: readonly CommandSpec[] = [
     name: "inbox",
     summary: "Inspect a Cloud Sentry pilot inbox or preview and apply an owner operation",
     usage:
-      "beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]",
+      "beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id> | --before <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]",
     flags: {
       event: { type: "string", value: "id", description: "Receipt ID for inspection or replay" },
+      before: {
+        type: "string",
+        value: "id",
+        description: "List older receipts using nextBefore from inspection",
+      },
       destination: {
         type: "string",
         value: "name",
