@@ -54,15 +54,15 @@ export function reviewPrompt(target: ReviewTarget) {
 
 This is a STATIC review: read the code and reason about it. Do not build, install dependencies, run tests, or run any of the project's code or scripts. Inspect the checkout with git and read-only commands; the only things you write or run beyond that are the review file and the command that posts it.
 
-1. Start with \`git diff --stat --merge-base origin/${base} HEAD\` and \`git log --oneline origin/${base}..HEAD\`. Review the full change one file at a time with \`git diff --merge-base origin/${base} HEAD -- <path>\`. Use short, focused reads for context. Go straight to the next tool call without narrating your work.
+1. List changes with \`git diff --name-status --find-renames --merge-base origin/${base} HEAD\` and \`git log --oneline origin/${base}..HEAD\`. Review the full change one file at a time with \`git --literal-pathspecs diff --find-renames --merge-base origin/${base} HEAD -- <path>\`. Safely quote each path as a separate argument. For renames, pass both the old and new paths together. Use short, focused reads for context and skip narration.
 2. Look for correctness bugs, security problems, missing or broken tests, and changes that will confuse the next reader. Skip style points that a formatter or linter would catch.
    In the lines the diff adds or changes, also flag slop:
    - Needless comments. Comments should be rare: they explain why, or something the code cannot say. Flag any that restate what the code already says, narrate the change, or label the obvious.
    - Low-value tests. Tests should protect real behavior this change adds or relies on. Flag tests that only exercise the language, runtime or a library (builtins, getters, type shapes), tests of unlikely edge cases that add upkeep without protecting anything, and tests that repeat what another test in the same file already checks.
-   Raise only findings the author should act on. Group repeated instances of the same problem. Skip praise, nits, and questions the code already answers. If there are no actionable findings, say so.
+   Raise only findings the author should act on. Skip praise, nits, and questions the code already answers.
 3. Post exactly ONE review, as a brief summary plus inline comments:
    - The summary is the review body: two or three sentences on what the change does and its overall state, with no list of findings. If you find nothing worth raising, say so there.
-   - Each finding is an inline comment on the line it concerns: describe the impact and a suggested fix in one or two sentences. Comment only on lines the diff adds or changes (the RIGHT side). A finding with no such line, such as missing tests or a problem in unchanged code, goes in the summary instead.
+   - Each finding is an inline comment on the line it concerns: describe the impact and a suggested fix in one or two sentences. Comment only on lines the diff adds or changes (the RIGHT side). If a problem repeats, comment on the first instance and name the other affected locations in that comment. A finding with no such line, such as missing tests or a problem in unchanged code, goes in the summary instead.
    Write the review as JSON to /tmp/review.json, with \`commit_id\` set to the output of \`git rev-parse HEAD\`:
      {"commit_id": "<sha>", "event": "COMMENT", "body": "<summary>", "comments": [{"path": "<file>", "line": <line in the new file>, "side": "RIGHT", "body": "<finding>"}]}
    Use \`start_line\` and \`start_side\` as well for a comment that spans several lines. Then run:
