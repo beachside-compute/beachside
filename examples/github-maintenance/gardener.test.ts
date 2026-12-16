@@ -41,6 +41,8 @@ function fixture(
     moved?: boolean;
     wrongAuthor?: boolean;
     wrongSha?: boolean;
+    footer?: boolean;
+    altered?: boolean;
     unknown?: boolean;
     unmerged?: boolean;
     truncated?: boolean;
@@ -122,7 +124,11 @@ function fixture(
                 state: "open",
                 base: parent,
                 head: { repo, ref: branch, sha: options.wrongSha ? base : sha },
-                body,
+                body: options.footer
+                  ? body.replaceAll("\n", "\r\n") + "\r\n\r\n<!-- CI footer -->\r\nBuild status"
+                  : options.altered
+                    ? "Edited\n" + body
+                    : body,
               },
             ]
           : [],
@@ -188,6 +194,13 @@ test("the draft shows exactly which coverage remains and verifies the prior merg
   expect(api.writes).toEqual(["/git/trees", "/git/commits", "/git/refs", "/pulls"]);
 });
 
+test("an automation footer leaves the verified proposal and the next run's duplicate guard intact", async () => {
+  const api = fixture(input, { footer: true });
+  expect((await api.run()).status).toBe("verified");
+  expect((await api.run()).status).toBe("existing");
+  expect(api.writes.filter((path) => path === "/pulls")).toHaveLength(1);
+});
+
 test("an uncertain removal never creates a branch", async () => {
   for (const source of [
     imports + skipped,
@@ -216,7 +229,7 @@ test("missing acknowledgement with no readback and orphaned branches stop withou
   await expect(api.run()).rejects.toThrow();
   expect(api.writes.filter((key) => key === "/pulls")).toHaveLength(1);
 
-  for (const options of [{ wrongAuthor: true }, { wrongSha: true }]) {
+  for (const options of [{ wrongAuthor: true }, { wrongSha: true }, { altered: true }]) {
     const changed = fixture(input, options);
     await expect(changed.run()).rejects.toThrow();
     expect(changed.writes.filter((key) => key === "/pulls")).toHaveLength(1);

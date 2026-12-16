@@ -24,6 +24,8 @@ async function existing(github: GitHub) {
 
   if (pulls.length === 0) return;
   const [pr] = pulls;
+  const lines = pr.body?.split(/\r?\n/) ?? [];
+  const end = lines.indexOf(marker);
 
   if (
     pulls.length !== 1 ||
@@ -32,12 +34,14 @@ async function existing(github: GitHub) {
     pr.head.ref !== head ||
     pr.base.ref !== github.base ||
     pr.user.login !== login ||
-    !pr.body?.endsWith(marker) ||
+    end < 0 ||
+    end !== lines.lastIndexOf(marker) ||
     pr.state !== "open"
   )
     throw new Error("Inspect the cleanup branch before continuing");
 
-  return pr;
+  // Repository apps may append a footer after the exact generated proposal.
+  return { ...pr, body: lines.slice(0, end + 1).join("\n") };
 }
 
 function merged(github: GitHub) {
