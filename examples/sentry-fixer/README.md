@@ -2,6 +2,8 @@
 
 This is an editable Bun application for one Sentry internal integration, one project and one GitHub repository. Its source, state and credentials belong to the customer. No Beachside Cloud account is needed.
 
+To study a receiver outage and endpoint replacement locally, see the optional [recovery exercise](RECOVERY.md). The direct listener does not depend on it.
+
 ## Delivery and restart behavior
 
 Subscribe to [issue webhooks](https://docs.sentry.io/integrations/integration-platform/webhooks/issues/) on a Sentry [internal integration](https://docs.sentry.io/integrations/integration-platform/internal-integration/). It installs on creation for one organization. Use Issues read (`event:read`). Get the installation UUID from the installation record or a verified delivery. Never trust an arbitrary first caller. Keep the integration client secret separate from the event API token.
