@@ -117,25 +117,36 @@ type Request = (path: string, init: RequestInit) => Promise<Response>;
 
 export class UnknownPublication extends Error {}
 
-export function reviewer(target: Target, request: Request, signal: AbortSignal) {
+export function reviewer(target: Target, transport: Request, signal: AbortSignal) {
   const path = `/api/v3/repos/${target.repository}/pulls/${target.number}`;
   const marker = `<!-- beachside:pr-review:${target.number}:${target.head} -->`;
 
-  async function get<T>(url: string, schema: z.ZodType<T>) {
-    const response = await request(url, { signal });
+  function request(url: string, init: RequestInit & { signal: AbortSignal }) {
+    return transport(url, {
+      ...init,
+      signal: AbortSignal.any([init.signal, AbortSignal.timeout(15_000)]),
+    });
+  }
+
+  async function get<T>(url: string, schema: z.ZodType<T>, scope: AbortSignal) {
+    const response = await request(url, { signal: scope });
 
     if (response.status !== 200) throw new Error("Could not verify GitHub state");
 
     return schema.parse(await response.json());
   }
 
-  async function current() {
-    return eligible(target, await get(path, pull));
+  async function current(scope = signal) {
+    return eligible(target, await get(path, pull, scope));
   }
 
-  async function find() {
+  async function find(scope = signal) {
     for (let page = 1; page <= 50; page++) {
-      const reviews = await get(`${path}/reviews?per_page=100&page=${page}`, z.array(review));
+      const reviews = await get(
+        `${path}/reviews?per_page=100&page=${page}`,
+        z.array(review),
+        scope,
+      );
 
       const found = reviews.find(
         (entry) =>
@@ -196,7 +207,7 @@ export function reviewer(target: Target, request: Request, signal: AbortSignal) 
       ? z.object({ id: z.int().positive() }).safeParse(await response.json().catch(() => null)).data
       : undefined;
 
-    const confirmed = await find().catch(() => null);
+    const confirmed = await find(AbortSignal.timeout(15_000)).catch(() => null);
 
     if (!confirmed || (receipt && confirmed.id !== receipt.id))
       throw new UnknownPublication("Publication unknown. Inspect GitHub before rerunning.");

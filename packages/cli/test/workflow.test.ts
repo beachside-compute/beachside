@@ -114,8 +114,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function invoke(args: string[], env: Record<string, string> = {}) {
+async function invoke(args: string[], env: Record<string, string> = {}, signal?: AbortSignal) {
   const result = await runCli(["workflow", ...args], {
+    signal,
     cwd: dir,
     env: {
       HOME: dir,
@@ -160,6 +161,7 @@ test("inspect uses the selected personal session and projects only usable connec
       org: { id: org.id, slug: org.slug, role: org.role },
       broker: { kind: "cloud", url: "https://acme.broker.example", audience: trust.audience },
       github: [app.integrationId],
+      githubPermissions: { [app.integrationId]: app.permissions },
       integrations: [{ id: model.id, kind: model.kind }],
       workflows: [rule],
     },
@@ -174,18 +176,63 @@ test("inspect uses the selected personal session and projects only usable connec
   ]);
 });
 
-test("exclude suspended, unlinked, wrong-account, missing-repo and underprivileged installations", async () => {
+test("exclude suspended, unlinked, wrong-account, missing-repo and mismatched installations", async () => {
   const installations = [
     { ...app, suspended: true },
     { ...app, integrationId: null },
     { ...app, repositorySelection: "all", accountLogin: "elsewhere" },
     { ...app, repositories: ["acme/other"] },
-    { ...app, permissions: { contents: "read", pull_requests: "read" } },
     { ...app, integrationId: "github-99" },
   ];
 
   reply(`${base}/github`, { orgId: org.id, available: true, installations });
   expect((await cli()).data.github).toEqual([]);
+});
+
+test("inspect preserves installation permissions without deciding which recipe can use them", async () => {
+  const permissions = { contents: "read", pull_requests: "read", issues: "write" };
+  reply(`${base}/github`, {
+    orgId: org.id,
+    available: true,
+    installations: [{ ...app, permissions }],
+  });
+  const { data } = await cli();
+  expect(data.github).toEqual([app.integrationId]);
+  expect(data.githubPermissions).toEqual({ [app.integrationId]: permissions });
+  const human = await invoke(["inspect", "acme/web"]);
+  expect(human.code).toBe(0);
+  expect(human.stdout).toContain("pull_requests read");
+  expect(human.stdout).toContain(`Audience: ${trust.audience}`);
+});
+
+test("invalid repository names and extra arguments fail before discovery", async () => {
+  for (const input of [["acme/.."], ["acme/."], ["acme/web", "extra"]])
+    expect((await cli(["inspect", ...input])).error.code).toBe("USAGE");
+  expect(calls).toEqual([]);
+});
+
+test("report the inactive broker before dependent endpoints and reject unmanaged keys", async () => {
+  reply(`${base}/broker`, { status: "inactive", url: null });
+  reply(`${base}/integrations`, {}, 503);
+  expect((await cli()).error.message).toContain("broker is not active");
+  expect(calls).toEqual(["GET /api/me", `GET ${base}/broker`]);
+  reply(`${base}/broker`, { status: "active", url: "https://acme.broker.example" });
+  reply(`${base}/integrations`, { orgId: org.id, managed: false, integrations: [] });
+  expect((await cli()).error.code).toBe("FORBIDDEN");
+  reply(`${base}/integrations`, {}, 429);
+  expect((await cli()).error.code).toBe("RATE_LIMIT");
+});
+
+test("interrupted self-hosted inspection uses the CLI cancellation code", async () => {
+  await config({ brokers: { own: { url: server.url.origin, adminKey } } });
+
+  const result = await invoke(
+    ["inspect", "acme/web", "--broker", "own", "--json"],
+    {},
+    AbortSignal.abort(),
+  );
+
+  expect(JSON.parse(result.stdout).error.code).toBe("INTERRUPTED");
 });
 
 test("return all candidates instead of silently picking an installation or a model", async () => {
@@ -309,7 +356,7 @@ test("self-hosted admin discovery works signed out and remains selected after lo
     })),
   });
 
-  reply("/v1/admin/workflows", { source: "deployment", audience: "own", workflows: [] });
+  reply("/v1/admin/workflows", { source: "deployment", audience: "own", workflows: [rule] });
 
   for (const stored of [
     { brokers },
@@ -322,6 +369,8 @@ test("self-hosted admin discovery works signed out and remains selected after lo
       org: null,
       broker: { kind: "self-hosted", audience: "own", source: "deployment" },
       github: ["work"],
+      githubPermissions: null,
+      workflows: [rule],
       integrations: [{ id: model.id, kind: model.kind }],
     });
   }
@@ -401,6 +450,59 @@ test("a legacy Cloud receipt cannot confirm trust without both matching IDs", as
   expect(writes).toHaveLength(4);
 });
 
+test("read-only trust needs contents access and review additionally needs pull request writes", async () => {
+  const path = `${base}/workflows`;
+  reply(path, { ...trust, workflows: [] });
+  const read = args.map((value) => (value === "pr-review" ? "read-only" : value));
+
+  for (const permissions of [{ contents: "read" }, { contents: "write", pull_requests: "read" }]) {
+    reply(`${base}/github`, {
+      orgId: org.id,
+      available: true,
+      installations: [{ ...app, permissions }],
+    });
+    expect((await cli(args)).error.code).toBe("FORBIDDEN");
+    const { data } = await cli(read);
+    expect(data.workflow.githubAccess).toBe("read-only");
+    reply(`POST ${path}`, data.workflow, 201);
+    expect((await cli([...read, "--apply", data.planId])).data.action).toBe("created");
+  }
+
+  reply(`${base}/github`, {
+    orgId: org.id,
+    available: true,
+    installations: [{ ...app, permissions: { pull_requests: "write" } }],
+  });
+  expect((await cli(read)).error.code).toBe("FORBIDDEN");
+  expect(writes).toHaveLength(2);
+});
+
+test("forward operator networking and OS settings to gh without repository or broker overrides", async () => {
+  await writeFile(
+    join(dir, "gh"),
+    `#!/bin/sh
+test -z "$GH_REPO$GIT_DIR$BEACHSIDE_BROKER_ADMIN_KEY" || exit 1
+test "$GH_HOST" = github.com && test "$HTTPS_PROXY" = "http://proxy.invalid" && test "$no_proxy" = "127.0.0.1" || exit 1
+test "$SSL_CERT_FILE" = /ca.pem && test "$APPDATA" = /data && test "$SYSTEMROOT" = /sys || exit 1
+/bin/cat "$HOME/repository.json"
+`,
+  );
+
+  const result = await cli(args, {
+    GH_REPO: "other/repo",
+    GH_HOST: "other.invalid",
+    GIT_DIR: "/some/repo",
+    BEACHSIDE_BROKER_ADMIN_KEY: hidden,
+    HTTPS_PROXY: "http://proxy.invalid",
+    no_proxy: "127.0.0.1",
+    SSL_CERT_FILE: "/ca.pem",
+    APPDATA: "/data",
+    SYSTEMROOT: "/sys",
+  });
+
+  expect(result.data.action).toBe("unchanged");
+});
+
 test("model-only trust never requests GitHub permissions", async () => {
   const path = `${base}/workflows`;
   reply(path, { ...trust, workflows: [] });
@@ -462,7 +564,7 @@ test("pin an offered workflow ETag through preview and reject a race or downgrad
   replies.set(path, () => Response.json(rules, { headers: { etag: '"next-version"' } }));
   expect((await cli(apply)).error.code).toBe("CONFLICT");
 
-  for (const etag of ['W/"weak"', '"one", "two"', "*"]) {
+  for (const etag of ['W/"weak"', '"one", "two"', "*", '""', "unquoted"]) {
     replies.set(path, () => Response.json(rules, { headers: { etag } }));
     expect((await cli()).ok).toBe(true);
     expect((await cli(args)).error.code).toBe("UNAVAILABLE");
@@ -481,6 +583,10 @@ test("require repository identity on versioned Cloud rules and creation receipts
   const path = `${base}/workflows`;
   replies.set(path, () => Response.json(trust, { headers: { etag: tag } }));
   expect((await cli()).data.workflows).toEqual([rule]);
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  const legacy = { ...rule, repositoryId: "legacy", repositoryOwnerId: "27" };
+  reply(path, { ...trust, workflows: [legacy], supportsCreateFor: true });
+  expect((await cli()).data.workflows).toEqual([legacy]);
   expect((await cli(args)).error.code).toBe("UNAVAILABLE");
   replies.set(path, () => Response.json({ ...trust, workflows: [] }, { headers: { etag: tag } }));
   const preview = await cli(args);
@@ -547,6 +653,55 @@ test("bind preview to the default branch, repository identity and operator, and 
   reply("/api/me", { user, orgs: [{ ...org, role: "viewer" }] });
   expect((await cli(apply)).error.code).toBe("FORBIDDEN");
   expect(writes).toHaveLength(0);
+});
+
+test("map workflow refusals consistently without retrying in either mode", async () => {
+  reply(`${base}/workflows`, { ...trust, workflows: [] });
+  const hosted = [...args, "--broker", "cloud"];
+  const cloud = (await cli(hosted)).data;
+  await config({
+    cloud: { url: server.url.origin, token, org: org.id },
+    brokers: { own: { url: server.url.origin, adminKey } },
+  });
+  reply("/v1/admin/integrations", {
+    integrations: [model, { ...model, id: app.integrationId, kind: "github" }].map((key) => ({
+      ...key,
+      credentialSource: "encrypted-store",
+      credentialVersion: 1,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    })),
+  });
+  const local = [...args, "--broker", "own"];
+  const rules = { source: "runtime", audience: "own", workflows: [rule] };
+  reply("/v1/admin/workflows", rules);
+  expect((await cli(local)).error.code).toBe("UNAVAILABLE");
+  reply("/v1/admin/workflows", { ...rules, workflows: [] });
+  const direct = (await cli(local)).data;
+
+  for (const [status, code] of [
+    [429, "RATE_LIMIT"],
+    [404, "NOT_FOUND"],
+  ] as const) {
+    reply(`POST ${base}/workflows`, {}, status);
+    reply("POST /v1/admin/workflows", {}, status);
+
+    for (const [request, plan] of [
+      [hosted, cloud],
+      [local, direct],
+    ] as const)
+      expect((await cli([...request, "--apply", plan.planId])).error).toMatchObject({
+        code,
+        outcome: "rejected",
+      });
+  }
+
+  reply(`POST ${base}/workflows`, {}, 412);
+  expect((await cli([...hosted, "--apply", cloud.planId])).error).toMatchObject({
+    code: "CONFLICT",
+    hint: "inspect the current rules and preview again",
+  });
+  expect(writes).toHaveLength(5);
 });
 
 test("a refused write stays refused and uncertain publication is never retried", async () => {
@@ -623,6 +778,9 @@ test("the first self-hosted trust pins repository IDs and discloses the change f
   );
   const guarded = await cli(request);
   reply("POST /v1/admin/workflows", { error: "workflows_changed" }, 412);
-  expect((await cli([...request, "--apply", guarded.data.planId])).error.code).toBe("CONFLICT");
+  expect((await cli([...request, "--apply", guarded.data.planId])).error).toMatchObject({
+    code: "CONFLICT",
+    hint: "inspect the current rules and preview again",
+  });
   expect(conditions).toEqual([null, null, tag]);
 });

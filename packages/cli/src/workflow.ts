@@ -7,6 +7,7 @@ import { callCloud, parseBody } from "./cloud-http";
 import type { Flags } from "./commands";
 import { CliError, usage } from "./output";
 import type { Session } from "./session";
+import { workflowError } from "./workflow-error";
 import { trustWorkflow, samePolicy, unknownWrite } from "./workflow-trust";
 
 const repositoryName = z
@@ -20,8 +21,8 @@ const audience = z.string().regex(/^[!-~]{1,256}$/);
 
 const policy = z.object({
   repository: repositoryName,
-  repositoryId: githubId.optional(),
-  repositoryOwnerId: githubId.optional(),
+  repositoryId: z.string().optional(),
+  repositoryOwnerId: z.string().optional(),
   ref: z.string().min(1),
   workflowRef: z.string().min(1),
   jobWorkflowRef: z.string().optional(),
@@ -31,7 +32,7 @@ const policy = z.object({
   allRepositories: z.boolean().optional(),
 });
 
-const brokerPolicy = policy.required({ repositoryId: true, repositoryOwnerId: true });
+const brokerPolicy = policy.extend({ repositoryId: githubId, repositoryOwnerId: githubId });
 
 const installation = z.object({
   installationId: z.int().positive(),
@@ -40,7 +41,7 @@ const installation = z.object({
   integrationId: integrationId.nullable(),
   repositorySelection: z.enum(["all", "selected"]),
   repositories: z.array(z.string()),
-  permissions: z.object({ contents: z.string().optional(), pull_requests: z.string().optional() }),
+  permissions: z.record(z.string(), z.string()),
 });
 
 const brokerOrigin = z
@@ -56,7 +57,7 @@ function workflowTag(response: Response) {
 
   if (tag === null) return;
 
-  return /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag) ? tag : null;
+  return /^"[\x21\x23-\x7e\x80-\xff]+"$/.test(tag) ? tag : null;
 }
 
 function matchingPolicies(repository: string, policies: z.infer<typeof policy>[]) {
@@ -107,10 +108,13 @@ async function hosted(session: Session, repository: string) {
       );
 
     if (!response.ok)
-      throw new CliError(
-        response.status === 404 ? "NOT_FOUND" : "UNAVAILABLE",
-        `Could not verify ${route} for the selected org (HTTP ${response.status})`,
-        "check the org and its broker on the Credentials page",
+      throw (
+        workflowError(response.status) ??
+        new CliError(
+          "UNAVAILABLE",
+          `Could not verify ${route} for the selected org (HTTP ${response.status})`,
+          "check the org and its broker on the Credentials page",
+        )
       );
 
     const parsed = await parseBody(response, schema);
@@ -130,8 +134,16 @@ async function hosted(session: Session, repository: string) {
   const orgId = z.literal(id);
   const managed = z.boolean();
 
-  const [broker, keys, github, trust] = await Promise.all([
-    get("broker", brokerStatus),
+  const broker = await get("broker", brokerStatus);
+
+  if (broker.status !== "active" || !broker.url)
+    throw new CliError(
+      "UNAVAILABLE",
+      "The org's broker is not active or returned an invalid origin",
+      "check the broker on the Credentials page",
+    );
+
+  const [keys, github, trust] = await Promise.all([
     get("integrations", z.object({ orgId, managed, integrations: z.array(connection) })),
     get(
       "github",
@@ -149,13 +161,6 @@ async function hosted(session: Session, repository: string) {
     ),
   ]);
 
-  if (broker.status !== "active" || !broker.url)
-    throw new CliError(
-      "UNAVAILABLE",
-      "The org's broker is not active or returned an invalid origin",
-      "check the broker on the Credentials page",
-    );
-
   if (!keys.managed || !trust.managed)
     throw new CliError(
       "FORBIDDEN",
@@ -166,27 +171,28 @@ async function hosted(session: Session, repository: string) {
   const supportsCreateFor = trust.supportsCreateFor === true;
   const [owner] = repository.toLowerCase().split("/");
 
-  const githubIds = github.installations.flatMap((app) => {
-    const covers =
-      app.repositorySelection === "all" ||
-      app.repositories.some((name) => name.toLowerCase() === repository.toLowerCase());
+  const githubPermissions = Object.fromEntries(
+    github.installations.flatMap((app) => {
+      const covers =
+        app.repositorySelection === "all" ||
+        app.repositories.some((name) => name.toLowerCase() === repository.toLowerCase());
 
-    return github.available &&
-      !app.suspended &&
-      app.accountLogin.toLowerCase() === owner &&
-      covers &&
-      app.integrationId === `github-${app.installationId}` &&
-      (app.permissions.contents === "read" || app.permissions.contents === "write") &&
-      app.permissions.pull_requests === "write"
-      ? [app.integrationId]
-      : [];
-  });
+      return github.available &&
+        !app.suspended &&
+        app.accountLogin.toLowerCase() === owner &&
+        covers &&
+        app.integrationId === `github-${app.installationId}`
+        ? [[app.integrationId, app.permissions] as const]
+        : [];
+    }),
+  );
 
   const data = {
     repository,
     org: { id, slug, role },
     broker: { kind: "cloud" as const, url: broker.url, audience: trust.audience },
-    github: githubIds,
+    github: Object.keys(githubPermissions),
+    githubPermissions,
     integrations: keys.integrations.flatMap(({ id, kind, enabled }) =>
       enabled && kind !== "github" ? [{ id, kind }] : [],
     ),
@@ -198,6 +204,7 @@ async function hosted(session: Session, repository: string) {
     actor: me.user.id,
     etag,
     supportsCreateFor,
+    identitiesVerified: data.workflows.every((rule) => brokerPolicy.safeParse(rule).success),
     async add(workflow: BrokerWorkflowInput, file: string) {
       const {
         repository,
@@ -241,10 +248,13 @@ async function hosted(session: Session, repository: string) {
         );
 
       if (response.status >= 400 && response.status < 500 && response.status !== 408)
-        throw new CliError(
-          "CONFLICT",
-          `Cloud refused the trust change (HTTP ${response.status})`,
-          "inspect this repository's connections and workflow trust again",
+        throw (
+          workflowError(response.status) ??
+          new CliError(
+            "CONFLICT",
+            `Cloud refused the trust change (HTTP ${response.status})`,
+            "inspect this repository's connections and workflow trust again",
+          )
         );
 
       const result = await parseBody(response, brokerPolicy);
@@ -273,7 +283,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
 
   try {
     let etag: string | null | undefined;
-    let stale = false;
+    let refusal: CliError | undefined;
 
     const admin = createCredentialBrokerAdmin({
       url: target.url,
@@ -286,7 +296,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
 
         if (rules && request.method === "GET") etag = workflowTag(response);
 
-        if (rules && request.method === "POST" && response.status === 412) stale = true;
+        if (rules && request.method === "POST") refusal = workflowError(response.status);
 
         return response;
       },
@@ -300,7 +310,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     ]);
 
     const parsed = z
-      .object({ audience: audience.nullable(), workflows: z.array(brokerPolicy) })
+      .object({ audience: audience.nullable(), workflows: z.array(policy) })
       .safeParse(trust);
 
     if (!parsed.success)
@@ -317,6 +327,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
         audience: parsed.data.audience,
         source: trust.source,
       },
+      githubPermissions: null,
       github: usable.flatMap(({ id, kind }) => (kind === "github" ? [id] : [])),
       integrations: usable.flatMap(({ id, kind }) => (kind !== "github" ? [{ id, kind }] : [])),
       workflows: matchingPolicies(repository, parsed.data.workflows),
@@ -327,17 +338,12 @@ async function inspect(session: Session, repository: string, chosen?: string) {
       actor: null,
       etag,
       supportsCreateFor: false,
+      identitiesVerified: data.workflows.every((rule) => brokerPolicy.safeParse(rule).success),
       async add(workflow: BrokerWorkflowInput, _file: string, audience: string) {
         const updated = await admin.workflows
           .add(workflow, { ...options, audience })
           .catch((cause) => {
-            if (stale)
-              throw new CliError(
-                "CONFLICT",
-                "Workflow trust changed during the request",
-                "inspect the current rules and preview again",
-              );
-            throw cause;
+            throw refusal ?? cause;
           });
 
         const result = z.array(brokerPolicy).safeParse(updated.workflows);
@@ -353,10 +359,13 @@ async function inspect(session: Session, repository: string, chosen?: string) {
   } catch (cause) {
     if (!(cause instanceof CredentialBrokerError)) throw cause;
 
-    throw new CliError(
-      cause.code,
-      "Could not read the selected broker's workflow settings",
-      "check the broker URL, admin key and workflow support",
+    throw (
+      workflowError(cause.code) ??
+      new CliError(
+        cause.code,
+        "Could not read the selected broker's workflow settings",
+        "check the broker URL, admin key and workflow support",
+      )
     );
   }
 }
@@ -396,13 +405,23 @@ export async function workflowCommand(session: Session, flags: Flags): Promise<n
 
   const { data } = access;
 
+  const github = data.github.map((id) => {
+    const permissions = data.githubPermissions?.[id];
+
+    if (!permissions) return id;
+
+    const access = Object.entries(permissions).map(([key, value]) => `${key} ${value}`);
+
+    return `${id} (${access.join(", ") || "no recorded permissions"})`;
+  });
+
   session.ctx.out.success(
     data,
     [
       `${data.repository} on ${data.broker.url}`,
       data.org ? `Org: ${data.org.slug} (${data.org.role})` : "Self-hosted broker",
       `Audience: ${data.broker.audience ?? "not configured"}`,
-      `GitHub: ${data.github.join(", ") || "no review connection"}`,
+      `GitHub: ${github.join(", ") || "no linked connection"}`,
       `Integrations: ${data.integrations.map((entry) => `${entry.id} (${entry.kind})`).join(", ") || "none"}`,
       ...data.workflows.map(
         (rule) => `${rule.workflowRef} (${rule.event}): ${rule.integrations.join(", ")}`,

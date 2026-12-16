@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { Flags } from "./commands";
 import { CliError, usage } from "./output";
 import type { Session } from "./session";
+import { workflowError } from "./workflow-error";
 import type { WorkflowAccess, WorkflowPolicy } from "./workflow";
 
 const repoResponse = z.object({
@@ -30,22 +31,37 @@ const events = z.enum([
 const presets = z.enum(["pr-review", "read-only"]);
 
 async function githubRepository(session: Session, repository: string) {
-  const { HOME, PATH, XDG_CONFIG_HOME, GH_CONFIG_DIR, GH_TOKEN, GITHUB_TOKEN } = session.ctx.env;
+  const allowed = new Set([
+    "HOME",
+    "PATH",
+    "XDG_CONFIG_HOME",
+    "GH_CONFIG_DIR",
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+  ]);
+
+  const env = Object.fromEntries(
+    Object.entries(session.ctx.env).filter(([key]) => allowed.has(key.toUpperCase())),
+  );
 
   try {
     const { stdout } = await promisify(execFile)(
       "gh",
       ["api", "--hostname", "github.com", `repos/${repository}`],
       {
-        env: {
-          HOME,
-          PATH,
-          XDG_CONFIG_HOME,
-          GH_CONFIG_DIR,
-          GH_TOKEN,
-          GITHUB_TOKEN,
-          GH_PROMPT_DISABLED: "1",
-        },
+        env: { ...env, GH_PROMPT_DISABLED: "1", GH_HOST: "github.com" },
         cwd: session.ctx.cwd,
         signal: session.ctx.signal,
         timeout: 15_000,
@@ -103,17 +119,18 @@ async function apply(
     if (cause instanceof CliError && cause.code !== "UNAVAILABLE" && cause.code !== "INTERRUPTED")
       throw cause;
 
-    if (
-      cause instanceof CredentialBrokerError &&
-      ["UNAUTHENTICATED", "FORBIDDEN", "CONFLICT", "RATE_LIMIT", "INVALID_ARGUMENT"].includes(
-        cause.code,
-      )
-    )
-      throw new CliError(
-        cause.code,
-        "The broker refused the workflow change",
-        "check the broker's admin key, integrations and OIDC audience",
-      );
+    if (cause instanceof CredentialBrokerError) {
+      const error = workflowError(cause.code);
+
+      if (error && error.code !== "INTERRUPTED") throw error;
+
+      if (["UNAUTHENTICATED", "FORBIDDEN", "CONFLICT", "INVALID_ARGUMENT"].includes(cause.code))
+        throw new CliError(
+          cause.code,
+          "The broker refused the workflow change",
+          "check the broker's admin key, integrations and OIDC audience",
+        );
+    }
 
     throw unknownWrite(workflow);
   }
@@ -127,6 +144,7 @@ export async function trustWorkflow(
 ): Promise<number> {
   const { data, actor, etag, supportsCreateFor } = access;
   const { broker, org } = data;
+
   const event = events.safeParse(flags.string("event"));
   const integrations = flags.strings("integration").sort();
   const githubAccess = presets.optional().safeParse(flags.string("github-access"));
@@ -140,15 +158,11 @@ export async function trustWorkflow(
       "use `beachside workflow inspect` to read the rules and check the deployment before creating trust",
     );
 
-  if (
-    broker.kind === "cloud" &&
-    (etag || supportsCreateFor) &&
-    data.workflows.some((rule) => !rule.repositoryId || !rule.repositoryOwnerId)
-  )
+  if ((broker.kind === "self-hosted" || etag || supportsCreateFor) && !access.identitiesVerified)
     throw new CliError(
       "UNAVAILABLE",
-      "Cloud did not identify the repository and owner for every matching rule",
-      "check the selected Cloud deployment before creating trust",
+      "The broker did not identify the repository and owner for every matching rule",
+      "inspect the existing trust with the broker administrator before changing it",
     );
 
   if (!file || !/^[\w.-]+\.ya?ml$/.test(file))
@@ -186,6 +200,22 @@ export async function trustWorkflow(
       "Use --github-access read-only or pr-review with exactly one eligible GitHub connection",
       "check the GitHub App installation and connection IDs with `beachside workflow inspect`",
     );
+
+  if (github[0] && data.githubPermissions) {
+    const permissions = data.githubPermissions[github[0]];
+
+    if (
+      (permissions?.contents !== "read" && permissions?.contents !== "write") ||
+      (githubAccess.data === "pr-review" && permissions.pull_requests !== "write")
+    )
+      throw new CliError(
+        "FORBIDDEN",
+        "The GitHub installation lacks permissions for the selected preset",
+        githubAccess.data === "pr-review"
+          ? "choose an installation with contents read and pull requests write"
+          : "choose an installation with contents read",
+      );
+  }
 
   if (
     integrations.some(

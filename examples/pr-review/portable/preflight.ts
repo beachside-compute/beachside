@@ -17,14 +17,33 @@ const connections = z.object({
   data: z.object({
     repository: z.string(),
     github: z.array(id),
+    githubPermissions: z.record(id, z.record(z.string(), z.string())).nullish(),
     integrations: z.array(z.object({ id, kind: z.string() })),
   }),
 });
 
+function operatorEnvironment(command: string) {
+  const env: NodeJS.ProcessEnv = { GH_PROMPT_DISABLED: "1", GH_HOST: "github.com" };
+
+  const system =
+    /^(HOME|PATH|APPDATA|LOCALAPPDATA|USERPROFILE|SYSTEMROOT|PATHEXT|TEMP|TMP|XDG_CONFIG_HOME|HTTPS?_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
+
+  const credentials =
+    command === "gh"
+      ? /^(GH_CONFIG_DIR|GH_TOKEN|GITHUB_TOKEN)$/i
+      : /^(BEACHSIDE_.*|GITHUB_ACTIONS)$/i;
+
+  for (const [key, value] of Object.entries(process.env)) {
+    if (system.test(key) || credentials.test(key)) env[key] = value;
+  }
+
+  return env;
+}
+
 async function run(command: string, args: string[]) {
   const { stdout } = await promisify(execFile)(command, args, {
     timeout: 30_000,
-    env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_HOST: "github.com" },
+    env: operatorEnvironment(command),
   });
 
   return stdout;
@@ -105,7 +124,19 @@ export async function preflight(args: string[], execute = run) {
     return null;
   }
 
-  const github = choose("github", data.github);
+  const github = choose(
+    "github",
+    data.github.filter((id) => {
+      if (!data.githubPermissions) return true;
+
+      const permissions = data.githubPermissions[id];
+
+      return (
+        (permissions?.contents === "read" || permissions?.contents === "write") &&
+        permissions.pull_requests === "write"
+      );
+    }),
+  );
 
   const openrouter = choose(
     "openrouter",
