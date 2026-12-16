@@ -31,9 +31,12 @@ export const branch = z.object({ ref: z.string(), sha, repo: repo.nullable() });
 
 export class UnknownWrite extends Error {}
 
-export class ReadFailure extends Error {
-  constructor(readonly status: number) {
-    super(`GitHub read failed (${status})`);
+export class RequestFailure extends Error {
+  constructor(
+    readonly status: number,
+    action: "read" | "write" = "read",
+  ) {
+    super(`GitHub ${action} failed (${status})`);
   }
 }
 
@@ -80,7 +83,7 @@ export class GitHub {
       {},
     );
 
-    if (!metadata.ok) throw new Error("Cannot inspect repository");
+    if (!metadata.ok) throw new RequestFailure(metadata.status);
 
     const data = repo
       .extend({ default_branch: z.string().regex(/^[\w.-]+(?:\/[\w.-]+)*$/) })
@@ -106,7 +109,7 @@ export class GitHub {
       return await this.read(path, schema, "manual");
     } catch (error) {
       if (
-        error instanceof ReadFailure &&
+        error instanceof RequestFailure &&
         [301, 302, 303, 307, 308, 404, 410].includes(error.status)
       )
         return;
@@ -123,7 +126,7 @@ export class GitHub {
       redirect,
     });
 
-    if (!response.ok) throw new ReadFailure(response.status);
+    if (!response.ok) throw new RequestFailure(response.status);
 
     return schema.parse(await response.json());
   }
@@ -140,7 +143,7 @@ export class GitHub {
     }).catch(() => null);
 
     if (response && response.status >= 400 && response.status < 500 && response.status !== 408)
-      throw new Error(`GitHub refused the write (${response.status})`);
+      throw new RequestFailure(response.status, "write");
 
     if (response?.status === (method === "POST" ? 201 : 200)) {
       const result = schema.safeParse(await response.json().catch(() => null));
