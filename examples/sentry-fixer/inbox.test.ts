@@ -116,11 +116,17 @@ test("verify signatures and routing before deduplicating by incident across repl
     expect(reply.status).toBe(200);
     expect(await reply.text()).toBe(challenge.proof);
     expect(db.query("SELECT id FROM jobs").all()).toEqual([]);
-    const fresh = make();
+    const wire = await make().text();
+    const invalidData = wire.replace('"data":{', '"data":{"newMetadata":true,');
+    expect((await handle(resign(invalidData, id))).status).toBe(400);
+    const fresh = resign(wire.replace("{", '{"newMetadata":true,'), id);
     const rotated = "v1," + Buffer.alloc(32).toString("base64");
     fresh.headers.set("webhook-signature", rotated + " " + fresh.headers.get("webhook-signature"));
     expect((await handle(fresh)).status).toBe(202);
-    const replay = resign(await make().text(), "msg_" + "f".repeat(48));
+    expect(db.query("SELECT json_type(payload, '$.newMetadata') AS extra FROM jobs").get()).toEqual(
+      { extra: null },
+    );
+    const replay = resign(wire, "msg_" + "f".repeat(48));
     expect((await handle(replay)).status).toBe(202);
     expect(
       db

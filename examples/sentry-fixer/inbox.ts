@@ -26,7 +26,7 @@ const envelope = z.union([
     type: z.literal("terminated"),
     error: z.object({ code: z.int(), message: z.string() }),
   }),
-  z.strictObject({
+  z.object({
     name: z.literal("sentry.issue"),
     eventId: z.ulid(),
     timestamp: z.iso.datetime(),
