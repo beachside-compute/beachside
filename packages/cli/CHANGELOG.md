@@ -1,5 +1,26 @@
 # @beachside/cli
 
+## 0.34.0
+
+### Minor Changes
+
+- [#448](https://github.com/beachside-compute/beachside/pull/448) [`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `beachside create` and `beachside run` take `--idle <duration>` to sleep an idle sandbox, `--wake-on-request` to require that a preview request wakes it, and `--ttl none` to keep a sandbox until you remove it, where the provider allows. New `beachside preview <sandbox> <port>` prints the URL for a port and whether a request wakes the sandbox, and `beachside inspect` shows how the sandbox sleeps.
+
+- [#452](https://github.com/beachside-compute/beachside/pull/452) [`79800c2`](https://github.com/beachside-compute/beachside/commit/79800c26998739864421006ac69f3d534116076d) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Use `beachside workflow inspect owner/repo --json` to see the selected broker, available connections and existing GitHub Actions trust for a repository.
+
+- [#453](https://github.com/beachside-compute/beachside/pull/453) [`48ac2ad`](https://github.com/beachside-compute/beachside/commit/48ac2adc2697a93c7b97772009031c2d54ff8ef1) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Preview a missing GitHub Actions trust rule with `beachside workflow trust` and apply the reviewed scope without replacing an existing rule.
+
+### Patch Changes
+
+- [#462](https://github.com/beachside-compute/beachside/pull/462) [`74cb32d`](https://github.com/beachside-compute/beachside/commit/74cb32d9c2b936f8d3f7bf4596b9c973d30c5d50) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Pin the reviewed workflow policy version during trust creation when the broker supports conditional changes, and warn when coordination with other administrators is needed.
+
+- [#451](https://github.com/beachside-compute/beachside/pull/451) [`e10be21`](https://github.com/beachside-compute/beachside/commit/e10be21fbaaa4d37c554102fa27d43a9352d6f45) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - `detach()` on a process rejects with `UNSUPPORTED`, and changes nothing, where the provider would end the process once you disconnect. Adapters report this with `detachProblem`.
+
+- [#455](https://github.com/beachside-compute/beachside/pull/455) [`05402ee`](https://github.com/beachside-compute/beachside/commit/05402ee71efd8ab47126f901cb5fb6fe0280a094) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - The CLI guide points coding agents to the shared recipe skill for setting up and changing PR review.
+- Updated dependencies [[`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279), [`e10be21`](https://github.com/beachside-compute/beachside/commit/e10be21fbaaa4d37c554102fa27d43a9352d6f45)]:
+  - beachside@0.33.0
+  - @beachside/adapter@0.29.0
+
 ## 0.33.1
 
 ### Patch Changes

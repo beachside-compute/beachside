@@ -1,5 +1,18 @@
 # @beachside/boxd
 
+## 0.29.0
+
+### Minor Changes
+
+- [#448](https://github.com/beachside-compute/beachside/pull/448) [`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - boxd sleeps idle machines with `lifecycle.idleSeconds` and wakes them on a preview request. `sleep: "standby"` keeps memory in RAM instead of hibernating, `idle.ignoreOutbound` lets only inbound connections keep a machine awake, and `create({ lifecycle: { lifetimeSeconds: null } })` keeps a machine until you destroy it.
+
+- [#451](https://github.com/beachside-compute/beachside/pull/451) [`e10be21`](https://github.com/beachside-compute/beachside/commit/e10be21fbaaa4d37c554102fa27d43a9352d6f45) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - boxd machines keep bot protection on by default, so crawlers no longer wake them or stop them sleeping; preview URLs are not affected, and `botProtection: "off"` restores the old behavior. `detach()` leaves a process running after your program exits on images that run systemd, including boxd's default, and rejects with `UNSUPPORTED` on images where boxd ends it.
+
+### Patch Changes
+
+- Updated dependencies [[`38c7232`](https://github.com/beachside-compute/beachside/commit/38c723260b9fcbf3949443b27a8f448b8c85d279), [`e10be21`](https://github.com/beachside-compute/beachside/commit/e10be21fbaaa4d37c554102fa27d43a9352d6f45)]:
+  - @beachside/adapter@0.29.0
+
 ## 0.28.1
 
 ### Patch Changes
