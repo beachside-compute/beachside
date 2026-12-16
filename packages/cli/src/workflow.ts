@@ -35,7 +35,7 @@ const installation = z.object({
   integrationId: integrationId.nullable(),
   repositorySelection: z.enum(["all", "selected"]),
   repositories: z.array(z.string()),
-  permissions: z.object({ contents: z.string().optional(), pull_requests: z.string().optional() }),
+  permissions: z.record(z.string(), z.string()),
 });
 
 const brokerOrigin = z
@@ -45,6 +45,31 @@ const brokerOrigin = z
 
 const brokerStatus = z.object({ status: z.string(), url: brokerOrigin.nullable() });
 const connection = z.object({ id: integrationId, kind: z.string(), enabled: z.boolean() });
+
+function workflowError(reason: number | CredentialBrokerError["code"]) {
+  if (reason === "WAIT_ABORTED") return new CliError("INTERRUPTED", "Interrupted");
+
+  if (reason === 429 || reason === "RATE_LIMIT")
+    return new CliError(
+      "RATE_LIMIT",
+      "Workflow requests are rate limited",
+      "wait before inspecting workflow trust again",
+    );
+
+  if (reason === 404 || reason === "NOT_FOUND")
+    return new CliError(
+      "NOT_FOUND",
+      "Workflow settings or a required connection were not found",
+      "check the selected org, broker and connection IDs",
+    );
+
+  if (reason === 412)
+    return new CliError(
+      "CONFLICT",
+      "Workflow trust or repository metadata changed during the request",
+      "inspect the current rules and preview again",
+    );
+}
 
 function matchingPolicies(repository: string, policies: z.infer<typeof policy>[]) {
   return policies.filter((rule) => rule.repository.toLowerCase() === repository.toLowerCase());
@@ -93,10 +118,13 @@ async function hosted(session: Session, repository: string) {
       );
 
     if (!response.ok)
-      throw new CliError(
-        response.status === 404 ? "NOT_FOUND" : "UNAVAILABLE",
-        `Could not verify ${route} for the selected org (HTTP ${response.status})`,
-        "check the org and its broker on the Credentials page",
+      throw (
+        workflowError(response.status) ??
+        new CliError(
+          "UNAVAILABLE",
+          `Could not verify ${route} for the selected org (HTTP ${response.status})`,
+          "check the org and its broker on the Credentials page",
+        )
       );
 
     const parsed = await parseBody(response, schema);
@@ -114,15 +142,7 @@ async function hosted(session: Session, repository: string) {
   const orgId = z.literal(id);
   const managed = z.boolean();
 
-  const [broker, keys, github, trust] = await Promise.all([
-    get("broker", brokerStatus),
-    get("integrations", z.object({ orgId, managed, integrations: z.array(connection) })),
-    get(
-      "github",
-      z.object({ orgId, available: z.boolean(), installations: z.array(installation) }),
-    ),
-    get("workflows", z.object({ orgId, managed, audience, workflows: z.array(policy) })),
-  ]);
+  const broker = await get("broker", brokerStatus);
 
   if (broker.status !== "active" || !broker.url)
     throw new CliError(
@@ -130,6 +150,15 @@ async function hosted(session: Session, repository: string) {
       "The org's broker is not active or returned an invalid origin",
       "check the broker on the Credentials page",
     );
+
+  const [keys, github, trust] = await Promise.all([
+    get("integrations", z.object({ orgId, managed, integrations: z.array(connection) })),
+    get(
+      "github",
+      z.object({ orgId, available: z.boolean(), installations: z.array(installation) }),
+    ),
+    get("workflows", z.object({ orgId, managed, audience, workflows: z.array(policy) })),
+  ]);
 
   if (!keys.managed || !trust.managed)
     throw new CliError(
@@ -140,27 +169,28 @@ async function hosted(session: Session, repository: string) {
 
   const [owner] = repository.toLowerCase().split("/");
 
-  const githubIds = github.installations.flatMap((app) => {
-    const covers =
-      app.repositorySelection === "all" ||
-      app.repositories.some((name) => name.toLowerCase() === repository.toLowerCase());
+  const githubPermissions = Object.fromEntries(
+    github.installations.flatMap((app) => {
+      const covers =
+        app.repositorySelection === "all" ||
+        app.repositories.some((name) => name.toLowerCase() === repository.toLowerCase());
 
-    return github.available &&
-      !app.suspended &&
-      app.accountLogin.toLowerCase() === owner &&
-      covers &&
-      app.integrationId === `github-${app.installationId}` &&
-      (app.permissions.contents === "read" || app.permissions.contents === "write") &&
-      app.permissions.pull_requests === "write"
-      ? [app.integrationId]
-      : [];
-  });
+      return github.available &&
+        !app.suspended &&
+        app.accountLogin.toLowerCase() === owner &&
+        covers &&
+        app.integrationId === `github-${app.installationId}`
+        ? [[app.integrationId, app.permissions] as const]
+        : [];
+    }),
+  );
 
   return {
     repository,
     org: { id, slug, role },
     broker: { kind: "cloud" as const, url: broker.url, audience: trust.audience },
-    github: githubIds,
+    github: Object.keys(githubPermissions),
+    githubPermissions,
     integrations: keys.integrations.flatMap(({ id, kind, enabled }) =>
       enabled && kind !== "github" ? [{ id, kind }] : [],
     ),
@@ -211,6 +241,7 @@ async function inspect(session: Session, repository: string, chosen?: string) {
         audience: parsed.data.audience,
         source: trust.source,
       },
+      githubPermissions: null,
       github: usable.flatMap(({ id, kind }) => (kind === "github" ? [id] : [])),
       integrations: usable.flatMap(({ id, kind }) => (kind !== "github" ? [{ id, kind }] : [])),
       workflows: matchingPolicies(repository, parsed.data.workflows),
@@ -218,10 +249,13 @@ async function inspect(session: Session, repository: string, chosen?: string) {
   } catch (cause) {
     if (!(cause instanceof CredentialBrokerError)) throw cause;
 
-    throw new CliError(
-      cause.code,
-      "Could not read the selected broker's workflow settings",
-      "check the broker URL, admin key and workflow support",
+    throw (
+      workflowError(cause.code) ??
+      new CliError(
+        cause.code,
+        "Could not read the selected broker's workflow settings",
+        "check the broker URL, admin key and workflow support",
+      )
     );
   }
 }
@@ -235,13 +269,23 @@ export async function workflowCommand(session: Session, flags: Flags): Promise<n
 
   const data = await inspect(session, repository.data, flags.string("broker"));
 
+  const github = data.github.map((id) => {
+    const permissions = data.githubPermissions?.[id];
+
+    if (!permissions) return id;
+
+    const access = Object.entries(permissions).map(([key, value]) => `${key} ${value}`);
+
+    return `${id} (${access.join(", ") || "no recorded permissions"})`;
+  });
+
   session.ctx.out.success(
     data,
     [
       `${data.repository} on ${data.broker.url}`,
       data.org ? `Org: ${data.org.slug} (${data.org.role})` : "Self-hosted broker",
       `Audience: ${data.broker.audience ?? "not configured"}`,
-      `GitHub: ${data.github.join(", ") || "no review connection"}`,
+      `GitHub: ${github.join(", ") || "no linked connection"}`,
       `Integrations: ${data.integrations.map((entry) => `${entry.id} (${entry.kind})`).join(", ") || "none"}`,
       ...data.workflows.map(
         (rule) => `${rule.workflowRef} (${rule.event}): ${rule.integrations.join(", ")}`,

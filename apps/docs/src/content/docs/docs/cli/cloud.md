@@ -48,9 +48,9 @@ beachside workflow inspect acme/web --json
 
 The result includes the selected org and role, broker URL and OIDC audience, eligible GitHub connection IDs, enabled integrations by ID and kind, and the existing trust rules for this repository. An OpenRouter integration can have any ID. If more than one matches, ask which to use. The command leaves trust and the active state store unchanged.
 
-Cloud uses your `beachside login` session and the exact org you chose. Unset `BEACHSIDE_TOKEN` first. The GitHub list shows linked, unsuspended installations whose recorded repository selection covers this repo with contents read and pull requests write. Check the GitHub App installation if the list is empty. A listing cannot prove a key still works or that a provider secret exists in Actions.
+Cloud uses your `beachside login` session and the exact org you chose. Unset `BEACHSIDE_TOKEN` first. `github` lists linked, unsuspended installations covering the repository. `githubPermissions` maps each ID to its observed permissions so you can check the access needed by your workflow. Check the GitHub App installation if the list is empty. A listing cannot prove a key still works or that a provider secret exists in Actions.
 
-The usual [broker selection](/docs/cli/reference/#broker) also works signed out. For example, `beachside workflow inspect acme/web --broker work --json` reads the selected self-hosted broker with its admin key. Its GitHub IDs are candidates only. Verify the underlying token's repository scope and permissions yourself. Keep the admin key on the operator machine.
+The usual [broker selection](/docs/cli/reference/#broker) also works signed out. For example, `beachside workflow inspect acme/web --broker work --json` reads the selected self-hosted broker with its admin key. Its GitHub IDs are candidates only and `githubPermissions` is `null`. Verify the underlying token's repository scope and permissions yourself. Keep the admin key on the operator machine.
 
 ## In CI
 

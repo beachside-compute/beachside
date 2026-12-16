@@ -92,8 +92,9 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function cli(args = ["inspect", "acme/web"], env: Record<string, string> = {}) {
-  const result = await runCli(["workflow", ...args, "--json"], {
+async function invoke(args: string[], env: Record<string, string> = {}, signal?: AbortSignal) {
+  const result = await runCli(["workflow", ...args], {
+    signal,
     cwd: dir,
     env: {
       HOME: dir,
@@ -108,7 +109,11 @@ async function cli(args = ["inspect", "acme/web"], env: Record<string, string> =
   for (const secret of [token, adminKey, hidden, user.email])
     expect(result.stdout + result.stderr).not.toContain(secret);
 
-  return JSON.parse(result.stdout);
+  return result;
+}
+
+async function cli(args = ["inspect", "acme/web"], env: Record<string, string> = {}) {
+  return JSON.parse((await invoke([...args, "--json"], env)).stdout);
 }
 
 test("inspect uses the selected personal session and projects only usable connection metadata", async () => {
@@ -133,6 +138,7 @@ test("inspect uses the selected personal session and projects only usable connec
       org: { id: org.id, slug: org.slug, role: org.role },
       broker: { kind: "cloud", url: "https://acme.broker.example", audience: trust.audience },
       github: [app.integrationId],
+      githubPermissions: { [app.integrationId]: app.permissions },
       integrations: [{ id: model.id, kind: model.kind }],
       workflows: [rule],
     },
@@ -147,18 +153,63 @@ test("inspect uses the selected personal session and projects only usable connec
   ]);
 });
 
-test("exclude suspended, unlinked, wrong-account, missing-repo and underprivileged installations", async () => {
+test("exclude suspended, unlinked, wrong-account, missing-repo and mismatched installations", async () => {
   const installations = [
     { ...app, suspended: true },
     { ...app, integrationId: null },
     { ...app, repositorySelection: "all", accountLogin: "elsewhere" },
     { ...app, repositories: ["acme/other"] },
-    { ...app, permissions: { contents: "read", pull_requests: "read" } },
     { ...app, integrationId: "github-99" },
   ];
 
   reply(`${base}/github`, { orgId: org.id, available: true, installations });
   expect((await cli()).data.github).toEqual([]);
+});
+
+test("inspect preserves installation permissions without deciding which recipe can use them", async () => {
+  const permissions = { contents: "read", pull_requests: "read", issues: "write" };
+  reply(`${base}/github`, {
+    orgId: org.id,
+    available: true,
+    installations: [{ ...app, permissions }],
+  });
+  const { data } = await cli();
+  expect(data.github).toEqual([app.integrationId]);
+  expect(data.githubPermissions).toEqual({ [app.integrationId]: permissions });
+  const human = await invoke(["inspect", "acme/web"]);
+  expect(human.code).toBe(0);
+  expect(human.stdout).toContain("pull_requests read");
+  expect(human.stdout).toContain(`Audience: ${trust.audience}`);
+});
+
+test("invalid repository names and extra arguments fail before discovery", async () => {
+  for (const input of [["acme/.."], ["acme/."], ["acme/web", "extra"]])
+    expect((await cli(["inspect", ...input])).error.code).toBe("USAGE");
+  expect(calls).toEqual([]);
+});
+
+test("report the inactive broker before dependent endpoints and reject unmanaged keys", async () => {
+  reply(`${base}/broker`, { status: "inactive", url: null });
+  reply(`${base}/integrations`, {}, 503);
+  expect((await cli()).error.message).toContain("broker is not active");
+  expect(calls).toEqual(["GET /api/me", `GET ${base}/broker`]);
+  reply(`${base}/broker`, { status: "active", url: "https://acme.broker.example" });
+  reply(`${base}/integrations`, { orgId: org.id, managed: false, integrations: [] });
+  expect((await cli()).error.code).toBe("FORBIDDEN");
+  reply(`${base}/integrations`, {}, 429);
+  expect((await cli()).error.code).toBe("RATE_LIMIT");
+});
+
+test("interrupted self-hosted inspection uses the CLI cancellation code", async () => {
+  await config({ brokers: { own: { url: server.url.origin, adminKey } } });
+
+  const result = await invoke(
+    ["inspect", "acme/web", "--broker", "own", "--json"],
+    {},
+    AbortSignal.abort(),
+  );
+
+  expect(JSON.parse(result.stdout).error.code).toBe("INTERRUPTED");
 });
 
 test("return all candidates instead of silently picking an installation or a model", async () => {
@@ -264,7 +315,7 @@ test("self-hosted admin discovery works signed out and remains selected after lo
     })),
   });
 
-  reply("/v1/admin/workflows", { source: "deployment", audience: "own", workflows: [] });
+  reply("/v1/admin/workflows", { source: "deployment", audience: "own", workflows: [rule] });
 
   for (const stored of [
     { brokers },
@@ -277,6 +328,8 @@ test("self-hosted admin discovery works signed out and remains selected after lo
       org: null,
       broker: { kind: "self-hosted", audience: "own", source: "deployment" },
       github: ["work"],
+      githubPermissions: null,
+      workflows: [rule],
       integrations: [{ id: model.id, kind: model.kind }],
     });
   }
