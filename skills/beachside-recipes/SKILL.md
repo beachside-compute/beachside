@@ -32,7 +32,7 @@ for file in README.md workflow.yml main.ts review.ts sandbox.ts review.test.ts p
 done
 ```
 
-Review the code, dependency pins and README before running it. In a new shell assign `recipe` to the printed absolute directory first. Run `(cd "${recipe:?}" && bun install --frozen-lockfile --ignore-scripts && bun test)`. Then from the consumer run `bun --no-env-file "${recipe:?}/preflight.ts"` with the same broker choice. This only reads connection and secret metadata.
+Review the code, dependency pins and README before running it. In a new shell assign `recipe` to the printed absolute directory first. Run `(cd "${recipe:?}" && bun install --frozen-lockfile --ignore-scripts && bun test)`. Then from the consumer run `bun --no-env-file --config=/dev/null "${recipe:?}/preflight.ts"` with the same broker choice. Keep the equals sign so Bun ignores the checkout’s `bunfig.toml` and its preloads. This only reads connection and secret metadata. For hosted GitHub, select an installation with contents read and pull requests write.
 
 - For `github_unavailable` or `openrouter_unavailable` compare any supplied ID with the inspected candidates, then check repository coverage, installation permissions and enabled integrations. Select by kind. For `*_ambiguous` use an existing choice or ask which ID to use. Pass `--github ID` or `--openrouter ID` to the check. Never guess from a conventional name.
 - `freestyle_secret_missing` means the operator needs to supply `FREESTYLE_API_KEY` directly in Actions. For `freestyle_secret_unverified` have an authorized operator confirm repository or shared org availability. Metadata doesn't prove the key works. Local profiles don't establish Actions access.

@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { preflight } from "./preflight";
 
 const hidden = "other-private-metadata";
@@ -19,7 +22,9 @@ function fixture(
     repoSecrets?: typeof present | null;
     orgSecrets?: typeof present | null;
     personal?: boolean;
-    connections?: typeof data;
+    connections?: typeof data & {
+      githubPermissions?: Record<string, Record<string, string>> | null;
+    };
   } = {},
 ) {
   const calls: string[] = [];
@@ -111,4 +116,88 @@ test("resolve ambiguous choices explicitly and never substitute for a missing re
   expect(
     (await preflight(["--github", "missing", "--openrouter", "other"], execute)).requirements,
   ).toEqual(["github_unavailable"]);
+});
+
+test("choose only a hosted installation with contents read and pull requests write", async () => {
+  const { execute } = fixture({
+    repoSecrets: present,
+    connections: {
+      ...data,
+      github: ["read", "review", "unknown"],
+      githubPermissions: {
+        read: { contents: "read" },
+        review: { contents: "read", pull_requests: "write" },
+      },
+    },
+  });
+
+  expect((await preflight([], execute)).github).toBe("review");
+  expect((await preflight(["--github", "read"], execute)).requirements).toEqual([
+    "github_unavailable",
+  ]);
+  const own = fixture({ repoSecrets: present, connections: { ...data, githubPermissions: null } });
+  expect((await preflight([], own.execute)).github).toBe("github-42");
+});
+
+test("the documented command ignores consumer preloads and repo overrides", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "review-preflight-"));
+
+  try {
+    await writeFile(join(cwd, "bunfig.toml"), 'preload = ["./pre.ts"]');
+    await writeFile(join(cwd, "pre.ts"), 'throw new Error("checkout preload ran")');
+    await writeFile(join(cwd, ".env"), "BEACHSIDE_TOKEN=unexpected");
+    await writeFile(
+      join(cwd, "gh"),
+      `#!/bin/sh
+test -z "$GH_REPO$GIT_DIR$BEACHSIDE_BROKER_ADMIN_KEY" || exit 2
+test "$GH_HOST" = github.com && test "$GH_TOKEN" = fixture && test "$SSL_CERT_FILE" = /ca.pem || exit 3
+if test "$1" = repo; then
+  echo '{"nameWithOwner":"acme/web","isInOrganization":false}'
+else
+  echo '${JSON.stringify(present)}'
+fi
+`,
+      { mode: 0o700 },
+    );
+    await writeFile(
+      join(cwd, "beachside"),
+      `#!/bin/sh
+test "$*" = "workflow inspect acme/web --json" || exit 2
+test -z "$GH_TOKEN$GH_REPO$BEACHSIDE_TOKEN" && test "$BEACHSIDE_BROKER_ADMIN_KEY" = "fixture-admin" || exit 3
+echo '${JSON.stringify({ ok: true, data })}'
+`,
+      { mode: 0o700 },
+    );
+
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-env-file",
+        "--config=/dev/null",
+        join(import.meta.dir, "preflight.ts"),
+      ],
+      {
+        cwd,
+        env: {
+          PATH: cwd,
+          HOME: cwd,
+          GH_TOKEN: "fixture",
+          GH_HOST: "elsewhere.invalid",
+          GH_REPO: "wrong/repo",
+          GIT_DIR: "/wrong",
+          SSL_CERT_FILE: "/ca.pem",
+          BEACHSIDE_BROKER_ADMIN_KEY: "fixture-admin",
+        },
+      },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toMatchObject({
+      repository: repo,
+      github: "github-42",
+      requirements: [],
+    });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
 });

@@ -5,6 +5,18 @@ import type { Target } from "./review";
 
 export type Broker = ReturnType<typeof createCredentialBroker>;
 
+export async function cleanup(action: () => Promise<void>, warning: string) {
+  try {
+    await action();
+
+    return true;
+  } catch {
+    console.error(warning);
+
+    return false;
+  }
+}
+
 type Box = Pick<SandboxHandle, "exec">;
 
 const home = "/home/ubuntu";
@@ -54,7 +66,7 @@ async function exec(
   const input: ExecInput = {
     command: { kind: "argv", argv },
     cwd: home,
-    env: { PATH: path, ...env },
+    env: { HOME: home, PATH: path, ...env },
     deadlineSeconds,
     maxOutputBytes: 65_536,
   };
@@ -127,6 +139,8 @@ export async function draft(box: Box, broker: Broker, target: Target, signal: Ab
 
   const git = await broker.sandbox({ github: target.github, ttlSeconds: 300 }).acquire(signal);
 
+  let revoked = false;
+
   try {
     const sha = await exec(box, ["/bin/sh", "-c", checkout], signal, {
       ...git.env,
@@ -137,8 +151,13 @@ export async function draft(box: Box, broker: Broker, target: Target, signal: Ab
 
     if (sha !== target.head) throw new Error("Checkout did not match the event");
   } finally {
-    await git.revoke(AbortSignal.timeout(10_000));
+    revoked = await cleanup(
+      () => git.revoke(AbortSignal.timeout(10_000)),
+      "Checkout grant revocation failed. Check the broker before starting model work.",
+    );
   }
+
+  if (!revoked) throw new Error("Checkout grant is still unconfirmed");
 
   const model = await broker
     .sandbox({ integrations: [target.openrouter], ttlSeconds: 1200 })
@@ -167,6 +186,9 @@ export async function draft(box: Box, broker: Broker, target: Target, signal: Ab
       1100,
     );
   } finally {
-    await model.revoke(AbortSignal.timeout(10_000));
+    await cleanup(
+      () => model.revoke(AbortSignal.timeout(10_000)),
+      "Model grant revocation failed. Check the broker before expiry.",
+    );
   }
 }

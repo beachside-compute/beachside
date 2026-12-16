@@ -228,7 +228,7 @@ test("an empty or unsafe draft and an unverified POST never succeed", async () =
   }
 });
 
-function brokerFixture() {
+function brokerFixture(revokeFails = false) {
   const events: string[] = [];
   const tokens: string[] = [];
 
@@ -251,6 +251,8 @@ function brokerFixture() {
 
       if (request.method === "DELETE") {
         events.push("revoke");
+
+        if (revokeFails) throw new Error("private failure");
 
         return new Response(null, { status: 204 });
       }
@@ -300,6 +302,7 @@ test("separate checkout, model and runner grants and revoke all three in order",
     async exec(input) {
       if (!("command" in input) || input.command.kind !== "argv") throw new Error("Expected argv");
       const args = input.command.argv;
+      expect(input.env?.HOME).toBe("/home/ubuntu");
 
       expect(JSON.stringify(input)).not.toContain(tokens[0]!);
 
@@ -380,4 +383,139 @@ test("cancellation before publication still revokes the runner's grant", async (
   await expect(pending).rejects.toThrow();
   expect(api.posts).toHaveLength(0);
   expect(events).toEqual(["grant github-42", "revoke"]);
+});
+
+test("a failed grant cleanup preserves a verified or uncertain POST, even at the deadline", async () => {
+  for (const invisible of [false, true]) {
+    const { broker, events } = brokerFixture(true);
+    const api = github({ loseReply: true, invisible });
+    const deadline = new AbortController();
+
+    const result = run(
+      target,
+      broker,
+      url,
+      deadline.signal,
+      async () => output,
+      async (endpoint, init) => {
+        init.signal?.throwIfAborted();
+
+        if (init.method === "POST") {
+          deadline.abort();
+          expect(init.signal?.aborted).toBe(true);
+        }
+
+        return api.request(endpoint.pathname + endpoint.search, init);
+      },
+    );
+
+    if (invisible) await expect(result).rejects.toThrow(UnknownPublication);
+    else expect((await result).status).toBe("verified");
+    expect(api.posts).toHaveLength(1);
+    expect(events).toEqual(["grant github-42", "revoke"]);
+  }
+});
+
+test("a failed checkout revocation preserves a primary error and stops before model access", async () => {
+  for (const valid of [false, true]) {
+    const { broker, events } = brokerFixture(true);
+
+    const box: Pick<SandboxHandle, "exec"> = {
+      async exec(input) {
+        return result("command" in input && input.env?.GH_ENTERPRISE_TOKEN && valid ? head : "");
+      },
+    };
+
+    await expect(draft(box, broker, target, signal)).rejects.toThrow(
+      valid ? "Checkout grant is still unconfirmed" : "Checkout did not match",
+    );
+    expect(events).toEqual(["grant github-42", "revoke"]);
+  }
+});
+
+test("a transient poll failure recovers and finishing work cancels an in-flight poll", async () => {
+  const { broker } = brokerFixture();
+  const api = github();
+  const pending = Promise.withResolvers<void>();
+  let checks = 0;
+  let cancelled = false;
+
+  const result = await run(
+    target,
+    broker,
+    url,
+    signal,
+    async () => {
+      await pending.promise;
+
+      return output;
+    },
+    async (endpoint, init) => {
+      if (endpoint.pathname === path) {
+        checks++;
+
+        if (checks === 2) return new Response(null, { status: 503 });
+
+        if (checks === 3) {
+          pending.resolve();
+
+          return new Promise<Response>((_, reject) => {
+            init.signal?.addEventListener(
+              "abort",
+              () => {
+                cancelled = true;
+                reject(new Error("Stopped watching"));
+              },
+              { once: true },
+            );
+          });
+        }
+      }
+
+      return api.request(endpoint.pathname + endpoint.search, init);
+    },
+    1,
+  );
+
+  expect(result.status).toBe("verified");
+  expect(cancelled).toBe(true);
+  expect(checks).toBe(4);
+  expect(api.posts).toHaveLength(1);
+});
+
+test("a new head cancels work immediately, two consecutive poll failures stop it safely", async () => {
+  for (const stale of [false, true]) {
+    const { broker } = brokerFixture();
+    const api = github();
+    let checks = 0;
+
+    const result = run(
+      target,
+      broker,
+      url,
+      signal,
+      async (work) => {
+        if (!work.aborted)
+          await new Promise<void>((resolve) =>
+            work.addEventListener("abort", () => resolve(), { once: true }),
+          );
+
+        return output;
+      },
+      async (endpoint, init) => {
+        if (endpoint.pathname === path && ++checks > 1) {
+          if (!stale) return new Response(null, { status: 502 });
+          api.push(newer);
+        }
+
+        return api.request(endpoint.pathname + endpoint.search, init);
+      },
+      1,
+    );
+
+    if (stale) expect((await result).status).toBe("superseded");
+    else await expect(result).rejects.toThrow();
+    expect(checks).toBe(stale ? 2 : 3);
+    expect(api.posts).toHaveLength(0);
+  }
 });
