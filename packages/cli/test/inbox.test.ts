@@ -621,6 +621,7 @@ test("inspect distinguishes declined requests from queued deliveries and strips 
   });
   const human = await invoke(args, { human: true });
   expect(human.stdout).toContain("Queued deliveries · 14");
+  expect(human.stdout).toContain("five-minute groups active in the last 24 hours");
   expect(human.stdout).toContain("intake  3  1970-01-01T00:00:00.001Z");
   request.firstAt = 9;
   expect((await cli(args)).error.code).toBe("UNAVAILABLE");

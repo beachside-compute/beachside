@@ -172,7 +172,9 @@ function description(view: Inbox) {
   if (stats.pending !== undefined) lines.push("Queued deliveries · " + stats.pending);
 
   if (view.refusals?.length) {
-    lines.push("Intake rejections in the last day, including retries");
+    lines.push(
+      "Intake rejections including retries · five-minute groups active in the last 24 hours",
+    );
 
     for (const refusal of view.refusals)
       lines.push(
