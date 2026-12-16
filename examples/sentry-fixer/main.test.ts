@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { openQueueDb, queue, type Investigation, type Lookup } from "./queue";
 import { sentry } from "./delivery";
 import { listen } from "./main";
+import { inbox } from "./inbox";
+import { initial, receiptId, signed, subscription } from "./recovery.fixture";
+import { event, fixture } from "./upstreams.fixture";
 
 const source = {
   installation: "48deda3f-f57a-452b-a313-620cd02e50a4",
@@ -51,6 +54,26 @@ test("validate settings without printing inputs, starting a listener or writing 
     expect(empty.stderr.toString()).toContain("SENTRY_CLIENT_SECRET");
     expect(empty.stderr.toString()).not.toContain(env.GITHUB_TOKEN);
     expect(run("--check", env).exitCode).toBe(0);
+    const key = "whsec_" + Buffer.alloc(32, 5).toString("base64");
+    const verify = { BEACHSIDE_VERIFY_ONLY: "1", BEACHSIDE_WEBHOOK_SECRET: key };
+    expect(run("--check", verify).exitCode).toBe(0);
+
+    const both = {
+      ...env,
+      BEACHSIDE_WEBHOOK_SECRET: key,
+      BEACHSIDE_SUBSCRIPTION_ID: "sub_" + "f".repeat(48),
+    };
+
+    expect(run("--check", both).exitCode).toBe(1);
+    const { SENTRY_CLIENT_SECRET: _direct, ...managed } = both;
+    expect(run("--check", managed).exitCode).toBe(0);
+    const { BEACHSIDE_SUBSCRIPTION_ID: _subscription, ...unbound } = managed;
+    const unpinned = run("--check", unbound);
+    expect(unpinned.exitCode).toBe(1);
+    expect(unpinned.stderr.toString()).not.toContain(key);
+    expect(run("--check", { ...verify, BEACHSIDE_WEBHOOK_SECRET: key.slice(0, 30) }).exitCode).toBe(
+      1,
+    );
     const missing = run("--status", {});
     expect(missing.exitCode).toBe(74);
     expect(missing.stderr.toString()).toContain("jobs.sqlite");
@@ -64,7 +87,23 @@ test("validate settings without printing inputs, starting a listener or writing 
       observed: "2026-12-08T12:20:00.123Z",
       kind: "created",
     });
+
+    const notice = {
+      notice: "gap" as const,
+      messageId: "msg_" + "f".repeat(48),
+      subscription: "sub_" + "2".repeat(48),
+    };
+
+    queue(db, source).record(notice);
     db.close();
+    expect(JSON.parse(run("--notices", {}).stdout.toString())).toEqual([
+      {
+        kind: "gap",
+        message: notice.messageId,
+        subscription: notice.subscription,
+        updated: expect.any(Number),
+      },
+    ]);
     const status = run("--status", {});
     expect(status.exitCode).toBe(0);
     expect(JSON.parse(status.stdout.toString())).toEqual([
@@ -182,3 +221,54 @@ test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
     }
   },
 );
+
+test("the HTTP receiver deduplicates a retry across restart and reads back a draft after disk loss", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "fixer-inbox-"));
+  const worker = fixture({ loseAck: true });
+  const key = Buffer.alloc(32, 3);
+
+  const verify = inbox("whsec_" + key.toString("base64"), {
+    source,
+    subscription: subscription(initial),
+  });
+
+  const hostname = "127.0.0.1";
+
+  async function deliver(file: string) {
+    const dbPath = join(cwd, file);
+    const app = listen(source, verify, worker, { hostname, port: 0, dbPath });
+
+    try {
+      const { request } = signed(initial, key, Date.now(), event);
+
+      const reply = await fetch(`http://${hostname}:${app.port}/events`, {
+        method: "POST",
+        headers: request.headers,
+        body: await request.arrayBuffer(),
+      });
+
+      expect(reply.status).toBe(202);
+    } finally {
+      await app.stop();
+    }
+
+    const db = new Database(dbPath, { readonly: true });
+
+    try {
+      return db.query("SELECT state,json_extract(payload,'$.eventId') eventId FROM jobs").all();
+    } finally {
+      db.close();
+    }
+  }
+
+  try {
+    const expected = [{ state: "verified", eventId: receiptId }];
+    expect(await deliver("first.sqlite")).toEqual(expected);
+    expect(await deliver("first.sqlite")).toEqual(expected);
+    expect(await deliver("empty.sqlite")).toEqual([{ state: "existing", eventId: receiptId }]);
+    expect(worker.models()).toBe(1);
+    expect(worker.writes.filter((path) => path === "/pulls")).toHaveLength(1);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

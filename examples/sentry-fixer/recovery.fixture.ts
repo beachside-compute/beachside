@@ -1,8 +1,19 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { identity, receiver, sentry, type Incident, type Mapping } from "./delivery";
-import { destination, inbox, type Destination } from "./inbox";
+import { inbox } from "./inbox";
+import { z } from "zod";
 import { openQueueDb, queue } from "./queue";
 import { event, fixture } from "./upstreams.fixture";
+
+export const destination = z.strictObject({
+  inbox: z.uuid(),
+  revision: z.int().positive(),
+  url: z
+    .string()
+    .regex(/^https:\/\/beachside-3000\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.boxd\.sh\/events$/),
+});
+
+export type Destination = z.infer<typeof destination>;
 
 export const source: Mapping = {
   installation: event.installation,
@@ -34,16 +45,46 @@ type Attempt = {
   result: "unavailable" | "timeout" | "unconfirmed" | number;
 };
 
+export function subscription(target: Destination) {
+  return (
+    "sub_" +
+    createHash("sha256")
+      .update(JSON.stringify([target.inbox, target.revision, target.url]))
+      .digest("hex")
+      .slice(0, 48)
+  );
+}
+
+export const receiptId = "01KBNMHA5D9260P9YV1NQAHRZC";
+
 export function signed(target: Destination, key: Buffer, now: number, incident?: Incident) {
-  const id = incident ? identity(incident) : randomBytes(32).toString("hex");
+  const id = incident
+    ? "msg_" + identity(incident)
+    : "msg_verification_" + randomBytes(24).toString("base64url");
+
   const timestamp = Math.floor(now / 1000);
+  const challenge = randomBytes(32).toString("base64url");
 
   const body = JSON.stringify(
-    incident ? { ...target, type: "sentry.issue", incident } : { ...target, type: "challenge" },
+    incident
+      ? {
+          eventId: receiptId,
+          name: "sentry.issue",
+          cursor: "opaque",
+          timestamp: incident.observed,
+          data: {
+            installation: incident.installation,
+            project: incident.project,
+            repositoryId: incident.repositoryId,
+            issue: incident.issue,
+            kind: incident.kind,
+            observed: incident.observed,
+          },
+        }
+      : { type: "verification", challenge },
   );
 
-  const input = `${id}.${timestamp}.${body}`;
-  const signature = createHmac("sha256", key).update(input).digest("base64");
+  const signature = createHmac("sha256", key).update(`${id}.${timestamp}.${body}`).digest("base64");
 
   const request = new Request(target.url, {
     method: "POST",
@@ -52,16 +93,12 @@ export function signed(target: Destination, key: Buffer, now: number, incident?:
       "webhook-id": id,
       "webhook-timestamp": String(timestamp),
       "webhook-signature": `v1,${signature}`,
+      "x-mcp-subscription-id": subscription(target),
     },
     body,
   });
 
-  const proof = createHmac("sha256", key)
-    .update("inbox.challenge.v1\0")
-    .update(input)
-    .digest("base64");
-
-  return { request, proof };
+  return { request, proof: JSON.stringify({ challenge }) };
 }
 
 export function upstream({ secret = "fixture-signature", regression = false } = {}) {
@@ -242,8 +279,9 @@ export function machine(target: Destination, now: () => number, key = randomByte
   const work = queue(db, source);
 
   const handle = receiver(
-    inbox(source, target, `whsec_${key.toString("base64")}`, now),
+    inbox(`whsec_${key.toString("base64")}`, { source, subscription: subscription(target) }, now),
     work.accept,
+    work.record,
   );
 
   return { key, handle, work, db };

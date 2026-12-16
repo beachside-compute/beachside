@@ -1,5 +1,12 @@
 import { Database } from "bun:sqlite";
-import { identity, incident, type Incident, type Mapping } from "./delivery";
+import {
+  identity,
+  incident,
+  type Incident,
+  type Mapping,
+  type Receipt,
+  type Notice,
+} from "./delivery";
 
 export type Outcome =
   | { state: "verified" | "existing"; url: string }
@@ -39,6 +46,12 @@ export function queue(db: Database, source: Mapping) {
       url TEXT,
       updated INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS delivery_notices (
+      kind TEXT PRIMARY KEY,
+      message TEXT NOT NULL,
+      subscription TEXT NOT NULL,
+      updated INTEGER NOT NULL
+    );
   `);
 
   function recoverAfterRestart() {
@@ -72,7 +85,16 @@ export function queue(db: Database, source: Mapping) {
       throw new Error("Source mapping differs");
   }
 
-  function accept(event: Incident) {
+  function record({ notice, messageId, subscription }: Notice) {
+    db.run(
+      `INSERT INTO delivery_notices VALUES (?,?,?,?) ON CONFLICT(kind) DO UPDATE SET
+       message=excluded.message, subscription=excluded.subscription, updated=excluded.updated
+       WHERE delivery_notices.message<>excluded.message OR delivery_notices.subscription<>excluded.subscription`,
+      [notice, messageId, subscription, Date.now()],
+    );
+  }
+
+  function accept(event: Receipt) {
     check(event);
     insert.run(identity(event), JSON.stringify(event), Date.now());
   }
@@ -123,5 +145,5 @@ export function queue(db: Database, source: Mapping) {
     }
   }
 
-  return { accept, drain, recoverAfterRestart };
+  return { accept, record, drain, recoverAfterRestart };
 }

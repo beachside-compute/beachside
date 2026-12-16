@@ -1,8 +1,21 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { z } from "zod";
 import { mapping, maxBytes, receiver, sentry, type Mapping, type Verify } from "./delivery";
+import { inbox, subscriptionId, webhookKey } from "./inbox";
 import { investigator, settings } from "./investigate";
 import { openQueueDb, queue } from "./queue";
+
+function serverFor(fetch: ReturnType<typeof receiver>, port = 3000, hostname = "0.0.0.0") {
+  return Bun.serve({
+    hostname,
+    port,
+    reusePort: false,
+    maxRequestBodySize: maxBytes,
+    development: false,
+    fetch,
+    error: () => new Response(null, { status: 503 }),
+  });
+}
 
 export function listen(
   source: Mapping,
@@ -29,18 +42,18 @@ export function listen(
       void active.catch(() => process.exit(1));
     }
 
-    const server = Bun.serve({
-      hostname,
+    const server = serverFor(
+      receiver(
+        verify,
+        (event) => {
+          work.accept(event);
+          schedule();
+        },
+        work.record,
+      ),
       port,
-      reusePort: false,
-      maxRequestBodySize: maxBytes,
-      development: false,
-      fetch: receiver(verify, (event) => {
-        work.accept(event);
-        schedule();
-      }),
-      error: () => new Response(null, { status: 503 }),
-    });
+      hostname,
+    );
 
     bound = server;
 
@@ -61,14 +74,49 @@ export function listen(
   }
 }
 
-const startup = settings.extend({
-  SENTRY_INSTALLATION: mapping.shape.installation,
-  SENTRY_PROJECT_ID: mapping.shape.project,
-  GITHUB_REPOSITORY_ID: mapping.shape.repositoryId,
-  SENTRY_CLIENT_SECRET: z.string().trim().min(1),
+const startup = settings
+  .extend({
+    SENTRY_INSTALLATION: mapping.shape.installation,
+    SENTRY_PROJECT_ID: mapping.shape.project,
+    GITHUB_REPOSITORY_ID: mapping.shape.repositoryId,
+    SENTRY_CLIENT_SECRET: z.string().trim().min(1).optional(),
+    BEACHSIDE_WEBHOOK_SECRET: webhookKey.optional(),
+    BEACHSIDE_SUBSCRIPTION_ID: subscriptionId.optional(),
+  })
+  .refine(
+    (env) =>
+      env.SENTRY_CLIENT_SECRET
+        ? !env.BEACHSIDE_WEBHOOK_SECRET && !env.BEACHSIDE_SUBSCRIPTION_ID
+        : Boolean(env.BEACHSIDE_WEBHOOK_SECRET && env.BEACHSIDE_SUBSCRIPTION_ID),
+    {
+      path: ["SENTRY_CLIENT_SECRET or both BEACHSIDE_WEBHOOK_SECRET and BEACHSIDE_SUBSCRIPTION_ID"],
+    },
+  );
+
+const verifyOnly = z.object({
+  BEACHSIDE_VERIFY_ONLY: z.literal("1"),
+  BEACHSIDE_WEBHOOK_SECRET: webhookKey,
+  SENTRY_CLIENT_SECRET: z.never().optional(),
+  BEACHSIDE_SUBSCRIPTION_ID: z.never().optional(),
 });
 
 function start(check: boolean) {
+  if (process.env.BEACHSIDE_VERIFY_ONLY !== undefined) {
+    const env = verifyOnly.parse(process.env);
+
+    if (check) return;
+
+    const server = serverFor(
+      receiver(inbox(env.BEACHSIDE_WEBHOOK_SECRET), () => {
+        throw new Error("Verification only");
+      }),
+    );
+
+    shutdown(() => server.stop());
+
+    return;
+  }
+
   const env = startup.parse(process.env);
 
   const source: Mapping = {
@@ -81,10 +129,19 @@ function start(check: boolean) {
   if (check) return;
 
   process.umask(0o077);
-  const listener = listen(source, sentry(source, env.SENTRY_CLIENT_SECRET), investigator(env));
 
+  const verify =
+    env.BEACHSIDE_WEBHOOK_SECRET && env.BEACHSIDE_SUBSCRIPTION_ID
+      ? inbox(env.BEACHSIDE_WEBHOOK_SECRET, { source, subscription: env.BEACHSIDE_SUBSCRIPTION_ID })
+      : sentry(source, env.SENTRY_CLIENT_SECRET ?? "");
+
+  const listener = listen(source, verify, investigator(env));
+  shutdown(listener.stop);
+}
+
+function shutdown(close: () => Promise<void>) {
   const stop = () => {
-    void listener.stop().then(
+    void close().then(
       () => process.exit(0),
       () => process.exit(1),
     );
@@ -94,27 +151,42 @@ function start(check: boolean) {
   process.on("SIGINT", stop);
 }
 
-function status() {
+function status(notices: boolean) {
   const db = new Database("jobs.sqlite", { readonly: true });
 
-  const rows = db
-    .query(
-      `SELECT id, json_extract(payload, '$.issue') AS issue, state, url, updated
+  try {
+    const rows = notices
+      ? db
+          .query(
+            "SELECT kind, message, subscription, updated FROM delivery_notices ORDER BY updated DESC",
+          )
+          .all()
+      : db
+          .query(
+            `SELECT id, json_extract(payload, '$.issue') AS issue, state, url, updated,
+       json_extract(payload,'$.eventId') AS eventId, json_extract(payload,'$.messageId') AS messageId
      FROM jobs ORDER BY updated DESC LIMIT 50`,
-    )
-    .all();
+          )
+          .all();
 
-  db.close();
-  console.log(JSON.stringify(rows));
+    console.log(
+      JSON.stringify(rows, (_key, value) =>
+        value === null && (_key === "eventId" || _key === "messageId") ? undefined : value,
+      ),
+    );
+  } finally {
+    db.close();
+  }
 }
 
 if (import.meta.main) {
   try {
-    if (process.argv[2] === "--status") status();
+    if (process.argv[2] === "--status" || process.argv[2] === "--notices")
+      status(process.argv[2] === "--notices");
     else if (process.argv[2] === "--check" || process.argv.length === 2)
       start(process.argv[2] === "--check");
     else {
-      console.error("Run main.ts with --check, --status or no arguments.");
+      console.error("Run main.ts with --check, --status, --notices or no arguments.");
       process.exit(1);
     }
   } catch (error) {

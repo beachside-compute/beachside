@@ -97,7 +97,11 @@ export function sentry(source: Mapping, secret: string) {
   };
 }
 
-export type Verify = ReturnType<typeof sentry>;
+export type Receipt = Incident & { eventId?: string; messageId?: string };
+
+export type Notice = { notice: "gap" | "terminated"; messageId: string; subscription: string };
+
+export type Verify = (request: Request) => Promise<Receipt | Notice | Response>;
 
 export async function readBounded(request: Request) {
   const length = request.headers.get("content-length");
@@ -149,7 +153,11 @@ export async function readBounded(request: Request) {
   }
 }
 
-export function receiver(verify: Verify, accept: (event: Incident) => void) {
+export function receiver(
+  verify: Verify,
+  accept: (event: Receipt) => void,
+  record?: (notice: Notice) => void,
+) {
   return async (request: Request) => {
     const path = new URL(request.url).pathname;
 
@@ -161,6 +169,13 @@ export function receiver(verify: Verify, accept: (event: Incident) => void) {
       const result = await verify(request);
 
       if (result instanceof Response) return result;
+
+      if ("notice" in result) {
+        if (!record) return new Response(null, { status: 503 });
+        record(result);
+
+        return new Response(null, { status: 204 });
+      }
 
       accept(result);
 
