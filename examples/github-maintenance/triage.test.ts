@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { test, expect } from "bun:test";
+import { z } from "zod";
+import { diagnostic, triage } from "./triage";
 import { GitHub, settings } from "./github";
-import { investigate, ticket } from "./research";
+import { ticket } from "./research";
 import type { Transport } from "./github";
 
 const sha = "a".repeat(40);
@@ -57,9 +59,39 @@ const current = {
   body: "See src/session.ts, #8 and #999. Expected HTTP 200. Actual HTTP 401.\n@pwn <script> PRIVATE_TEXT $(do-not-execute) https://elsewhere.test/issue/3",
 };
 
-function fixture() {
+const human = {
+  id: 91,
+  issue_url: root + "/issues/17",
+  user: { type: "User", login: "riley" },
+  body: "hello",
+};
+
+const actor = { type: "Bot", login: "github-actions[bot]" };
+
+type Comment = typeof human;
+
+function fixture(
+  options: {
+    lost?: boolean;
+    noWrite?: boolean;
+    changed?: boolean;
+    unlabel?: boolean;
+    moved?: boolean;
+    alternative?: boolean;
+    staleRead?: boolean;
+    foreign?: boolean;
+    referenceStatus?: number;
+    patchId?: number;
+  } = {},
+) {
+  const comments: Comment[] = [];
+  const writes: string[] = [];
+  let scans = 0;
+  let reads = 0;
   const issue = structuredClone(current);
   const inspected: string[] = [];
+
+  if (options.alternative) issue.labels = [{ name: "investigate" }];
 
   const transport: Transport = async (url, init) => {
     const path = url.pathname.slice("/repos/acme/web".length);
@@ -70,11 +102,58 @@ function fixture() {
     if (!url.href.startsWith(root) || init.redirect !== (optionalReference ? "manual" : "error"))
       throw new Error("Unexpected request origin or redirect policy");
 
-    if (init.method && init.method !== "GET") throw new Error("Unexpected write");
+    if (init.method === "POST" || init.method === "PATCH") {
+      writes.push(`${init.method} ${path}`);
+      const payload: unknown = JSON.parse(String(init.body));
+      const { body } = z.strictObject({ body: z.string() }).parse(payload);
+      const created = { ...human, id: 77, user: actor, body };
+
+      if (!options.noWrite) {
+        if (init.method === "PATCH") {
+          const index = comments.findIndex((item) => item.id === 77);
+
+          if (index < 0 || path !== "/issues/comments/77") throw new Error("Unexpected patch");
+          comments[index] = { ...created, id: options.patchId ?? created.id };
+        } else if (path === "/issues/17/comments") comments.push(created);
+      }
+
+      if (options.lost) throw new Error("Lost response including a private token");
+
+      return Response.json(created, { status: init.method === "POST" ? 201 : 200 });
+    }
 
     if (!path) return Response.json({ ...repo, default_branch: "main" });
 
+    if (path === "/git/ref/heads/main")
+      return Response.json({
+        ref: "refs/heads/main",
+        object: { type: "commit", sha: options.moved && reads > 1 ? tree : sha },
+      });
+
+    if (path === "/issues/17") {
+      reads++;
+
+      if (reads > 1 && options.unlabel) issue.labels = [];
+
+      if (reads > 1 && options.changed) issue.title = "changed";
+
+      return Response.json({
+        ...issue,
+        repository_url: options.foreign ? "https://foreign.test" : root,
+      });
+    }
+
+    if (path === "/issues/17/comments") {
+      const page = Number(url.searchParams.get("page"));
+
+      if (options.staleRead && writes.length) return Response.json([]);
+
+      return Response.json(comments.slice((page - 1) * 100, page * 100));
+    }
+
     if (path === "/issues") {
+      scans++;
+
       return Response.json([
         current,
         { ...current, number: 8, repository_url: "https://api.github.com/repos/other/web" },
@@ -107,6 +186,13 @@ function fixture() {
         { filename: "src/session.ts", patch: "PRIVATE_CODE" },
         { filename: "foreign-path" },
       ]);
+
+    if (path === "/issues/8" && options.referenceStatus) {
+      return new Response(null, {
+        status: options.referenceStatus,
+        headers: { location: "https://elsewhere.test/issues/8" },
+      });
+    }
 
     if (path === "/issues/8")
       return Response.json({
@@ -142,13 +228,22 @@ function fixture() {
   return {
     issue,
     inspected,
-    run: async () =>
-      investigate(await GitHub.open(settings.parse(env), transport), ticket.parse(issue)),
+    comments,
+    writes,
+    scans: () => scans,
+    transport,
+    run: () => triage(env, event, transport),
   };
 }
 
-test("ground the report in source and related work without quoting untrusted content", async () => {
-  const comment = await fixture().run();
+test("read back exactly one research comment with code, relevant tickets and an unexecuted reproduction plan", async () => {
+  const api = fixture({ lost: true });
+  const result = await api.run();
+  expect(result).toEqual({
+    status: "verified",
+    url: "https://github.com/acme/web/issues/17#issuecomment-77",
+  });
+  const comment = api.comments[0].body;
 
   for (const evidence of [
     "/issues/8) (closed)",
@@ -181,13 +276,22 @@ test("ground the report in source and related work without quoting untrusted con
     "/issues/999",
   ])
     expect(comment).not.toContain(raw);
+  expect((await api.run()).status).toBe("existing");
+  expect(api.scans()).toBe(1);
+  expect(api.writes).toEqual(["POST /issues/17/comments"]);
+  api.issue.body = "Expected HTTP 204. Actual HTTP 401.";
+  expect(await api.run()).toEqual(result);
+  expect(api.comments).toHaveLength(1);
+  expect(api.comments[0].body).toContain("HTTP 204");
+  expect(api.writes).toEqual(["POST /issues/17/comments", "PATCH /issues/comments/77"]);
 });
 
 test("distinguish HTTP status evidence from counts and keep sparse reports inconclusive", async () => {
   const api = fixture();
   api.issue.title = "Badge alignment";
   api.issue.body = "Expected 200 pixels. Actual 401 pixels. other/repo#8";
-  const body = await api.run();
+  await api.run();
+  const body = api.comments[0].body;
   expect(body).toContain("No strong code match");
   expect(body).toContain("What observable result");
   expect(body).not.toContain("HTTP");
@@ -200,11 +304,137 @@ test("prefer abbreviated paths and grouped filenames in a long report, and find 
   api.issue.title = "Recover a missed event";
   api.issue.body =
     "Inspect src/{helper,session}.ts and worker/github/app.ts for a signature check.";
-  const body = await api.run();
+  await api.run();
+  const body = api.comments[0].body;
   expect(body).toContain("apps/web/worker/github/app.ts#L2");
   expect(body).toContain("src/session.ts#L1");
   expect(body).toContain("/pull/20");
   expect(body).toContain("links to this issue");
+});
+
+test("only the chosen label on issues can trigger a read or write", async () => {
+  let reads = 0;
+
+  const reject: Transport = async () => {
+    reads++;
+    throw new Error("unneeded");
+  };
+
+  for (const payload of [
+    { ...event, label: { name: "bug" } },
+    { ...event, action: "unlabeled" },
+    { ...event, issue: { ...event.issue, pull_request: {} } },
+  ]) {
+    expect(await triage(env, payload, reject)).toEqual({ status: "ignored" });
+  }
+
+  expect(await triage({ ...env, GITHUB_EVENT_NAME: "issue_comment" }, event, reject)).toEqual({
+    status: "ignored",
+  });
+  expect(await triage({ ...env, ISSUE_TRIAGER_LABEL: " research " }, event, reject)).toEqual({
+    status: "ignored",
+  });
+  await expect(triage({ ...env, GITHUB_REPOSITORY_ID: "15" }, event, reject)).rejects.toThrow();
+  expect(reads).toBe(0);
+  const alternative = fixture({ alternative: true });
+  expect(
+    (
+      await triage(
+        { ...env, ISSUE_TRIAGER_LABEL: "Investigate" },
+        { ...event, label: { name: "investigate" } },
+        alternative.transport,
+      )
+    ).status,
+  ).toBe("verified");
+});
+
+test("stop if the issue, label, default branch or scope changed before publication", async () => {
+  for (const options of [{ unlabel: true }, { changed: true }, { moved: true }]) {
+    const api = fixture(options);
+    expect((await api.run()).status).toBe("superseded");
+    expect(api.writes).toHaveLength(0);
+  }
+
+  const foreign = fixture({ foreign: true });
+  await expect(foreign.run()).rejects.toThrow();
+  expect(foreign.writes).toHaveLength(0);
+});
+
+test("leave human copies alone, scan past page one, and preserve manually edited drafts", async () => {
+  const api = fixture();
+  await api.run();
+  const bot = api.comments[0];
+  api.comments.unshift(
+    ...Array.from({ length: 100 }, (_, i) => ({ ...human, id: 100 + i, body: bot.body })),
+  );
+  expect((await api.run()).status).toBe("existing");
+  api.issue.title = "A revised report";
+  api.comments.push({ ...bot, id: 801, user: actor });
+  await expect(api.run()).rejects.toThrow();
+  api.comments.pop();
+  bot.body += "\nA maintainer's update";
+  expect(await api.run().catch(diagnostic)).toContain("edited or duplicate");
+  expect(api.writes).toHaveLength(1);
+});
+
+test("skip unavailable local references without hiding operational errors", async () => {
+  for (const status of [301, 404, 410]) {
+    const api = fixture({ referenceStatus: status });
+    expect((await api.run()).status).toBe("verified");
+    expect(api.comments[0].body).not.toContain("/issues/8");
+    expect(api.comments[0].body).toContain("/pull/20");
+  }
+
+  for (const [status, message] of [
+    [403, "permissions"],
+    [429, "rate limited"],
+    [503, "not confirmed"],
+  ] as const) {
+    const api = fixture({ referenceStatus: status });
+    const result = await api.run().catch(diagnostic);
+    expect(result).toContain(message);
+    expect(api.writes).toEqual([]);
+  }
+
+  expect(diagnostic(new Error("private upstream details"))).not.toContain("private");
+});
+
+test("verify and edit comment 500, stopping before an incomplete scan or a 501st comment", async () => {
+  const api = fixture({ lost: true });
+  const previous = Array.from({ length: 499 }, (_, i) => ({ ...human, id: i + 1000 }));
+  api.comments.push(...previous);
+  expect((await api.run()).status).toBe("verified");
+  expect((await api.run()).status).toBe("existing");
+  api.issue.title = "Updated report";
+  expect((await api.run()).status).toBe("verified");
+  expect(api.comments).toHaveLength(500);
+  api.comments.push(human);
+  expect(await api.run().catch(diagnostic)).toContain("scan limit");
+  expect(api.writes).toEqual(["POST /issues/17/comments", "PATCH /issues/comments/77"]);
+  const full = fixture();
+  full.comments.push(...previous, human);
+  expect(await full.run().catch(diagnostic)).toContain("scan limit");
+  expect(full.writes).toEqual([]);
+});
+
+test("a lost PATCH response needs both the original comment ID and the updated body", async () => {
+  for (const mutation of [{ noWrite: true }, { patchId: 888 }]) {
+    const options = { lost: false, noWrite: false, patchId: 77 };
+    const api = fixture(options);
+    await api.run();
+    api.issue.title = "Changed after initial publication";
+    Object.assign(options, mutation, { lost: true });
+    expect(await api.run().catch(diagnostic)).toContain("not confirmed");
+    expect(api.writes).toEqual(["POST /issues/17/comments", "PATCH /issues/comments/77"]);
+  }
+});
+
+test("an uncertain write needs inspection, never a blind second attempt", async () => {
+  for (const options of [{ lost: true, noWrite: true }, { staleRead: true }]) {
+    const api = fixture(options);
+    await expect(api.run()).rejects.toThrow();
+    expect(api.writes).toEqual(["POST /issues/17/comments"]);
+  }
 });
 
 test("only five distinct report references can make additional requests", async () => {

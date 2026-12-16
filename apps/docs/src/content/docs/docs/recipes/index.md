@@ -25,3 +25,5 @@ Each recipe page lists anything else it needs, such as an env file or provider k
 ## GitHub maintenance
 
 [Daily Code Gardener](https://github.com/beachside-compute/beachside/tree/main/examples/github-maintenance#daily-code-gardener) scans for redundant skipped tests and expired comments on the default branch. The scheduled job opens a draft only when it can link every deletion to the evidence. It uses the repository token and GitHub Actions minutes.
+
+[GitHub Issue Triager](https://github.com/beachside-compute/beachside/blob/main/examples/github-maintenance/TRIAGE.md) gathers related work and source references when you add the `research` label. It updates one comment with a reproduction plan, open questions and proposed acceptance criteria. It never executes the reported steps.
