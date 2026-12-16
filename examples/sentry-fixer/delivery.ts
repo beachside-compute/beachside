@@ -51,10 +51,15 @@ export const maxBytes = 256 * 1024;
 export function sentry(source: Mapping, secret: string) {
   if (!secret.trim()) throw new Error("Missing Sentry client secret");
 
-  return (headers: Headers, raw: Uint8Array): Incident | Response => {
+  return async (request: Request): Promise<Incident | Response> => {
+    const { headers } = request;
     const supplied = headers.get("sentry-hook-signature");
 
     if (!supplied || !/^[a-f0-9]{64}$/.test(supplied)) return new Response(null, { status: 401 });
+
+    const raw = await readBounded(request);
+
+    if (raw instanceof Response) return raw;
 
     const expected = createHmac("sha256", secret).update(raw).digest();
 
@@ -94,33 +99,52 @@ export function sentry(source: Mapping, secret: string) {
 
 export type Verify = ReturnType<typeof sentry>;
 
-async function readBounded(request: Request) {
+export async function readBounded(request: Request) {
   const length = request.headers.get("content-length");
 
-  if (length && (!/^\d+$/.test(length) || Number(length) > maxBytes)) return null;
+  if (length !== null && !/^\d+$/.test(length)) return new Response(null, { status: 400 });
+
+  if (Number(length) > maxBytes) return new Response(null, { status: 413 });
 
   if (!request.body) return new Uint8Array();
 
   const reader = request.body.getReader();
-  const raw = new Uint8Array(maxBytes);
+  let raw = new Uint8Array();
   let size = 0;
+  let expired = false;
+
+  const timeout = setTimeout(() => {
+    expired = true;
+    void reader.cancel().catch(() => {});
+  }, 500);
 
   try {
     while (true) {
       const { done, value } = await reader.read();
 
+      if (expired) return new Response(null, { status: 408 });
+
       if (done) return raw.subarray(0, size);
 
-      if (size + value.byteLength > maxBytes) {
-        await reader.cancel();
+      const needed = size + value.byteLength;
 
-        return null;
+      if (needed > maxBytes) {
+        void reader.cancel().catch(() => {});
+
+        return new Response(null, { status: 413 });
+      }
+
+      if (needed > raw.length) {
+        const next = new Uint8Array(Math.min(maxBytes, Math.max(needed, raw.length * 2)));
+        next.set(raw);
+        raw = next;
       }
 
       raw.set(value, size);
-      size += value.byteLength;
+      size = needed;
     }
   } finally {
+    clearTimeout(timeout);
     reader.releaseLock();
   }
 }
@@ -134,11 +158,7 @@ export function receiver(verify: Verify, accept: (event: Incident) => void) {
     if (path !== "/events" || request.method !== "POST") return new Response(null, { status: 404 });
 
     try {
-      const raw = await readBounded(request);
-
-      if (!raw) return new Response(null, { status: 413 });
-
-      const result = verify(request.headers, raw);
+      const result = await verify(request);
 
       if (result instanceof Response) return result;
 

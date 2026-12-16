@@ -17,10 +17,21 @@ export type Lookup = (event: Incident, signal: AbortSignal) => Promise<Outcome>;
 
 type Job = { id: string; payload: string; state: string };
 
+export function openQueueDb(path: string) {
+  const db = new Database(path, { create: true });
+
+  try {
+    db.exec("PRAGMA busy_timeout = 250; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 export function queue(db: Database, source: Mapping) {
   db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = FULL;
     CREATE TABLE IF NOT EXISTS jobs (
       id TEXT PRIMARY KEY,
       payload TEXT NOT NULL,
@@ -32,10 +43,12 @@ export function queue(db: Database, source: Mapping) {
 
   function recoverAfterRestart() {
     if (running) throw new Error("Recovery requires an idle worker");
-    db.exec(`
-      UPDATE jobs SET state = 'interrupted' WHERE state = 'investigating';
-      UPDATE jobs SET state = 'checking' WHERE state = 'publishing';
-    `);
+    db.run(
+      `UPDATE jobs SET updated = ?, state = CASE state
+      WHEN 'investigating' THEN 'interrupted' ELSE 'checking' END
+      WHERE state IN ('investigating', 'publishing')`,
+      [Date.now()],
+    );
   }
 
   const insert = db.query(
