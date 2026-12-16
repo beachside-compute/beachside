@@ -161,6 +161,15 @@ export async function review(
 
   if (result.exitCode !== 0) {
     const stderr = redact(result.stderrText({ full: true }));
+
+    if (
+      stderr.trimEnd().split("\n").at(-1) ===
+      "Response was truncated: the model reached its output token limit."
+    )
+      console.log(
+        "::error title=Pi output limit::The response was truncated. Check for a submitted review before re-running.",
+      );
+
     process.stderr.write(
       `${(options.debug ? stderr : stderr.split("\n").slice(-20).join("\n")).trim()}\n`,
     );

@@ -47,6 +47,8 @@ The log is not the only way out: Pi could also be talked into writing the token 
 
 The reviewer allows up to 8,192 output tokens per model call. With `deepseek/deepseek-v4.1-flash-1017` on OpenRouter, it requests [low reasoning effort](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) to leave room for tool calls and the review. Other models and Kilo keep their existing reasoning settings.
 
+If Pi reports an output limit, confirm that no review was posted before re-running the job. To reserve the response for tools and findings, set the repository Actions variable `PR_REVIEW_OUTPUT_LIMIT_RETRY` to the [run ID and next attempt](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables) separated by a colon. For example, `12345:2` selects only the second attempt of run 12345. Re-run the failed job and remove the variable. On that attempt the DeepSeek Flash model above requests `reasoning.effort` of `none`, which can reduce review depth. All other attempts keep low effort. The workflow never retries on its own.
+
 The default is Kilo AI Gateway with `deepseek/deepseek-v4.1-flash-1017`. Set the repository variable `PR_REVIEW_GATEWAY` to `openrouter` to use OpenRouter instead, and `PR_REVIEW_MODEL` to pick another model ID. Both gateways are broker integrations: the grant sets `KILO_BASE_URL` and `KILO_API_KEY`, or `OPENROUTER_BASE_URL` and `OPENROUTER_API_KEY`, in every command. The repository variables `PR_REVIEW_GATEWAY_INTEGRATION` and `PR_REVIEW_GITHUB_INTEGRATION` override the integration IDs, which default to `kilo` (or `openrouter`) and `github-review`. A gateway that is an HTTP endpoint sets variables named after its ID, so `kilo-gateway` sets `KILO_GATEWAY_BASE_URL`.
 
 ## Leaks

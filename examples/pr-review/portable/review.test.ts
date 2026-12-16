@@ -297,17 +297,31 @@ function result(stdout: string): ExecOutput {
   };
 }
 
+test("a retry keeps the normal effort unless the workflow selected this attempt", () => {
+  const event = payload("opened");
+  expect(targetFor(event, { ...env, GITHUB_RUN_ATTEMPT: "2" })?.recoverOutputLimit).toBe(false);
+  expect(targetFor(event, { ...env, REVIEW_OUTPUT_LIMIT_RETRY: "true" })?.recoverOutputLimit).toBe(
+    false,
+  );
+});
+
 test("only the pinned DeepSeek model gets a reasoning override in the guest configuration", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "portable-review-"));
 
   try {
-    for (const [model, effort] of [
-      ["deepseek/deepseek-v4.1-flash-1017", "low"],
-      ["other/model", undefined],
+    for (const [model, effort, recover] of [
+      ["deepseek/deepseek-v4.1-flash-1017", "low", "false"],
+      ["deepseek/deepseek-v4.1-flash-1017", "none", "true"],
+      ["other/model", undefined, "true"],
     ] as const) {
       const child = Bun.spawnSync(["node", "-e", configure], {
         cwd,
-        env: { PATH: process.env.PATH, REVIEW_MODEL: model, OPENROUTER_BASE_URL: url },
+        env: {
+          PATH: process.env.PATH,
+          REVIEW_MODEL: model,
+          OPENROUTER_BASE_URL: url,
+          REVIEW_OUTPUT_LIMIT_RETRY: recover,
+        },
       });
 
       expect(child.exitCode).toBe(0);
@@ -352,8 +366,10 @@ test("separate checkout, model and runner grants and revoke all three in order",
         return result(output);
       }
 
-      if (input.env?.OPENROUTER_BASE_URL)
+      if (input.env?.OPENROUTER_BASE_URL) {
         expect(input.env.OPENROUTER_BASE_URL).toBe(`${url}/gateway/reviews-router/v1`);
+        expect(input.env.REVIEW_OUTPUT_LIMIT_RETRY).toBe("true");
+      }
 
       return result("");
     },
@@ -364,7 +380,17 @@ test("separate checkout, model and runner grants and revoke all three in order",
     broker,
     url,
     signal,
-    (signal) => draft(box, broker, target, signal),
+    (signal) =>
+      draft(
+        box,
+        broker,
+        targetFor(payload("opened"), {
+          ...env,
+          GITHUB_RUN_ATTEMPT: "2",
+          REVIEW_OUTPUT_LIMIT_RETRY: "true",
+        })!,
+        signal,
+      ),
     async (endpoint, init) => {
       expect(endpoint.origin).toBe(url);
       expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${tokens[0]}`);
