@@ -21,3 +21,7 @@ bun run build:packages
 ```
 
 Each recipe page lists anything else it needs, such as an env file or provider keys.
+
+## GitHub maintenance
+
+[Daily Code Gardener](https://github.com/beachside-compute/beachside/tree/main/examples/github-maintenance#daily-code-gardener) scans for redundant skipped tests and expired comments on the default branch. The scheduled job opens a draft only when it can link every deletion to the evidence. It uses the repository token and GitHub Actions minutes.
