@@ -43,6 +43,8 @@ For `synchronize`, push twice quickly and redeliver the final event. Expect one 
 
 ## Cost, interruptions and removal
 
+Pi requests up to 8,192 output tokens per call. For `deepseek/deepseek-v4.1-flash-1017`, the reviewer requests low reasoning effort on OpenRouter to leave room for the draft. Other model IDs use their own reasoning defaults.
+
 The runner stays active while the VM runs. Record job time from Actions and compare the logged `sandboxScopeSeconds` with provider billing. As an estimate before allowances, five billable [Linux runner minutes](https://docs.github.com/en/billing/reference/actions-runner-pricing) cost $0.030. Five overlapping [Freestyle](https://www.freestyle.sh/docs/vms/pricing-and-limits) minutes at 2 vCPUs and 4 GiB cost about $0.011 for CPU and memory. Add storage, transfer and model usage. Superseded jobs can overlap. Set a spend limit on the model key.
 
 The job budgets 26 minutes for work inside a 30-minute timeout. It attempts grant revocation and VM destruction on failure or cancellation using separate cleanup budgets. A failed checkout grant revocation stops the run before model work. Cleanup warnings after publication preserve its verified or unknown outcome. If the runner vanishes, the VM and publisher grant expire within 30 minutes of creation, the checkout grant in five and the model grant in twenty. Inspect the logged sandbox ID and `beachside.pr-review` run ID label in Freestyle if cleanup is unclear. Check the broker for unexpired grants. Do not delete other sandboxes by name.

@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import type { ExecOutput, SandboxHandle } from "beachside";
 import { run } from "./main";
 import { reviewer, targetFor, UnknownPublication } from "./review";
-import { draft } from "./sandbox";
+import { configure, draft } from "./sandbox";
 
 const url = "https://broker.example.invalid";
 const repo = { full_name: "acme/web", default_branch: "trunk" };
@@ -293,6 +296,30 @@ function result(stdout: string): ExecOutput {
     stderrPreview: () => ({ text: "", shortened: false }),
   };
 }
+
+test("only the pinned DeepSeek model gets a reasoning override in the guest configuration", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "portable-review-"));
+
+  try {
+    for (const [model, effort] of [
+      ["deepseek/deepseek-v4.1-flash-1017", "low"],
+      ["other/model", undefined],
+    ] as const) {
+      const child = Bun.spawnSync(["node", "-e", configure], {
+        cwd,
+        env: { PATH: process.env.PATH, REVIEW_MODEL: model, OPENROUTER_BASE_URL: url },
+      });
+
+      expect(child.exitCode).toBe(0);
+      const config = JSON.parse(await readFile(join(cwd, ".pi/agent/models.json"), "utf8"));
+      const [configured] = config.providers.review.models;
+      expect(configured).toMatchObject({ id: model, maxTokens: 8_192 });
+      expect(configured.samplingParams?.reasoning?.effort).toBe(effort);
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 test("separate checkout, model and runner grants and revoke all three in order", async () => {
   const { broker, events, tokens } = brokerFixture();

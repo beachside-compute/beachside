@@ -107,7 +107,7 @@ export async function review(
   await sh(box, `node -e "$SCRIPT"`, "Configuring Pi", signal, {
     env: {
       SCRIPT: [
-        modelsScript(gateway, `${PI_DIR}/models.json`),
+        modelsScript(gateway, `${PI_DIR}/models.json`, "review"),
         ...(options.trace ? [traceExtensionScript(traceExtensionPath)] : []),
       ].join("\n"),
     },
