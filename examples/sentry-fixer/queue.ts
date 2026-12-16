@@ -50,6 +50,7 @@ export function queue(db: Database, source: Mapping) {
       kind TEXT PRIMARY KEY,
       message TEXT NOT NULL,
       subscription TEXT NOT NULL,
+      code INTEGER,
       updated INTEGER NOT NULL
     );
   `);
@@ -85,12 +86,12 @@ export function queue(db: Database, source: Mapping) {
       throw new Error("Source mapping differs");
   }
 
-  function record({ notice, messageId, subscription }: Notice) {
+  function record({ notice, messageId, subscription, code }: Notice) {
     db.run(
-      `INSERT INTO delivery_notices VALUES (?,?,?,?) ON CONFLICT(kind) DO UPDATE SET
-       message=excluded.message, subscription=excluded.subscription, updated=excluded.updated
+      `INSERT INTO delivery_notices (kind,message,subscription,code,updated) VALUES (?,?,?,?,?) ON CONFLICT(kind) DO UPDATE SET
+       message=excluded.message, subscription=excluded.subscription, code=excluded.code, updated=excluded.updated
        WHERE delivery_notices.message<>excluded.message OR delivery_notices.subscription<>excluded.subscription`,
-      [notice, messageId, subscription, Date.now()],
+      [notice, messageId, subscription, code, Date.now()],
     );
   }
 

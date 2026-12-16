@@ -17,14 +17,14 @@ const signature = /^v1,[A-Za-z0-9+/]{43}=(?: v1,[A-Za-z0-9+/]{43}=)?$/;
 const cursor = z.string().min(1).max(1024);
 
 const envelope = z.union([
-  z.strictObject({
+  z.object({
     type: z.literal("verification"),
-    challenge: z.string().regex(/^[a-zA-Z0-9_-]{43}$/),
+    challenge: z.string().min(1).max(1024),
   }),
-  z.strictObject({ type: z.literal("gap"), cursor }),
-  z.strictObject({
+  z.object({ type: z.literal("gap"), cursor }),
+  z.object({
     type: z.literal("terminated"),
-    error: z.strictObject({ code: z.literal(-32024), message: z.literal("Forbidden") }),
+    error: z.object({ code: z.int(), message: z.string() }),
   }),
   z.strictObject({
     name: z.literal("sentry.issue"),
@@ -91,7 +91,12 @@ export function inbox(secret: string, binding?: Binding, now: () => number = Dat
       if (!binding) return new Response(null, { status: 503 });
 
       if ("type" in message)
-        return { notice: message.type, messageId: id, subscription: route.data };
+        return {
+          notice: message.type,
+          messageId: id,
+          subscription: route.data,
+          code: message.type === "terminated" ? message.error.code : null,
+        };
 
       const { data, timestamp: observed, eventId } = message;
       const { source } = binding;

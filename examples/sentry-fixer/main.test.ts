@@ -90,6 +90,7 @@ test("validate settings without printing inputs, starting a listener or writing 
 
     const notice = {
       notice: "gap" as const,
+      code: null,
       messageId: "msg_" + "f".repeat(48),
       subscription: "sub_" + "2".repeat(48),
     };
@@ -100,10 +101,17 @@ test("validate settings without printing inputs, starting a listener or writing 
       {
         kind: "gap",
         message: notice.messageId,
+        code: null,
         subscription: notice.subscription,
         updated: expect.any(Number),
       },
     ]);
+    const prior = new Database(join(cwd, "jobs.sqlite"));
+    prior.exec("DROP TABLE delivery_notices");
+    prior.close();
+    const legacy = run("--notices", {});
+    expect(legacy.exitCode).toBe(0);
+    expect(JSON.parse(legacy.stdout.toString())).toEqual([]);
     const status = run("--status", {});
     expect(status.exitCode).toBe(0);
     expect(JSON.parse(status.stdout.toString())).toEqual([

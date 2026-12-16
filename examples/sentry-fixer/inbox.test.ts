@@ -43,7 +43,7 @@ test("the same investigator survives an outage, two lost acknowledgements and di
   expect(result.recoverySeconds).toBe(45);
 });
 
-test("verify the exact message, timestamp, receiver, mapping and event identity before accepting", async () => {
+test("verify signatures and routing before deduplicating by incident across replay IDs", async () => {
   const now = Date.parse(event.observed);
   const app = machine(replacement, () => now);
   const { key, handle, db } = app;
@@ -81,7 +81,16 @@ test("verify the exact message, timestamp, receiver, mapping and event identity 
     });
 
     expect((await handle(nonUTC.request)).status).toBe(400);
-    const wrongId = resign(await make().text(), identity({ ...event, issue: "999" }));
+    const malformedReceipt = (await make().text()).replace(receiptId, "invalid");
+    expect((await handle(resign(malformedReceipt, id))).status).toBe(400);
+    const nonce = "new-format.123";
+
+    const handshake = resign(
+      JSON.stringify({ type: "verification", challenge: nonce, ttl: 10 }),
+      "msg_verification_" + "h".repeat(24),
+    );
+
+    expect(await (await handle(handshake)).json()).toEqual({ challenge: nonce });
     const missing = make();
     missing.headers.delete("x-mcp-subscription-id");
 
@@ -89,7 +98,6 @@ test("verify the exact message, timestamp, receiver, mapping and event identity 
       upstream(),
       changedId,
       changedTime,
-      wrongId,
       missing,
       new Request(changedBody, { method: "POST", body: (await changedBody.clone().text()) + " " }),
       signed(replacement, key, now - 301_000, event).request,
@@ -149,7 +157,11 @@ test("verification needs no work credentials and gap or termination notices neve
 
     for (const message of [
       { type: "gap", cursor: "private-position" },
-      { type: "terminated", error: { code: -32024, message: "Forbidden" } },
+      {
+        type: "terminated",
+        error: { code: -32001, message: "private reason", data: { detail: "internal" } },
+        extra: true,
+      },
     ]) {
       const request = signed(initial, key, now).request;
       const id = "msg_" + message.type + "_" + "a".repeat(32);
@@ -167,11 +179,16 @@ test("verification needs no work credentials and gap or termination notices neve
       expect((await handle(notice)).status).toBe(204);
     }
 
-    expect(db.query("SELECT kind,subscription FROM delivery_notices ORDER BY kind").all()).toEqual([
-      { kind: "gap", subscription: subscription(initial) },
-      { kind: "terminated", subscription: subscription(initial) },
+    expect(
+      db.query("SELECT kind,subscription,code FROM delivery_notices ORDER BY kind").all(),
+    ).toEqual([
+      { kind: "gap", subscription: subscription(initial), code: null },
+      { kind: "terminated", subscription: subscription(initial), code: -32001 },
     ]);
     expect(db.query("SELECT id FROM jobs").all()).toEqual([]);
+    expect(JSON.stringify(db.query("SELECT * FROM delivery_notices").all())).not.toContain(
+      "private reason",
+    );
     db.exec("DROP TABLE delivery_notices");
 
     if (!persisted) throw new Error("missing notice");

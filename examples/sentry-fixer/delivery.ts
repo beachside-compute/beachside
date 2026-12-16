@@ -99,7 +99,12 @@ export function sentry(source: Mapping, secret: string) {
 
 export type Receipt = Incident & { eventId?: string; messageId?: string };
 
-export type Notice = { notice: "gap" | "terminated"; messageId: string; subscription: string };
+export type Notice = {
+  notice: "gap" | "terminated";
+  messageId: string;
+  subscription: string;
+  code: number | null;
+};
 
 export type Verify = (request: Request) => Promise<Receipt | Notice | Response>;
 

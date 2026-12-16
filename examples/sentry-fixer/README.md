@@ -158,7 +158,7 @@ beachside exec "$name" --cwd "$work" --no-trace -- ./bun --no-env-file main.ts -
 beachside inbox replay production-errors --event "$EVENT_ID" --target "$BEACHSIDE_SUBSCRIPTION_ID" --json
 ```
 
-The last command previews a replay. Apply only after [diagnosing the failure](RECOVERY.md#diagnose-before-replay). The most recent signed gap and termination are stored separately from jobs. Reconcile a gap against Sentry and the local ledger. Verify permissions and renew access after termination. Both can require operator action. Cloud rechecks managed receiver ownership daily. The application still owns rotation of its Sentry, GitHub and model credentials. For removal, disconnect the destination and retire the sender before removing the inbox.
+The last command previews a replay. Apply only after [diagnosing the failure](RECOVERY.md#diagnose-before-replay). The most recent signed gap and termination are stored separately from jobs. Terminations retain their numeric error code. Remote error text and data stay out of the ledger. Older ledgers without notices return an empty list. Reconcile a gap against Sentry and the local ledger. Verify permissions and renew access after termination. Both can require operator action. Cloud rechecks managed receiver ownership daily. The application still owns rotation of its Sentry, GitHub and model credentials. For removal, disconnect the destination and retire the sender before removing the inbox.
 
 ## Verify and operate
 

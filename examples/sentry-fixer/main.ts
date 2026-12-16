@@ -155,10 +155,19 @@ function status(notices: boolean) {
   const db = new Database("jobs.sqlite", { readonly: true });
 
   try {
+    if (
+      notices &&
+      !db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_notices'").get()
+    ) {
+      console.log("[]");
+
+      return;
+    }
+
     const rows = notices
       ? db
           .query(
-            "SELECT kind, message, subscription, updated FROM delivery_notices ORDER BY updated DESC",
+            "SELECT kind, message, subscription, code, updated FROM delivery_notices ORDER BY updated DESC",
           )
           .all()
       : db
