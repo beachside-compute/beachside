@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createCredentialBroker, githubActionsOidc } from "@beachside/credential-client";
 import { SandboxCleanupError } from "beachside";
 import { z } from "zod";
-import { connect, draft, type Broker } from "./sandbox";
+import { cleanup, connect, draft, type Broker } from "./sandbox";
 import { reviewer, targetFor, UnknownPublication, type Target } from "./review";
 
 const runtime = z.object({
@@ -34,7 +34,10 @@ async function investigate(
       { signal, cleanupTimeoutMs: 60_000 },
     );
   } finally {
-    await client.close();
+    await cleanup(
+      () => client.close(),
+      "Could not close the sandbox client. Check the logged sandbox ID in Freestyle.",
+    );
     console.log(JSON.stringify({ sandboxScopeSeconds: Math.ceil((Date.now() - start) / 1000) }));
   }
 }
@@ -46,6 +49,7 @@ export async function run(
   signal: AbortSignal,
   produce: (signal: AbortSignal) => Promise<string>,
   transport: (url: URL, init: RequestInit) => Promise<Response> = fetch,
+  pollMs = 20_000,
 ) {
   const publisher = await broker.issue(
     {
@@ -63,7 +67,6 @@ export async function run(
       transport(new URL(path, url), {
         ...init,
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
         headers: {
           authorization: `Bearer ${publisher.token}`,
           accept: "application/vnd.github+json",
@@ -84,12 +87,23 @@ export async function run(
         async function watch() {
           const watching = AbortSignal.any([work, done.signal]);
 
-          while (!watching.aborted) {
-            await delay(20_000, undefined, { signal: watching });
+          let failures = 0;
 
-            if (!(await review.current())) {
-              stale = true;
-              superseded.abort();
+          while (!watching.aborted) {
+            await delay(pollMs, undefined, { signal: watching });
+
+            try {
+              const current = await review.current(watching);
+              failures = 0;
+
+              if (!current && !watching.aborted) {
+                stale = true;
+                superseded.abort();
+              }
+            } catch (error) {
+              if (watching.aborted) return;
+
+              if (++failures >= 2) throw error;
             }
           }
         }
@@ -116,7 +130,10 @@ export async function run(
       throw error;
     }
   } finally {
-    await broker.revoke(publisher.id, { signal: AbortSignal.timeout(10_000) });
+    await cleanup(
+      () => broker.revoke(publisher.id, { signal: AbortSignal.timeout(10_000) }),
+      "Publisher grant revocation failed. Check the broker before expiry.",
+    );
   }
 }
 
@@ -174,7 +191,9 @@ if (import.meta.main) {
     console.error(
       error instanceof UnknownPublication
         ? "Review publication is unknown. Inspect the PR reviews before rerunning."
-        : "Review failed. Check the workflow settings, broker access, sandbox cleanup and GitHub reviews.",
+        : error instanceof SandboxCleanupError
+          ? "Sandbox destruction was not confirmed. Check the logged sandbox ID in Freestyle before rerunning."
+          : "Review failed. Check the workflow settings, broker access, sandbox cleanup and GitHub reviews.",
     );
     process.exitCode = 1;
   }
