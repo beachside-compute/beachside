@@ -1,3 +1,4 @@
+import ts from "typescript";
 import { z } from "zod";
 import type { GitHub } from "./github";
 import { ReadFailure } from "./github";
@@ -17,7 +18,7 @@ const stop = new Set(
   (
     "with from after before when then using used this that which where will should would could have " +
     "what does into than while only also here more there foo bar the for and not bug cli src tests test apps " +
-    "packages repro steps actual expected behavior result issue error fails failed failure return returns status please http https github"
+    "product design event given first second general example examples team change around running standalone packages repro steps actual expected behavior result issue error fails failed failure return returns status please http https github"
   ).split(" "),
 );
 
@@ -34,7 +35,7 @@ function overlap(keys: string[], text: string) {
   return keys.filter((key) => words.has(key)).length;
 }
 
-function references(source: string, number: number) {
+function references(source: string, number: number, web: string) {
   const refs = new Set<number>();
 
   for (const match of source.matchAll(/(?:^|[\s(])#([1-9]\d{0,8})\b/g)) {
@@ -43,6 +44,14 @@ function references(source: string, number: number) {
     if (id !== number) refs.add(id);
 
     if (refs.size === 5) break;
+  }
+
+  for (const match of source.matchAll(
+    /https:\/\/github\.com\/[\w-]+\/[\w.-]+\/(?:issues|pull)\/([1-9]\d{0,8})\b/g,
+  )) {
+    if (refs.size >= 5) break;
+
+    if (match[0].startsWith(web + "/") && Number(match[1]) !== number) refs.add(Number(match[1]));
   }
 
   return refs;
@@ -60,7 +69,7 @@ async function related(
     z.array(ticket),
   );
 
-  const refs = references(source, number);
+  const refs = references(source, number, github.web);
 
   for (const id of refs) {
     if (recent.some((item) => item.number === id)) continue;
@@ -84,16 +93,24 @@ async function related(
       const direct = refs.has(item.number);
       const score = overlap(keys, item.title);
 
-      if (!direct && score < 2) return [];
+      const mentions = references(item.body ?? "", item.number, github.web).has(number);
+
+      if (!direct && !mentions && score < 2) return [];
       const kind = item.pull_request ? "PR" : "Issue";
       const url = `${github.web}/${item.pull_request ? "pull" : "issues"}/${item.number}`;
-      const reason = direct ? "referenced in the report" : `${score} matching title terms`;
+
+      const reason = direct
+        ? "referenced in the report"
+        : mentions
+          ? "links to this issue"
+          : `${score} matching title terms`;
+
       const state = item.pull_request?.merged_at ? "merged" : item.state;
 
       return [
         {
           number: item.number,
-          score: direct ? 100 : score,
+          score: direct ? 100 : mentions ? 50 : score,
           kind,
           line: `- [${kind} ${item.number}](${url}) (${state}) — ${reason}.`,
         },
@@ -130,40 +147,118 @@ async function related(
   return lines;
 }
 
-type Hit = { path: string; line: number; score: number; exact: boolean; test: boolean };
+type Hit = {
+  path: string;
+  line: number;
+  score: number;
+  exact: boolean;
+  test: boolean;
+  symbol?: string;
+};
+
+function declaration(path: string, text: string, keys: string[]) {
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+
+  const names = file.statements.flatMap((node) => {
+    if (ts.isFunctionDeclaration(node) && node.body && node.name) return [node.name];
+
+    if (!ts.isVariableStatement(node)) return [];
+
+    return node.declarationList.declarations.flatMap(({ name, initializer }) =>
+      ts.isIdentifier(name) &&
+      initializer &&
+      (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
+        ? [name]
+        : [],
+    );
+  });
+
+  return names
+    .flatMap((node) => {
+      const symbol = node.text;
+
+      if (!/^[a-zA-Z][a-zA-Z0-9_]{2,47}$/.test(symbol)) return [];
+      const score = overlap(keys, symbol);
+
+      if (score < 2 && !keys.includes(symbol.toLowerCase())) return [];
+
+      return [
+        { symbol, score, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1 },
+      ];
+    })
+    .sort((a, b) => b.score - a.score)[0];
+}
+
+function namedPaths(source: string, files: { path: string }[]) {
+  const named = new Map<string, { score: number; context: string[] }>();
+
+  const pattern =
+    /(?<![\w./-])((?:[\w-][\w.-]{0,63}\/){1,12})([\w.-]{1,64}|\{[\w.,-]{1,128}\})\.(ts|js)\b/g;
+
+  let remaining = 16;
+
+  for (const match of source.matchAll(pattern)) {
+    const names = match[2].replace(/[{}]/g, "").split(",");
+
+    const context = [
+      ...terms(
+        source
+          .slice(match.index + match[0].length, match.index + match[0].length + 120)
+          .split(/[.\n]/, 1)[0],
+      ),
+    ];
+
+    for (const name of names) {
+      if (--remaining < 0) return named;
+      const path = match[1] + name + "." + match[3];
+      const direct = files.find((item) => item.path === path);
+      const matches = direct ? [direct] : files.filter((item) => item.path.endsWith("/" + path));
+
+      if (matches.length === 1)
+        named.set(matches[0].path, { score: names.length === 1 ? 150 : 100, context });
+    }
+  }
+
+  return named;
+}
 
 async function code(github: GitHub, keys: string[], source: string) {
   const { files } = await github.files();
+  const named = namedPaths(source, files);
 
   const candidates = files
     .map((file) => {
-      const exact = source.includes(file.path);
+      const reference = named.get(file.path);
 
-      return { file, exact, score: exact ? 100 : overlap(keys, file.path) };
+      return { file, reference, score: reference?.score ?? overlap(keys, file.path) };
     })
     .sort((a, b) => b.score - a.score || a.file.path.localeCompare(b.file.path, "en"))
     .slice(0, 20);
 
   const hits: Hit[] = [];
 
-  for (const { file, score, exact } of candidates) {
-    const lines = (await github.blob(file.sha)).split("\n");
+  for (const { file, score, reference } of candidates) {
+    const exact = Boolean(reference);
+    const text = await github.blob(file.sha);
+    const fn = declaration(file.path, text, keys);
+    const lines = text.split("\n");
     let best = 0;
     let line = 1;
 
     for (const [i, text] of lines.entries()) {
-      const weight = overlap(keys, text);
+      const weight = overlap(keys, text) + (reference ? 3 * overlap(reference.context, text) : 0);
 
       if (weight <= best) continue;
       best = weight;
       line = i + 1;
     }
 
-    if (!exact && (best === 0 || score + best < 2)) continue;
+    if (!fn && !exact && (best === 0 || score + best < 2)) continue;
     hits.push({
       path: file.path,
-      score: score + best,
-      line,
+      score: score + best + (fn?.score ?? 0),
+      line: fn?.line ?? line,
+      symbol: fn?.symbol,
       exact,
       test: /\.(test|spec)\.[jt]s$|(?:^|\/)tests?\//.test(file.path),
     });
@@ -199,6 +294,7 @@ export async function investigate(github: GitHub, issue: Ticket) {
     )?.[1];
 
   const report = `[report](${github.web}/issues/${issue.number})`;
+  const operation = focus?.symbol ? `the \`${focus.symbol}\` function` : "the path";
   const observed = actual ? `the reported HTTP ${actual}` : "the reported behavior";
   const goal = expected ? `HTTP ${expected}` : "the maintainer-confirmed expected behavior";
 
@@ -224,14 +320,14 @@ export async function investigate(github: GitHub, issue: Ticket) {
     "",
     `1. Build a minimal local fixture from the ${report} using synthetic data and no live credentials.`,
     focus
-      ? `2. Exercise the path around ${link(focus)} and record whether it produces ${observed}.`
+      ? `2. Exercise ${operation} at ${link(focus)} and record whether it produces ${observed}.`
       : `2. Identify the entry point and capture ${observed} before changing the code.`,
     `3. Compare with a passing input on the same revision${test ? ` using ${link(test)} as a starting point` : ""}.`,
     "",
     "### Open questions",
     "",
     focus
-      ? "- Which input first reaches this path on a failing revision?"
+      ? `- Which input first reaches ${operation} on a failing revision?`
       : "- Which entry point or file should we investigate?",
     expected
       ? `- Should ${goal} apply to all inputs or just the reported case?`

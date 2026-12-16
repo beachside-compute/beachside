@@ -4,6 +4,8 @@
 
 [Daily Code Gardener](github-maintenance/README.md) proposes a small draft PR for duplicate skipped tests and expired cleanup notes. It runs in GitHub Actions.
 
+[GitHub Issue Triager](github-maintenance/TRIAGE.md) posts one updatable research comment for a chosen issue label. It links related work and code without requesting contents write access.
+
 ## Run OpenCode with Beachside
 
 Each example has a recipe page on the docs site: [Review pull requests with Pi](https://beachside.run/docs/recipes/pr-review/) ([source](pr-review/README.md)), [Trace a Pi run](https://beachside.run/docs/recipes/pi-tracing/) ([source](pi-tracing/README.md)) and [Run OpenCode in a sandbox](https://beachside.run/docs/recipes/opencode/), which covers the two applications below.

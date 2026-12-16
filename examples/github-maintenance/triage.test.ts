@@ -43,6 +43,8 @@ function entry(path: string, text: string) {
 }
 
 const file = entry("src/session.ts", source);
+const hook = "export async function verifyWebhook(\n signature: string\n){return true}";
+const hookFile = entry("apps/web/worker/github/app.ts", hook);
 const testFile = entry("tests/session.test.ts", spec);
 
 const current = {
@@ -152,8 +154,17 @@ function fixture(
           pull_request: { merged_at: null },
         },
         { ...current, number: 19, title: "Unrelated gardening" },
+        {
+          ...current,
+          number: 20,
+          title: "Implementation",
+          body: "https://github.com/acme/web/issues/17#comment",
+          pull_request: { merged_at: null },
+        },
       ]);
     }
+
+    if (path === "/pulls/20/files") return Response.json([]);
 
     if (path === "/pulls/18/files")
       return Response.json([
@@ -174,11 +185,12 @@ function fixture(
     if (path === "/git/commits/" + sha) return Response.json({ sha, tree: { sha: tree } });
 
     if (path === "/git/trees/" + tree)
-      return Response.json({ sha: tree, truncated: false, tree: [file, testFile] });
+      return Response.json({ sha: tree, truncated: false, tree: [file, testFile, hookFile] });
 
     for (const [item, content] of [
       [file, source],
       [testFile, spec],
+      [hookFile, hook],
     ] as const) {
       if (path === "/git/blobs/" + item.sha)
         return Response.json({
@@ -219,6 +231,7 @@ test("read back exactly one research comment with code, relevant tickets and an 
     "HTTP 200",
     "HTTP 401",
     "Reproduction plan",
+    "Exercise the `refreshSession` function",
     "Open questions",
     "Proposed acceptance criteria",
     "No code ran",
@@ -245,6 +258,32 @@ test("read back exactly one research comment with code, relevant tickets and an 
   expect(api.comments).toHaveLength(1);
   expect(api.comments[0].body).toContain("HTTP 204");
   expect(api.writes).toEqual(["POST /issues/17/comments", "PATCH /issues/comments/77"]);
+});
+
+test("distinguish HTTP status evidence from counts and keep sparse reports inconclusive", async () => {
+  const api = fixture();
+  api.issue.title = "Badge alignment";
+  api.issue.body = "Expected 200 pixels. Actual 401 pixels. other/repo#8";
+  await api.run();
+  const body = api.comments[0].body;
+  expect(body).toContain("No strong code match");
+  expect(body).toContain("What observable result");
+  expect(body).not.toContain("HTTP");
+  expect(body).not.toContain("/issues/8");
+  expect(body).not.toContain("refreshSession");
+});
+
+test("prefer abbreviated paths and grouped filenames in a long report, and find PR backlinks", async () => {
+  const api = fixture();
+  api.issue.title = "Recover a missed event";
+  api.issue.body =
+    "Inspect src/{helper,session}.ts and worker/github/app.ts for a signature check.";
+  await api.run();
+  const body = api.comments[0].body;
+  expect(body).toContain("apps/web/worker/github/app.ts#L2");
+  expect(body).toContain("src/session.ts#L1");
+  expect(body).toContain("/pull/20");
+  expect(body).toContain("links to this issue");
 });
 
 test("only the chosen label on issues can trigger a read or write", async () => {

@@ -2,6 +2,8 @@
 
 Use this editable GitHub Actions recipe to open one small draft cleanup PR on a quiet schedule. At 08:17 UTC each day it reads the default branch, checks for an existing cleanup PR, and proposes only deletions it can explain. Most days should end with `quiet`.
 
+For research on a label, see the [GitHub Issue Triager](TRIAGE.md). You can install either recipe independently.
+
 ## What qualifies
 
 - A top-level `test.skip` in a `.test.ts`, `.test.js`, `.spec.ts` or `.spec.js` file needs an active `node:test` in the same file with the identical zero-argument arrow callback. The callback must consist of a single `node:assert/strict` assertion. The draft links to both lines. Keep tests with comments, focused runs, ambiguous imports or signs of quarantine. The check compares source text. Only a project test run can confirm the retained test actually runs.
