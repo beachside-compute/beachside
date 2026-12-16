@@ -65,7 +65,9 @@ Check `data.workflow`, `data.broker`, the org and `data.warnings` before continu
 
 An exact match returns `unchanged`. A conflicting rule stops the command. A missing rule returns `create` and a `planId`. Once authorized, repeat the command with `--apply <plan-id>`. The CLI looks up the broker, user membership, repository IDs, default branch and current trust again. Only developers and owners can add Cloud trust. A workflow cannot use this command to authorize itself.
 
-Record a `created` result with the setup change so the operator knows which rule this setup added. If the outcome is unknown, inspect again before acting. The broker replaces a matching rule on write and has no conditional update, so coordinate with other operators editing the same workflow. Do not remove a pre-existing, changed or shared rule.
+The broker replaces a matching rule on write and has no conditional update, so coordinate with other operators editing the same workflow.
+
+The CLI reports `created` only when the receipt includes both numeric IDs and matches the plan. Record that receipt with the setup change. Older Cloud versions can accept a write and omit the IDs. In that case the CLI reports `OUTCOME_UNKNOWN`. Inspect the rule and verify its repository identity with the broker administrator before making another change. A matching legacy listing can return `unchanged` with a warning. Do not remove a pre-existing, changed or shared rule.
 
 For the first self-hosted workflow, supply a unique public `--audience` if none is configured. Adding a runtime rule copies the deployment workflow list. Further changes to `BROKER_CONFIG` workflows no longer take effect. Use the broker's workflow management commands for later changes.
 
