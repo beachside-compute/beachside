@@ -46,6 +46,7 @@ import {
 } from "./cloud-account";
 import { archiveCommand } from "./cloud-fleet";
 import { tokenActions, tokenCommand } from "./cloud-tokens";
+import { inboxCommand } from "./inbox";
 import { workflowCommand } from "./workflow";
 import { initCommand, initFlagSpecs, interactive } from "./init";
 import { gcCommand } from "./gc";
@@ -1028,6 +1029,42 @@ export const commands: readonly CommandSpec[] = [
     run: orgCommand,
   },
   {
+    name: "inbox",
+    summary: "Inspect a Cloud Sentry pilot inbox or preview and apply an owner operation",
+    usage:
+      "beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id> | --before <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]",
+    flags: {
+      event: { type: "string", value: "id", description: "Receipt ID for inspection or replay" },
+      before: {
+        type: "string",
+        value: "id",
+        description: "List older receipts using nextBefore from inspection",
+      },
+      destination: {
+        type: "string",
+        value: "name",
+        description: "Staged receiver to prove while paused",
+      },
+      "if-revision": {
+        type: "string",
+        value: "n",
+        description: "Require this destination revision",
+      },
+      apply: {
+        type: "string",
+        value: "plan-id",
+        description: "Apply a reviewed plan if the org and inbox still match",
+      },
+    },
+    passthrough: false,
+    remoteExit: false,
+    examples: [
+      "beachside inbox inspect sentry --json",
+      "beachside inbox redirect sentry --destination fixer-v2 --if-revision 1 --json",
+    ],
+    run: inboxCommand,
+  },
+  {
     name: "workflow",
     summary: "Inspect broker connections, preview GitHub Actions trust or add a missing rule",
     usage:
@@ -1648,6 +1685,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           skill: ["show", "setup", "status", "remove"],
           broker: [...brokerActions, ...managedGroups],
           org: orgActions,
+          inbox: ["inspect", "create", "pause", "redirect", "resume", "replay", "remove"],
           workflow: ["inspect", "trust"],
           token: tokenActions,
           config: configActions,

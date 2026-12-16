@@ -42,6 +42,7 @@ Directory copies (`cp -r` and `push`) transfer file contents, permission bits an
 | `push <sandbox>[:/dir] [path]` | Send a local folder's git-tracked and unignored files (default `.` to `~/work`); `run --push <path>` does the same before its command |
 | `cat <sandbox>:/path` | Print a file |
 | `init [<provider>] [--api-key] [--set k=v] [--network] [--store] [--default] [--try]` | Set up providers: guided in a terminal, flag-driven everywhere else |
+| `inbox inspect sentry [--event <id> or --before <id>]` | Inspect a configured [Cloud pilot inbox](https://beachside.run/docs/cli/cloud/#managed-sentry-inbox-pilot) and diagnose deliveries. Owner changes require a preview and `--apply`. |
 | `doctor` | Check config, credentials and the connection; creates nothing |
 | `adapter add <provider\|package>[@version]...`, `adapter ls`, `adapter rm <provider\|package>...` | Install, list or remove adapters in `~/.config/beachside/adapters` |
 | `providers` | Official providers, install state and missing credentials |

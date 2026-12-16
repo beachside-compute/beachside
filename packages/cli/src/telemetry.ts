@@ -78,6 +78,7 @@ const commandNames = [
   "whoami",
   "org",
   "workflow",
+  "inbox",
   "archive",
   "token",
 ] as const;
@@ -91,6 +92,10 @@ export const CommandEvent = z.strictObject({
       "ls",
       "inspect",
       "trust",
+      "pause",
+      "redirect",
+      "resume",
+      "replay",
       "rm",
       "forget",
       "create",

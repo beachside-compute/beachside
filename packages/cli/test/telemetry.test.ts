@@ -227,6 +227,19 @@ test("schema rejects extra data, masks unknown codes/providers, and separates re
   expect(event({ duration: 4000 }).duration_bucket).toBe("1–5s");
 });
 
+test("inbox telemetry contains only the allowlisted action and no receipt or receiver", async () => {
+  for (const action of ["inspect", "create", "pause", "redirect", "resume", "replay", "remove"]) {
+    const result = await invoke(
+      ["inbox", action, "sentry", "--destination", "private-target", "--event", "a".repeat(64)],
+      { BEACHSIDE_TOKEN: "local-fixture" },
+    );
+
+    expect(result.events).toMatchObject([{ event: { command: "inbox", action } }]);
+    expect(JSON.stringify(result.events)).not.toContain("private-target");
+    expect(JSON.stringify(result.events)).not.toContain("a".repeat(64));
+  }
+});
+
 test("transport failure does not affect command behavior", async () => {
   await expect(
     record(
