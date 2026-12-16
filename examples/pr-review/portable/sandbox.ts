@@ -102,10 +102,12 @@ Use repository-relative paths and right-side line numbers on added lines only. P
 When there are no findings, use an empty comments array. Do not include credentials, private data or tool output.`;
 
 export const configure = `const fs = require("node:fs");
+const model = process.env.REVIEW_MODEL;
 fs.mkdirSync(".pi/agent", { recursive: true });
 fs.writeFileSync(".pi/agent/models.json", JSON.stringify({ providers: { review: {
   api: "openai-completions", baseUrl: process.env.OPENROUTER_BASE_URL, apiKey: "$OPENROUTER_API_KEY",
-  models: [{id: process.env.REVIEW_MODEL, contextWindow: 128000, maxTokens: 8192,
+  models: [{id: model, contextWindow: 128000, maxTokens: 8192,
+    samplingParams: model === "deepseek/deepseek-v4.1-flash-1017" ? { reasoning: { effort: "low" } } : undefined,
     compat: { maxTokensField: "max_tokens", supportsDeveloperRole: false, supportsStore: false } }]
 } } }));`;
 

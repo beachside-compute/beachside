@@ -111,7 +111,7 @@ export async function draftWithPi(
   if (written.exitCode !== 0) throw new Error("Writing the release notes failed.");
 
   await sh(box, `node -e "$SCRIPT"`, "Configuring Pi", signal, {
-    env: { SCRIPT: modelsScript(gateway, `${PI_DIR}/models.json`) },
+    env: { SCRIPT: modelsScript(gateway, `${PI_DIR}/models.json`, "changelog") },
   });
 
   console.log(`Drafting with ${gateway.model} through ${gateway.name}.`);

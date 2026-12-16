@@ -92,33 +92,17 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
   const dir = await mkdtemp(join(tmpdir(), "pr-review-"));
 
   try {
-    for (const [id, integration, prefix, base, model = DEFAULT_MODEL, effort] of [
-      ["kilo", "", "KILO", "https://broker.example/gateway/kilo"],
-      ["kilo", "kilo-gateway", "KILO_GATEWAY", "https://broker.example/gateway/kilo-gateway"],
-      [
-        "openrouter",
-        "",
-        "OPENROUTER",
-        "https://broker.example/gateway/openrouter/v1",
-        DEFAULT_MODEL,
-        "low",
-      ],
-      [
-        "openrouter",
-        "team-router",
-        "OPENROUTER",
-        "https://broker.example/gateway/team-router/v1",
-        DEFAULT_MODEL,
-        "low",
-      ],
-      [
-        "openrouter",
-        "",
-        "OPENROUTER",
-        "https://broker.example/gateway/openrouter/v1",
-        "custom/reviewer",
-      ],
+    const flash = "deepseek/deepseek-v4.1-flash-1017";
+
+    for (const [id, integration, prefix, model, purpose, effort] of [
+      ["kilo", "", "KILO", flash, "review"],
+      ["kilo", "kilo-gateway", "KILO_GATEWAY", flash, "review"],
+      ["openrouter", "", "OPENROUTER", flash, "review", "low"],
+      ["openrouter", "team-router", "OPENROUTER", flash, "review", "low"],
+      ["openrouter", "", "OPENROUTER", "custom/reviewer", "review"],
+      ["openrouter", "", "OPENROUTER", flash, "changelog"],
     ] as const) {
+      const base = `https://broker.example/gateway/${integration || id}${id === "openrouter" ? "/v1" : ""}`;
       const path = join(dir, `${id}-${prefix}`, "models.json");
 
       const script = modelsScript(
@@ -128,6 +112,7 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
           REVIEW_MODEL: model,
         }),
         path,
+        purpose,
       );
 
       const child = Bun.spawnSync(["node", "-e", script], {
@@ -145,7 +130,7 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
     }
 
     const missing = Bun.spawnSync(
-      ["node", "-e", modelsScript(selectGateway({}), join(dir, "x", "models.json"))],
+      ["node", "-e", modelsScript(selectGateway({}), join(dir, "x", "models.json"), "review")],
       { env: { PATH: process.env.PATH } },
     );
 
