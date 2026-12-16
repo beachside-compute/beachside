@@ -19,6 +19,13 @@ const target = {
   url: "https://beachside-3000.fix.boxd.sh/events",
 };
 
+const active = {
+  name: "v1",
+  revision: 1,
+  targetId: "c".repeat(64),
+  url: "https://beachside-3000.original.boxd.sh/events",
+};
+
 const event = {
   id: "a".repeat(64),
   issue: "900",
@@ -46,7 +53,10 @@ const initial = {
   state: "paused",
   total: 1,
   destination: "v1",
-  targets: [{ ...target, key: hidden }],
+  targets: [
+    { ...target, key: hidden },
+    { ...active, key: hidden },
+  ],
   events: [{ ...event, raw: hidden }],
   secret: hidden,
 };
@@ -112,12 +122,12 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function cli(
+async function invoke(
   action: string,
   flags: string[] = [],
   env: Record<string, string | undefined> = {},
 ) {
-  const result = await runCli(["inbox", action, "sentry", ...flags, "--json"], {
+  const result = await runCli(["inbox", action, "sentry", ...flags], {
     cwd: dir,
     env: {
       HOME: dir,
@@ -131,6 +141,16 @@ async function cli(
 
   for (const value of [hidden, user.email, token])
     expect(result.stdout + result.stderr).not.toContain(value);
+
+  return result;
+}
+
+async function cli(
+  action: string,
+  flags: string[] = [],
+  env: Record<string, string | undefined> = {},
+) {
+  const result = await invoke(action, [...flags, "--json"], env);
 
   return { ...JSON.parse(result.stdout), exit: result.code };
 }
@@ -239,6 +259,81 @@ test("an owner preview is bound to the person, version and exact staged receiver
       targetId: target.targetId,
     },
   ]);
+});
+
+test("resume binds the active receiver and stops before writing if it changes or disappears", async () => {
+  const plan = (await cli("resume")).data;
+  expect(plan.activeTarget).toEqual(active);
+  const apply = ["--apply", plan.planId];
+  view.targets[1]!.targetId = "f".repeat(64);
+  expect((await cli("resume", apply)).error.code).toBe("CONFLICT");
+  view.targets[1]!.revision++;
+  expect((await cli("resume")).error.code).toBe("CONFLICT");
+  view.targets = [];
+  expect((await cli("resume", apply)).error.code).toBe("CONFLICT");
+  expect((await cli("resume")).error.code).toBe("CONFLICT");
+  expect(posts).toHaveLength(0);
+  expect((await cli("remove")).data.action).toBe("remove");
+});
+
+test("human inspection, preview and confirmation identify the receiver and the next page", async () => {
+  view.endpoint = server.url.origin + "/api/hooks/sentry/" + crypto.randomUUID();
+  view.nextBefore = event.id;
+  const inspected = await invoke("inspect");
+  expect(inspected.stdout).toContain("Destination v1");
+  expect(inspected.stdout).toContain(view.endpoint);
+  expect(inspected.stdout).toContain("--before " + event.id);
+  view.nextBefore = null;
+  const plan = await invoke("resume");
+  expect(plan.stdout).toContain("Destination v1");
+  expect(plan.stdout).toContain(active.url);
+  const planId = /--apply ([a-f0-9]{64})/.exec(plan.stdout)?.[1];
+  expect(planId).toBeDefined();
+  const confirmation = await invoke("resume", ["--apply", planId!]);
+  expect(confirmation.code).toBe(0);
+  expect(confirmation.stdout).toContain(operationId);
+  view.state = "running";
+
+  for (const action of ["pause", "replay", "remove"]) {
+    const result = await invoke(action, action === "replay" ? ["--event", event.id] : []);
+    expect(result.stdout).toContain("Destination v1");
+    expect(result.stdout).toContain(active.url);
+  }
+
+  expect(posts).toHaveLength(1);
+});
+
+test("stored machine credentials never reach the personal-session API", async () => {
+  for (const prefix of ["bst_", "bsw_", "bsi_"]) {
+    await writeFile(
+      join(dir, "beachside.json"),
+      JSON.stringify({ cloud: { url: server.url.origin, token: prefix + hidden, org: org.id } }),
+    );
+    expect((await cli("inspect")).error.code).toBe("FORBIDDEN");
+  }
+
+  expect(requests).toHaveLength(0);
+});
+
+test("a refused proof differs from a lost connection after submitting a resume", async () => {
+  const { planId } = (await cli("resume")).data;
+  const flags = ["--apply", planId];
+  response = () => new Response(null, { status: 422 });
+  expect(await cli("resume", flags)).toMatchObject({
+    exit: 9,
+    error: { code: "SETUP_FAILED", outcome: "rejected", retryable: false },
+  });
+  response = () => {
+    void server.stop(true);
+
+    return Response.json({ orgId: org.id, inbox: id, action: "resume", operationId });
+  };
+
+  expect(await cli("resume", flags)).toMatchObject({
+    exit: 6,
+    error: { code: "OUTCOME_UNKNOWN", outcome: "unknown", retryable: false },
+  });
+  expect(posts).toHaveLength(2);
 });
 
 test("mutations require a personal owner session and a current plan", async () => {

@@ -31,7 +31,9 @@ const attempt = z.object({
   duration: number.nullable(),
   manual: z.union([z.literal(0), z.literal(1)]),
   http: z.int().min(100).max(599).nullable(),
-  error: z.enum(["unavailable", "timeout", "unverified", "configuration", "authority"]).nullable(),
+  error: z
+    .enum(["unavailable", "timeout", "unverified", "configuration", "authority", "paused"])
+    .nullable(),
 });
 
 const receipt = z.object({
@@ -130,7 +132,7 @@ function failure(status: number) {
     return conflict("The inbox changed or cannot accept this operation");
 
   if (status === 422)
-    return new CliError("FORBIDDEN", "The receiver did not prove control", inspect);
+    return new CliError("SETUP_FAILED", "The receiver did not prove control", inspect);
 
   return (
     transientCloudError(status) ??
@@ -197,9 +199,18 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
       throw new CliError("UNAVAILABLE", "Cloud returned an unexpected source URL");
   }
 
+  const activeTarget = view.targets?.find(
+    (item) => item.name === view.destination && item.revision === view.revision,
+  );
+
+  const receiver = view.destination
+    ? [`Destination ${view.destination}${activeTarget ? " at " + activeTarget.url : ""}`]
+    : [];
+
   if (action === "inspect") {
     const lines = [
       `${org.slug} / Sentry   ${view.state}   revision ${view.revision}   ${view.total} retained`,
+      ...receiver,
       ...view.events.map(
         (e) =>
           `${e.id}   issue ${e.issue}   ${e.delivery}   attempts ${e.attempts.length}   outcome ${e.outcome}`,
@@ -232,8 +243,10 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
 
   if (action === "redirect" && !target) throw conflict("No approved next revision has this name");
 
-  if (action === "resume" && !view.destination)
-    throw conflict("Select and prove a receiver before resuming");
+  if (action === "resume" && !activeTarget)
+    throw conflict(
+      "The current receiver is unavailable. Check its approval and revision before resuming",
+    );
   const item = view.events[0];
 
   if (
@@ -262,6 +275,7 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
     project: view.project,
     repositoryId: view.repositoryId,
     destination: view.destination,
+    activeTarget,
     target,
     event,
   };
@@ -274,6 +288,7 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
     const lines = [
       `${action} Sentry inbox ${view.inbox} in ${org.slug} (revision ${view.revision})`,
       `Sentry project ${view.project} / GitHub repository ${view.repositoryId}`,
+      ...receiver,
       ...(target ? [`Prove ${target.name} at ${target.url} and remain paused`] : []),
       ...(event ? [`Replay ${event} with its original identity`] : []),
       ...(action === "remove"

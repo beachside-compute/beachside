@@ -90,7 +90,7 @@ Each changing command first prints a preview. Check the org, Sentry project, rep
 
 1. Use `beachside inbox create sentry --json` to preview a paused inbox. After applying, inspect again for the source URL.
 2. While paused, use `beachside inbox redirect sentry --destination fixer-v1 --if-revision 0 --json` with the operator's next approved destination. A signed challenge verifies ownership. No raw URL or key is accepted on the command line.
-3. Use `beachside inbox resume sentry --json` to authorize delivery. To replace the receiver, `pause` keeps intake active. Stop the old publisher, prove the next revision and resume.
+3. Use `beachside inbox resume sentry --json` to authorize delivery. The preview binds the currently approved receiver, including its URL and key fingerprint. A missing or changed receiver requires a fresh inspection. A failed receiver challenge returns `SETUP_FAILED`. To replace the receiver, `pause` keeps intake active. Stop the old publisher, prove the next revision and resume.
 4. For a terminal delivery, `beachside inbox replay sentry --event "$RECEIPT_ID" --json` previews one further send with the original ID. It cannot force a new investigation.
 5. `beachside inbox remove sentry --json` previews permanent removal of retained receipts and attempts. Retire signing keys and source configuration with the operator.
 

@@ -504,10 +504,7 @@ export async function fetchMe(session: Session, url: string, token: string): Pro
   const body = await parseBody(response, Me);
 
   if (!response.ok || !body.success)
-    throw new CliError(
-      response.status >= 500 ? "UNAVAILABLE" : "INTERNAL",
-      `Beachside Cloud answered ${response.status} to /api/me`,
-    );
+    throw new CliError("INTERNAL", `Beachside Cloud answered ${response.status} to /api/me`);
 
   return body.data;
 }
