@@ -1,7 +1,6 @@
 import ts from "typescript";
 import { z } from "zod";
 import type { GitHub } from "./github";
-import { ReadFailure } from "./github";
 
 export const ticket = z.object({
   repository_url: z.string(),
@@ -35,7 +34,7 @@ function overlap(keys: string[], text: string) {
   return keys.filter((key) => words.has(key)).length;
 }
 
-function references(source: string, number: number, web: string) {
+function references(source: string, number: number, web: string, limit = 5) {
   const refs = new Set<number>();
 
   for (const match of source.matchAll(/(?:^|[\s(])#([1-9]\d{0,8})\b/g)) {
@@ -43,13 +42,13 @@ function references(source: string, number: number, web: string) {
 
     if (id !== number) refs.add(id);
 
-    if (refs.size === 5) break;
+    if (refs.size === limit) break;
   }
 
   for (const match of source.matchAll(
     /https:\/\/github\.com\/[\w-]+\/[\w.-]+\/(?:issues|pull)\/([1-9]\d{0,8})\b/g,
   )) {
-    if (refs.size >= 5) break;
+    if (refs.size >= limit) break;
 
     if (match[0].startsWith(web + "/") && Number(match[1]) !== number) refs.add(Number(match[1]));
   }
@@ -74,12 +73,7 @@ async function related(
   for (const id of refs) {
     if (recent.some((item) => item.number === id)) continue;
 
-    const other = await github
-      .get(`/issues/${id}`, ticket.extend({ number: z.literal(id) }))
-      .catch((err) => {
-        if (err instanceof ReadFailure && err.status === 404) return;
-        throw err;
-      });
+    const other = await github.reference(`/issues/${id}`, ticket.extend({ number: z.literal(id) }));
 
     if (other) recent.push(other);
   }
@@ -93,7 +87,7 @@ async function related(
       const direct = refs.has(item.number);
       const score = overlap(keys, item.title);
 
-      const mentions = references(item.body ?? "", item.number, github.web).has(number);
+      const mentions = references(item.body ?? "", item.number, github.web, Infinity).has(number);
 
       if (!direct && !mentions && score < 2) return [];
       const kind = item.pull_request ? "PR" : "Issue";
@@ -236,10 +230,14 @@ async function code(github: GitHub, keys: string[], source: string) {
     .slice(0, 20);
 
   const hits: Hit[] = [];
+  let count = 0;
 
   for (const { file, score, reference } of candidates) {
     const exact = Boolean(reference);
     const text = await github.blob(file.sha);
+
+    if (text === undefined) continue;
+    count++;
     const fn = declaration(file.path, text, keys);
     const lines = text.split("\n");
     let best = 0;
@@ -267,7 +265,7 @@ async function code(github: GitHub, keys: string[], source: string) {
   hits.sort((a, b) => b.score - a.score);
 
   return {
-    count: candidates.length,
+    count,
     hits: [...hits.filter((h) => !h.test).slice(0, 3), ...hits.filter((h) => h.test).slice(0, 2)],
   };
 }

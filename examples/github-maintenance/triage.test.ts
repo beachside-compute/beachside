@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { test, expect } from "bun:test";
 import { z } from "zod";
-import { triage } from "./triage";
+import { diagnostic, triage } from "./triage";
 import type { Transport } from "./github";
 
 const sha = "a".repeat(40);
@@ -78,6 +78,8 @@ function fixture(
     alternative?: boolean;
     staleRead?: boolean;
     foreign?: boolean;
+    referenceStatus?: number;
+    patchId?: number;
   } = {},
 ) {
   const comments: Comment[] = [];
@@ -89,9 +91,11 @@ function fixture(
   if (options.alternative) issue.labels = [{ name: "investigate" }];
 
   const transport: Transport = async (url, init) => {
-    if (!url.href.startsWith(root) || init.redirect !== "error")
-      throw new Error("Unexpected request origin");
     const path = url.pathname.slice("/repos/acme/web".length);
+    const optionalReference = path === "/issues/8" || path === "/issues/999";
+
+    if (!url.href.startsWith(root) || init.redirect !== (optionalReference ? "manual" : "error"))
+      throw new Error("Unexpected request origin or redirect policy");
 
     if (init.method === "POST" || init.method === "PATCH") {
       writes.push(`${init.method} ${path}`);
@@ -104,7 +108,7 @@ function fixture(
           const index = comments.findIndex((item) => item.id === 77);
 
           if (index < 0 || path !== "/issues/comments/77") throw new Error("Unexpected patch");
-          comments[index] = created;
+          comments[index] = { ...created, id: options.patchId ?? created.id };
         } else if (path === "/issues/17/comments") comments.push(created);
       }
 
@@ -158,7 +162,7 @@ function fixture(
           ...current,
           number: 20,
           title: "Implementation",
-          body: "https://github.com/acme/web/issues/17#comment",
+          body: "#1 #2 #3 #4 #5 https://github.com/acme/web/issues/17#comment",
           pull_request: { merged_at: null },
         },
       ]);
@@ -171,6 +175,13 @@ function fixture(
         { filename: "src/session.ts", patch: "PRIVATE_CODE" },
         { filename: "foreign-path" },
       ]);
+
+    if (path === "/issues/8" && options.referenceStatus) {
+      return new Response(null, {
+        status: options.referenceStatus,
+        headers: { location: "https://elsewhere.test/issues/8" },
+      });
+    }
 
     if (path === "/issues/8")
       return Response.json({
@@ -305,6 +316,9 @@ test("only the chosen label on issues can trigger a read or write", async () => 
   expect(await triage({ ...env, GITHUB_EVENT_NAME: "issue_comment" }, event, reject)).toEqual({
     status: "ignored",
   });
+  expect(await triage({ ...env, ISSUE_TRIAGER_LABEL: " research " }, event, reject)).toEqual({
+    status: "ignored",
+  });
   await expect(triage({ ...env, GITHUB_REPOSITORY_ID: "15" }, event, reject)).rejects.toThrow();
   expect(reads).toBe(0);
   const alternative = fixture({ alternative: true });
@@ -344,8 +358,60 @@ test("leave human copies alone, scan past page one, and preserve manually edited
   await expect(api.run()).rejects.toThrow();
   api.comments.pop();
   bot.body += "\nA maintainer's update";
-  await expect(api.run()).rejects.toThrow();
+  expect(await api.run().catch(diagnostic)).toContain("edited or duplicate");
   expect(api.writes).toHaveLength(1);
+});
+
+test("skip unavailable local references without hiding operational errors", async () => {
+  for (const status of [301, 404, 410]) {
+    const api = fixture({ referenceStatus: status });
+    expect((await api.run()).status).toBe("verified");
+    expect(api.comments[0].body).not.toContain("/issues/8");
+    expect(api.comments[0].body).toContain("/pull/20");
+  }
+
+  for (const [status, message] of [
+    [403, "permissions"],
+    [429, "rate limited"],
+    [503, "not confirmed"],
+  ] as const) {
+    const api = fixture({ referenceStatus: status });
+    const result = await api.run().catch(diagnostic);
+    expect(result).toContain(message);
+    expect(api.writes).toEqual([]);
+  }
+
+  expect(diagnostic(new Error("private upstream details"))).not.toContain("private");
+});
+
+test("verify and edit comment 500, stopping before an incomplete scan or a 501st comment", async () => {
+  const api = fixture({ lost: true });
+  const previous = Array.from({ length: 499 }, (_, i) => ({ ...human, id: i + 1000 }));
+  api.comments.push(...previous);
+  expect((await api.run()).status).toBe("verified");
+  expect((await api.run()).status).toBe("existing");
+  api.issue.title = "Updated report";
+  expect((await api.run()).status).toBe("verified");
+  expect(api.comments).toHaveLength(500);
+  api.comments.push(human);
+  expect(await api.run().catch(diagnostic)).toContain("scan limit");
+  expect(api.writes).toEqual(["POST /issues/17/comments", "PATCH /issues/comments/77"]);
+  const full = fixture();
+  full.comments.push(...previous, human);
+  expect(await full.run().catch(diagnostic)).toContain("scan limit");
+  expect(full.writes).toEqual([]);
+});
+
+test("a lost PATCH response needs both the original comment ID and the updated body", async () => {
+  for (const mutation of [{ noWrite: true }, { patchId: 888 }]) {
+    const options = { lost: false, noWrite: false, patchId: 77 };
+    const api = fixture(options);
+    await api.run();
+    api.issue.title = "Changed after initial publication";
+    Object.assign(options, mutation, { lost: true });
+    expect(await api.run().catch(diagnostic)).toContain("not confirmed");
+    expect(api.writes).toEqual(["POST /issues/17/comments", "PATCH /issues/comments/77"]);
+  }
 });
 
 test("an uncertain write needs inspection, never a blind second attempt", async () => {

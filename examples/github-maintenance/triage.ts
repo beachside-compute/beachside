@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { GitHub, repo, settings, UnknownWrite } from "./github";
+import { GitHub, repo, RequestFailure, settings, UnknownWrite } from "./github";
 import type { Transport } from "./github";
 import { investigate, ticket } from "./research";
 
@@ -31,6 +31,28 @@ const issue = ticket.extend({
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const normalize = (text: string) => text.replaceAll("\r\n", "\n");
 
+class CommentConflict extends Error {}
+
+class CommentLimit extends Error {}
+
+export function diagnostic(error: Error | undefined) {
+  if (error instanceof RequestFailure) {
+    if (error.status === 429)
+      return "GitHub rate limited this request. Check the quota before retrying.";
+
+    if (error.status === 401 || error.status === 403)
+      return "GitHub denied the request. Check token permissions and rate limits.";
+  }
+
+  if (error instanceof CommentConflict)
+    return "Inspect the edited or duplicate research comments before continuing.";
+
+  if (error instanceof CommentLimit)
+    return "Comment history exceeds the safe scan limit. Inspect the issue manually.";
+
+  return "Research comment not confirmed. Check the issue and existing bot comments before rerunning.";
+}
+
 async function existing(github: GitHub, number: number, prefix: string) {
   const path = `/issues/${number}`;
   let prior: { id: number; body: string; fingerprint: string } | undefined;
@@ -52,22 +74,28 @@ async function existing(github: GitHub, number: number, prefix: string) {
       )
         continue;
 
-      if (!entry.body.startsWith(prefix)) throw new Error("Inspect the edited research comment");
+      if (!entry.body.startsWith(prefix)) throw new CommentConflict();
       const body = normalize(entry.body);
 
       const parts = /^([a-f0-9]{64}):([a-f0-9]{64}) -->\n([\s\S]+)$/.exec(
         body.slice(prefix.length),
       );
 
-      if (prior || !parts || digest(parts[3]) !== parts[2])
-        throw new Error("Inspect the existing research comments");
+      if (prior || !parts || digest(parts[3]) !== parts[2]) throw new CommentConflict();
       prior = { id: entry.id, body, fingerprint: parts[1] };
     }
 
     if (entries.length < 100) return prior;
   }
 
-  throw new Error("Comment history may be incomplete");
+  // A new comment can fill the fifth page. Confirm there is no sixth page before accepting it.
+  if (prior) {
+    const more = await github.get(`${path}/comments?per_page=100&page=6`, z.array(comment));
+
+    if (!more.length) return prior;
+  }
+
+  throw new CommentLimit();
 }
 
 async function publish(github: GitHub, number: number, prefix: string, body: string, id?: number) {
@@ -102,7 +130,6 @@ export async function triage(
 
   const label = z
     .string()
-    .trim()
     .min(1)
     .max(50)
     .parse(env.ISSUE_TRIAGER_LABEL || "research")
@@ -182,10 +209,8 @@ if (import.meta.main) {
     else if (result.status === "existing") console.log("existing");
     else if (result.status === "superseded") console.log("superseded");
     else console.log("ignored");
-  } catch {
-    console.error(
-      "Research comment not confirmed. Check the issue and existing bot comments before rerunning.",
-    );
+  } catch (error) {
+    console.error(diagnostic(error instanceof Error ? error : undefined));
     process.exitCode = 1;
   }
 }
