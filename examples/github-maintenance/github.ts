@@ -10,7 +10,7 @@ export const repository = z
 
 export const settings = z.object({
   GITHUB_REPOSITORY: repository,
-  GITHUB_REPOSITORY_ID: z.string().regex(/^[1-9]\d+$/),
+  GITHUB_REPOSITORY_ID: z.string().regex(/^[1-9]\d*$/),
   GITHUB_SHA: sha,
   GITHUB_REF: z.string().min(1),
   GITHUB_TOKEN: z.string().min(1),
@@ -30,6 +30,12 @@ export const repo = z.object({ id: z.int().positive(), full_name: repository });
 export const branch = z.object({ ref: z.string(), sha, repo: repo.nullable() });
 
 export class UnknownWrite extends Error {}
+
+export class ReadFailure extends Error {
+  constructor(readonly status: number) {
+    super(`GitHub read failed (${status})`);
+  }
+}
 
 export class GitHub {
   readonly name: string;
@@ -58,7 +64,7 @@ export class GitHub {
 
       return transport(url, {
         ...init,
-        redirect: "error",
+        redirect: init.redirect === "manual" ? "manual" : "error",
         signal: AbortSignal.timeout(15_000),
         headers: {
           accept: "application/vnd.github+json",
@@ -91,10 +97,33 @@ export class GitHub {
     return new GitHub(config, data.default_branch, request);
   }
 
-  async get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
-    const response = await this.request(new URL(`https://api.github.com${this.api}${path}`), {});
+  get<T>(path: string, schema: z.ZodType<T>) {
+    return this.read(path, schema, "error");
+  }
 
-    if (!response.ok) throw new Error(`GitHub read failed (${response.status})`);
+  async reference<T>(path: string, schema: z.ZodType<T>) {
+    try {
+      return await this.read(path, schema, "manual");
+    } catch (error) {
+      if (
+        error instanceof ReadFailure &&
+        [301, 302, 303, 307, 308, 404, 410].includes(error.status)
+      )
+        return;
+      throw error;
+    }
+  }
+
+  private async read<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    redirect: "error" | "manual",
+  ): Promise<T> {
+    const response = await this.request(new URL(`https://api.github.com${this.api}${path}`), {
+      redirect,
+    });
+
+    if (!response.ok) throw new ReadFailure(response.status);
 
     return schema.parse(await response.json());
   }
@@ -185,6 +214,11 @@ export class GitHub {
     if (blob.sha !== id || digest !== id || bytes.length > 32768)
       throw new Error("Unverified file");
 
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch (error) {
+      if (error instanceof TypeError) return;
+      throw error;
+    }
   }
 }

@@ -47,10 +47,24 @@ function fixture(
     unmerged?: boolean;
     truncated?: boolean;
     badTree?: boolean;
+    pullStatus?: number;
+    compareStatus?: number;
+    extraFiles?: number;
+    invalidEncoding?: boolean;
   } = {},
 ) {
   const bytes = Buffer.from(source);
   const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  const invalid = Buffer.from([0xff]);
+  const invalidId = createHash("sha1").update("blob 1\0").update(invalid).digest("hex");
+
+  const paths = [
+    path,
+    ...Array.from({ length: options.extraFiles ?? 0 }, (_, i) => `tests/z${i}.test.ts`),
+  ];
+
+  const inspected: string[] = [];
+  const edits: string[] = [];
   const writes: string[] = [];
   let body = "";
   let content = "";
@@ -58,9 +72,10 @@ function fixture(
 
   const transport: Transport = async (url, init) => {
     expect(url.origin).toBe("https://api.github.com");
-    expect(init.redirect).toBe("error");
     expect(url.pathname.startsWith("/repos/acme/web")).toBe(true);
     const key = url.pathname.slice("/repos/acme/web".length);
+    const reference = key.startsWith("/pulls/") || key.startsWith("/compare/");
+    expect(init.redirect).toBe(reference ? "manual" : "error");
 
     if (init.method === "POST") {
       writes.push(key);
@@ -70,10 +85,12 @@ function fixture(
         const change = z
           .object({
             base_tree: z.literal(before),
-            tree: z.tuple([z.object({ path: z.literal(path), content: z.string() })]),
+            tree: z.array(z.object({ path: z.string(), content: z.string() })).min(1),
           })
           .parse(payload);
 
+        edits.push(...change.tree.map((item) => item.path));
+        expect(edits).toEqual(paths.slice(0, edits.length));
         content = change.tree[0].content;
 
         return Response.json({ sha: after }, { status: 201 });
@@ -153,12 +170,28 @@ function fixture(
         sha: before,
         truncated: options.truncated ?? false,
         tree: [
-          { sha: blob, path, size: bytes.length, mode: "100644", type: "blob" },
+          ...paths.map((path) => ({
+            sha: blob,
+            path,
+            size: bytes.length,
+            mode: "100644",
+            type: "blob",
+          })),
+          ...(options.invalidEncoding
+            ? [{ sha: invalidId, path: "src/legacy.js", size: 1, mode: "100644", type: "blob" }]
+            : []),
           ...[".github/test.ts", "dist/no.ts", "src/../test.ts", "src/node_modules/x.ts"].map(
             (path) => ({ path, mode: "100644", type: "blob", sha: base, size: 20 }),
           ),
           { sha: base, path: "src/link.ts", size: 7, type: "blob", mode: "120000" },
         ],
+      });
+
+    if (key === "/git/blobs/" + invalidId)
+      return Response.json({
+        sha: invalidId,
+        encoding: "base64",
+        content: invalid.toString("base64"),
       });
 
     if (key === "/git/blobs/" + blob)
@@ -168,15 +201,36 @@ function fixture(
         content: options.badTree ? "eA==" : bytes.toString("base64"),
       });
 
-    if (key === "/pulls/37")
-      return Response.json({ number: 37, base: parent, merged: true, merge_commit_sha: merged });
+    if (key.startsWith("/pulls/")) {
+      inspected.push(key);
 
-    if (key === `/compare/${merged}...${base}`)
+      if (options.pullStatus) return new Response(null, { status: options.pullStatus });
+
+      return Response.json({
+        number: Number(key.split("/").at(-1)),
+        base: parent,
+        merged: true,
+        merge_commit_sha: merged,
+      });
+    }
+
+    if (key === `/compare/${merged}...${base}`) {
+      if (options.compareStatus) return new Response(null, { status: options.compareStatus });
+
       return Response.json({ merge_base_commit: { sha: options.unmerged ? sha : merged } });
+    }
+
     throw new Error("Unexpected request");
   };
 
-  return { run: () => garden(env, transport, 0), writes, body: () => body, content: () => content };
+  return {
+    run: (config = env) => garden(config, transport, 0),
+    writes,
+    edits,
+    inspected,
+    body: () => body,
+    content: () => content,
+  };
 }
 
 test("the draft shows exactly which coverage remains and verifies the prior merge", async () => {
@@ -244,6 +298,49 @@ test("missing acknowledgement with no readback and orphaned branches stop withou
   const moved = fixture(input, { moved: true });
   expect((await moved.run()).status).toBe("superseded");
   expect(moved.writes).toEqual([]);
+});
+
+test("manual runs only act on the default branch and skip non-UTF-8 blobs", async () => {
+  const api = fixture(input, { invalidEncoding: true });
+  const manual = { ...env, GITHUB_EVENT_NAME: "workflow_dispatch" };
+  await expect(api.run({ ...manual, GITHUB_REF: "refs/heads/feature" })).rejects.toThrow(
+    "default branch",
+  );
+  await expect(api.run({ ...env, GITHUB_EVENT_NAME: "push" })).rejects.toThrow();
+  expect(api.writes).toEqual([]);
+  expect((await api.run(manual)).status).toBe("verified");
+  expect(api.edits).toEqual([path]);
+  expect((await api.run()).status).toBe("existing");
+});
+
+test("skip missing merge evidence, but propagate access and service errors", async () => {
+  for (const field of ["pullStatus", "compareStatus"] as const) {
+    for (const status of [301, 404, 410]) {
+      const api = fixture(input + expired, { [field]: status });
+      expect((await api.run()).status).toBe("verified");
+      expect(api.content()).toBe((input + expired).replace(skipped, ""));
+      expect(api.inspected).toEqual(["/pulls/37"]);
+    }
+
+    for (const status of [403, 429, 503]) {
+      const api = fixture(input, { [field]: status });
+      await expect(api.run()).rejects.toThrow(`GitHub read failed (${status})`);
+      expect(api.writes).toEqual([]);
+    }
+  }
+});
+
+test("stop at four distinct PR lookups, three edited files and five deletions", async () => {
+  const notes = Array.from({ length: 6 }, (_, i) => expired.replace("#37", "#" + (i + 1))).join("");
+  const lookups = fixture(notes);
+  expect((await lookups.run()).status).toBe("verified");
+  expect(lookups.inspected).toEqual(["/pulls/1", "/pulls/2", "/pulls/3", "/pulls/4"]);
+  expect(lookups.content()).toBe(notes.split("\n").slice(4).join("\n"));
+  const files = fixture(input, { extraFiles: 4 });
+  expect((await files.run()).status).toBe("verified");
+  expect(files.edits).toHaveLength(3);
+  expect(files.body().match(/^- \[/gm)).toHaveLength(5);
+  expect(files.inspected).toEqual(["/pulls/37"]);
 });
 
 test("preserve surrounding bytes and line endings", async () => {

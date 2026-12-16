@@ -52,7 +52,7 @@ function merged(github: GitHub) {
 
     if (checks.size >= 4) return false;
 
-    const result = await github.get(
+    const result = await github.reference(
       `/pulls/${pr}`,
       z.object({
         number: z.literal(pr),
@@ -65,17 +65,17 @@ function merged(github: GitHub) {
     let found = false;
 
     if (
-      result.merged &&
+      result?.merged &&
       result.base.repo?.id === github.id &&
       result.base.ref === github.base &&
       result.merge_commit_sha
     ) {
-      const compare = await github.get(
+      const compare = await github.reference(
         `/compare/${result.merge_commit_sha}...${github.sha}?per_page=1`,
         z.object({ merge_base_commit: z.object({ sha }) }),
       );
 
-      found = compare.merge_base_commit.sha === result.merge_commit_sha;
+      found = compare?.merge_base_commit.sha === result.merge_commit_sha;
     }
 
     checks.set(pr, found);
@@ -94,6 +94,8 @@ async function propose(github: GitHub, day: number) {
   for (let i = 0; i < Math.min(24, files.length); i++) {
     const file = files[(day * 24 + i) % files.length];
     const source = await github.blob(file.sha);
+
+    if (source === undefined) continue;
     const edits = (await candidates(file.path, source, verified)).slice(0, 5 - reasons.length);
 
     if (!edits.length) continue;
@@ -182,7 +184,7 @@ async function publish(github: GitHub, plan: Awaited<ReturnType<typeof propose>>
   return { status: "verified", sha: commit.sha, url: `${github.web}/pull/${pr.number}` };
 }
 
-const config = settings.extend({ GITHUB_EVENT_NAME: z.literal("schedule") });
+const config = settings.extend({ GITHUB_EVENT_NAME: z.enum(["schedule", "workflow_dispatch"]) });
 
 export async function garden(
   env: NodeJS.ProcessEnv,
