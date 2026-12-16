@@ -73,6 +73,25 @@ The CLI reports `created` only when the receipt includes both numeric IDs and ma
 
 For the first self-hosted workflow, supply a unique public `--audience` if none is configured. Adding a runtime rule copies the deployment workflow list. Further changes to `BROKER_CONFIG` workflows no longer take effect. Use the broker's workflow management commands for later changes.
 
+## Managed Sentry inbox pilot
+
+This command requires an operator-configured Cloud pilot. The standalone fixer still accepts Sentry directly without a Cloud login. Sign in on your own machine and select the pilot org. Developers and owners can read redacted receipts. Only owners can change an inbox.
+
+```sh
+beachside inbox inspect sentry --json
+beachside inbox inspect sentry --event "$RECEIPT_ID" --json
+```
+
+An accepted delivery means the receiver acknowledged the incident. The investigation outcome stays unknown until you check the fixer's ledger and verify the draft in GitHub. A missing inbox can mean the pilot is unavailable in this org.
+
+Each changing command first prints a preview. Check the org, Sentry project, repository ID, revision and destination. Repeat the same command with `--apply <plan-id>` to confirm. If Cloud cannot confirm a write, inspect before taking another action.
+
+1. Use `beachside inbox create sentry --json` to preview a paused inbox. After applying, inspect again for the source URL.
+2. While paused, use `beachside inbox redirect sentry --destination fixer-v1 --if-revision 0 --json` with the operator's next approved destination. A signed challenge verifies ownership. No raw URL or key is accepted on the command line.
+3. Use `beachside inbox resume sentry --json` to authorize delivery. To replace the receiver, `pause` keeps intake active. Stop the old publisher, prove the next revision and resume.
+4. For a terminal delivery, `beachside inbox replay sentry --event "$RECEIPT_ID" --json` previews one further send with the original ID. It cannot force a new investigation.
+5. `beachside inbox remove sentry --json` previews permanent removal of retained receipts and attempts. Retire signing keys and source configuration with the operator.
+
 ## In CI
 
 ### GitHub Actions OIDC (no stored secret)

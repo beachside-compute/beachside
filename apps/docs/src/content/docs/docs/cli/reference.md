@@ -819,6 +819,28 @@ beachside org ls
 beachside org use sandcastle
 ```
 
+## inbox
+
+Inspect a Cloud Sentry pilot inbox or preview and apply an owner operation.
+
+```sh
+beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]
+```
+
+| Flag                   | Description                                            |
+| ---------------------- | ------------------------------------------------------ |
+| `--event <id>`         | Receipt ID for inspection or replay                    |
+| `--destination <name>` | Staged receiver to prove while paused                  |
+| `--if-revision <n>`    | Require this destination revision                      |
+| `--apply <plan-id>`    | Apply a reviewed plan if the org and inbox still match |
+
+Examples:
+
+```sh
+beachside inbox inspect sentry --json
+beachside inbox redirect sentry --destination fixer-v2 --if-revision 1 --json
+```
+
 ## workflow
 
 Inspect broker connections, preview GitHub Actions trust or add a missing rule.
