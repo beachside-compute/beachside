@@ -206,7 +206,12 @@ export async function garden(
 
 if (import.meta.main) {
   try {
-    console.log(JSON.stringify(await garden(process.env)));
+    const result = await garden(process.env);
+
+    if (result.status === "verified") console.log("verified");
+    else if (result.status === "existing") console.log("existing");
+    else if (result.status === "superseded") console.log("superseded");
+    else console.log("quiet");
   } catch {
     console.error(
       "Cleanup not confirmed. Inspect the beachside/code-gardener branch and open pull requests before rerunning.",
