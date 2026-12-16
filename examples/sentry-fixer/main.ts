@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { z } from "zod";
 import { mapping, maxBytes, receiver, sentry, type Mapping, type Verify } from "./delivery";
 import { investigator, settings } from "./investigate";
@@ -71,11 +71,24 @@ if (import.meta.main) {
     if (process.argv[2] === "--status") status();
     else if (process.argv[2] === "--check" || process.argv.length === 2)
       start(process.argv[2] === "--check");
-    else throw new Error();
+    else {
+      console.error("Run main.ts with --check, --status or no arguments.");
+      process.exit(1);
+    }
   } catch (error) {
+    if (error instanceof SQLiteError) {
+      console.error("Could not access jobs.sqlite. Check the listener directory and permissions.");
+      process.exit(74);
+    }
+
+    if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") {
+      console.error("Listener port 3000 is already in use.");
+      process.exit(75);
+    }
+
     if (error instanceof z.ZodError)
       console.error("Check these settings", error.issues.map((issue) => issue.path[0]).join(", "));
-    else console.error("Check the fixer command, listener port and local job database.");
+    else console.error("Could not start the fixer. Check the installation and listener settings.");
     process.exit(1);
   }
 }
