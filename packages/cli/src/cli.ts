@@ -47,6 +47,7 @@ import {
 import { archiveCommand } from "./cloud-fleet";
 import { tokenActions, tokenCommand } from "./cloud-tokens";
 import { inboxCommand } from "./inbox";
+import { inboxActions, inboxFlags } from "./inbox-flags";
 import { workflowCommand } from "./workflow";
 import { initCommand, initFlagSpecs, interactive } from "./init";
 import { gcCommand } from "./gc";
@@ -1030,37 +1031,21 @@ export const commands: readonly CommandSpec[] = [
   },
   {
     name: "inbox",
-    summary: "Inspect a Cloud Sentry pilot inbox or preview and apply an owner operation",
+    summary:
+      "Manage Cloud inboxes and MCP Events readers, inspect receipts and process leased events",
     usage:
-      "beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id> | --before <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]",
-    flags: {
-      event: { type: "string", value: "id", description: "Receipt ID for inspection or replay" },
-      before: {
-        type: "string",
-        value: "id",
-        description: "List older receipts using nextBefore from inspection",
-      },
-      destination: {
-        type: "string",
-        value: "name",
-        description: "Staged receiver to prove while paused",
-      },
-      "if-revision": {
-        type: "string",
-        value: "n",
-        description: "Require this destination revision",
-      },
-      apply: {
-        type: "string",
-        value: "plan-id",
-        description: "Apply a reviewed plan if the org and inbox still match",
-      },
-    },
+      "beachside inbox <list|inspect|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]",
+    flags: inboxFlags,
     passthrough: false,
     remoteExit: false,
     examples: [
-      "beachside inbox inspect sentry --json",
-      "beachside inbox redirect sentry --destination fixer-v2 --if-revision 1 --json",
+      "beachside inbox list --json",
+      "beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json",
+      "beachside inbox inspect build-alerts --json",
+      "beachside inbox grant build-alerts --label investigator --webhook --json",
+      "beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --json",
+      "beachside inbox claim <inbox-uuid> --max-events 10 --json",
+      "beachside inbox ack <inbox-uuid> --lease <lease-uuid> --json",
     ],
     run: inboxCommand,
   },
@@ -1620,6 +1605,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       out,
       signal: io.signal,
       stdin: io.stdin,
+      stdinTerminal: io.stdinTerminal === true,
       terminal: io.stdinTerminal === true && io.stderrTerminal === true,
       // `init`, `login`, `broker add`, and `fork` write the file, so a --config path that doesn't exist yet is fine.
       createsConfig:
@@ -1685,7 +1671,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           skill: ["show", "setup", "status", "remove"],
           broker: [...brokerActions, ...managedGroups],
           org: orgActions,
-          inbox: ["inspect", "create", "pause", "redirect", "resume", "replay", "remove"],
+          inbox: inboxActions,
           workflow: ["inspect", "trust"],
           token: tokenActions,
           config: configActions,

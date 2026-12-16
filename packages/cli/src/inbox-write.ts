@@ -1,0 +1,333 @@
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { z } from "zod";
+import { parseBody } from "./cloud-http";
+import {
+  applied,
+  needsSecret,
+  preview,
+  readerKey,
+  receiptId,
+  signingKey,
+  uuid,
+} from "./inbox-contract";
+import type { Inbox } from "./inbox-contract";
+import type { Command } from "./inbox-flags";
+import {
+  conflict,
+  inspect,
+  malformed,
+  read,
+  refresh,
+  secretInput,
+  submit,
+  unknown,
+} from "./inbox-http";
+import type { Effect, Operator } from "./inbox-http";
+import { usage } from "./output";
+
+type Write = Extract<Command, { action: "write" }>;
+
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+
+function snapshot(item?: Inbox) {
+  if (!item) return null;
+
+  return {
+    inboxId: item.inboxId,
+    version: item.version,
+    state: item.state,
+    source: item.source,
+    endpoint: item.endpoint,
+    readers: item.readers,
+    destinations: item.destinations?.map(({ id, label, host, mode }) => ({
+      id,
+      label,
+      host,
+      mode,
+    })),
+  };
+}
+
+function approval(auth: Operator, cmd: Write, plan: string, item?: Inbox) {
+  const review = [auth.url, auth.actorId, auth.orgId, cmd.name, cmd.input, snapshot(item), plan];
+
+  return plan + "." + hash(JSON.stringify(review));
+}
+
+function testData(item?: Inbox) {
+  if (item?.source?.kind !== "custom")
+    throw conflict("Use the provider's test delivery for a GitHub or Sentry inbox");
+  const values = { string: "test", boolean: true, number: 1.25, integer: 1 };
+
+  return Object.fromEntries(
+    Object.entries(item.source.fields).map(([key, type]) => [key, values[type]]),
+  );
+}
+
+function checkTarget(input: Write["input"], item?: Inbox) {
+  if (input.action === "create") return;
+
+  if (!item) throw conflict("The inbox is still being created or removed");
+
+  if (input.action === "test") {
+    testData(item);
+
+    return;
+  }
+
+  if (
+    (input.action === "connect" || (input.action === "grant" && input.webhook)) &&
+    !item.callbacksEnabled
+  )
+    throw conflict("This Cloud instance has no private callback relay");
+
+  if (input.action === "grant" && item.readers?.some((r) => r.label === input.label))
+    throw conflict("That reader label is already in use");
+
+  if (input.action === "revoke" && !item.readers?.some((r) => r.label === input.label))
+    throw conflict("Unknown reader");
+
+  if ("target" in input && !item.destinations?.some((d) => d.id === input.target))
+    throw conflict("Unknown destination");
+}
+
+function purpose(input: Write["input"], item?: Inbox) {
+  switch (input.action) {
+    case "create":
+      return "Intake starts immediately. Managed delivery starts paused.";
+    case "test":
+      return "Send a real sample to connected readers. This uses one monthly credit.";
+    case "rotate":
+      return "Replace the source key immediately. Update the sender.";
+    case "grant":
+      return input.webhook
+        ? "Allow reading events and registering callbacks."
+        : "Allow reading retained events.";
+    case "revoke":
+      return "Close this reader's streams and callbacks and invalidate its token.";
+    case "connect":
+      return item?.destinations?.some((d) => d.label === input.label)
+        ? "Verify and replace the existing receiver. It can see duplicate deliveries."
+        : "Verify the destination and start tracking new events.";
+    case "disconnect":
+      return "Discard pending deliveries for this destination.";
+    case "pause":
+      return "Hold managed callbacks. Intake, retention and MCP readers continue.";
+    case "resume":
+      return "Resume all managed callbacks, including queued work.";
+    case "replay":
+      return "Send this event again with its original ID and consume one replay.";
+    case "remove":
+      return "Close intake and permanently delete tokens, retained events and destinations. Cleanup releases the slot.";
+  }
+}
+
+function describeChange(input: Write["input"], item?: Inbox) {
+  if (input.action === "connect")
+    return {
+      action: input.action,
+      label: input.label,
+      host: new URL(input.url).hostname,
+      urlSHA256: hash(input.url),
+    };
+
+  if (input.action === "test") return { action: input.action, data: testData(item) };
+
+  return input;
+}
+
+function keyHint(input: Write["input"]) {
+  if (input.action === "grant") return "Supply a fresh bci_ reader token on stdin.";
+
+  if (input.action === "connect") return "Supply the receiver’s whsec_ signing key on stdin.";
+
+  return "Supply the source credential on stdin.";
+}
+
+async function review(auth: Operator, cmd: Write, item?: Inbox) {
+  const { name, input } = cmd;
+  const { action } = input;
+  const result = action === "test" ? undefined : await read(auth, "/" + name, preview, { input });
+
+  if (
+    result &&
+    (result.orgId !== auth.orgId ||
+      result.actorId !== auth.actorId ||
+      result.name !== name ||
+      result.inboxId !== (item?.inboxId ?? null) ||
+      result.version !== (item?.version ?? 0) ||
+      !result.plan.startsWith(result.operationId + "." + result.expiresAt + ".") ||
+      result.expiresAt <= Date.now() ||
+      result.needsSecret !== needsSecret(result.input.action) ||
+      JSON.stringify(result.input) !== JSON.stringify(input))
+  )
+    throw malformed();
+  const expiresAt = result?.expiresAt ?? Date.now() + 600_000;
+  const operationId = result?.operationId ?? randomUUID();
+
+  const plan =
+    result?.plan ?? [operationId, expiresAt, randomBytes(32).toString("base64url")].join(".");
+
+  const planId = approval(auth, cmd, plan, item);
+  const requiresKey = result?.needsSecret ?? true;
+  const note = purpose(input, item);
+
+  const settings = describeChange(input, item);
+  const { org, orgId } = auth;
+
+  const info = {
+    org,
+    orgId,
+    name,
+    action,
+    operationId,
+    expiresAt,
+    planId,
+    needsSecret: requiresKey,
+    planName: result?.planName,
+    limits: result?.limits,
+    settings,
+    current: snapshot(item),
+    note,
+  };
+
+  const lines = [
+    action +
+      " " +
+      org +
+      "/" +
+      name +
+      (item ? " · " + item.inboxId + " · version " + item.version + " · " + item.state : ""),
+    JSON.stringify(settings),
+    note,
+  ];
+
+  for (const d of item?.destinations ?? []) lines.push([d.id, d.label ?? "MCP", d.host].join("  "));
+
+  if (requiresKey) lines.push(keyHint(input));
+  lines.push(
+    "Repeat the same command before " +
+      new Date(expiresAt).toISOString() +
+      " with --apply " +
+      planId +
+      (requiresKey ? " --secret-stdin" : ""),
+  );
+  auth.session.ctx.out.success(info, lines.join("\n"));
+
+  return 0;
+}
+
+async function sendSample(auth: Operator, item: Inbox, secret: string, operationId: string) {
+  if (!item.endpoint || item.source?.kind !== "custom") throw malformed();
+  const body = testData(item);
+  const headers: NonNullable<Effect["headers"]> = { "idempotency-key": operationId };
+
+  if (item.source.auth === "hmac") {
+    const time = String(Math.floor(Date.now() / 1000));
+    headers["x-beachside-timestamp"] = time;
+    headers["x-beachside-signature"] =
+      "sha256=" +
+      createHmac("sha256", secret)
+        .update(time + "." + operationId + "." + JSON.stringify(body))
+        .digest("hex");
+  } else headers.authorization = "Bearer " + secret;
+
+  const effect: Effect = {
+    url: auth.url,
+    path: new URL(item.endpoint).pathname,
+    body,
+    headers,
+    action: "test",
+    reference: item.name + " · " + operationId,
+    hint: "Check history before sending another test event.",
+  };
+
+  const response = await submit(auth.session, effect);
+
+  const ack = await parseBody(
+    response,
+    z.object({ eventId: receiptId, duplicate: z.boolean(), expiresAt: z.int().positive() }),
+  );
+
+  if (response.status !== 202 || !ack.success) throw unknown(effect);
+  auth.session.ctx.out.success(
+    { org: auth.org, name: item.name, inboxId: item.inboxId, ...ack.data },
+    "Stored event " + ack.data.eventId + (ack.data.duplicate ? " (duplicate)" : ""),
+  );
+
+  return 0;
+}
+
+export async function write(auth: Operator, cmd: Write) {
+  const { input, name, apply } = cmd;
+  const { action } = input;
+  const state = action === "create" ? undefined : await inspect(auth, name);
+  const item = state && "version" in state ? state : undefined;
+  checkTarget(input, item);
+
+  if (apply === undefined) return review(auth, cmd, item);
+  const plan = apply.slice(0, apply.lastIndexOf("."));
+  const [op, deadline] = plan.split(".");
+  const operationId = uuid.safeParse(op);
+
+  if (
+    !operationId.success ||
+    Number(deadline) <= Date.now() ||
+    approval(auth, cmd, plan, item) !== apply
+  )
+    throw conflict("The plan expired or its origin, owner, inbox, receiver or settings changed");
+  const secret = cmd.secret ? await secretInput(auth.session) : undefined;
+
+  if (action === "grant" && !readerKey.safeParse(secret).success)
+    throw usage("Supply bci_ followed by 32 random bytes encoded as unpadded base64url");
+
+  if (action === "connect" && !signingKey.safeParse(secret).success)
+    throw usage("Use a Standard Webhooks key with whsec_ and 24–64 base64-encoded random bytes");
+
+  if (Number(deadline) <= Date.now())
+    throw conflict("The plan expired while waiting for the credential");
+
+  if (action === "test") {
+    if (!item || !secret) throw malformed();
+
+    return sendSample(auth, item, secret, operationId.data);
+  }
+
+  const reference = auth.org + "/" + name + " · " + operationId.data;
+
+  const effect: Effect = {
+    url: auth.url,
+    path: auth.root + "/" + name,
+    token: auth.token,
+    body: { input, plan, secret },
+    action,
+    reference,
+    hint:
+      "Use beachside inbox inspect " +
+      name +
+      " --json to reconcile the operation before retrying. " +
+      refresh,
+  };
+
+  const response = await submit(auth.session, effect);
+  const ack = await parseBody(response, applied);
+
+  if (
+    response.status !== (action === "create" ? 201 : 200) ||
+    !ack.success ||
+    ack.data.action !== action ||
+    ack.data.name !== name ||
+    ack.data.orgId !== auth.orgId ||
+    ack.data.operationId !== operationId.data ||
+    (item && ack.data.inboxId !== item.inboxId) ||
+    ack.data.version !== (item?.version ?? 0) + 1 ||
+    (action === "connect" && !ack.data.target)
+  )
+    throw unknown(effect);
+  auth.session.ctx.out.success(
+    { org: auth.org, ...ack.data },
+    "Confirmed " + action + " for " + reference + (ack.data.target ? " · " + ack.data.target : ""),
+  );
+
+  return 0;
+}

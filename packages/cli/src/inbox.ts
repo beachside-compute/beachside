@@ -1,338 +1,319 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
-import { fetchMe, signedIn, signInHint } from "./cloud-auth";
-import { callCloud, parseBody, transientCloudError } from "./cloud-http";
+import { parseBody, cloudUrl } from "./cloud-http";
 import type { Flags } from "./commands";
-import { CliError, usage } from "./output";
+import { claimResult, event, eventType, list, readerKey } from "./inbox-contract";
+import type { Inbox } from "./inbox-contract";
+import { parseInbox } from "./inbox-flags";
+import type { Command } from "./inbox-flags";
+import { inspect, malformed, operator, read, submit, unknown } from "./inbox-http";
+import type { Effect, Operator } from "./inbox-http";
+import { write } from "./inbox-write";
+import { CliError, registerSecret, usage } from "./output";
 import type { Session } from "./session";
 
-const actionSchema = z.enum([
-  "inspect",
-  "create",
-  "redirect",
-  "pause",
-  "resume",
-  "replay",
-  "remove",
-]);
-
-const alias = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
-const hex = z.string().regex(/^[a-f0-9]{64}$/);
-const number = z.int().nonnegative();
-const numeric = z.string().regex(/^[1-9]\d{0,19}$/);
-
-const preview = z
-  .string()
-  .regex(/^https:\/\/beachside-3000\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.boxd\.sh\/events$/);
-
-const attempt = z.object({
-  revision: number,
-  startedAt: number,
-  duration: number.nullable(),
-  manual: z.union([z.literal(0), z.literal(1)]),
-  http: z.int().min(100).max(599).nullable(),
-  error: z
-    .enum(["unavailable", "timeout", "unverified", "configuration", "authority", "paused"])
-    .nullable(),
-});
-
-const receipt = z.object({
-  id: hex,
-  issue: numeric,
-  kind: z.enum(["created", "regressed"]),
-  observed: z.iso.datetime(),
-  acceptedAt: number,
-  expiresAt: number,
-  delivery: z.enum(["pending", "sending", "blocked", "exhausted", "accepted"]),
-  due: number.nullable(),
-  replays: number.max(3),
-  attempts: z.array(attempt),
-  outcome: z.literal("unknown"),
-});
-
-const inbox = z.object({
-  orgId: z.string(),
-  inbox: z.uuid(),
-  installation: z.uuid(),
-  project: numeric,
-  repositoryId: numeric,
-  revision: number,
-  version: number,
-  destination: alias.nullable(),
-  state: z.enum(["unconfigured", "paused", "running", "removed"]),
-  total: number,
-  before: hex.nullish(),
-  nextBefore: hex.nullish(),
-  targets: z
-    .array(z.object({ name: alias, targetId: hex, revision: number, url: preview }))
-    .max(8)
-    .optional(),
-  endpoint: z.string().optional(),
-  events: z.array(receipt).max(25),
-});
-
-const inspect = "run `beachside inbox inspect sentry --json` to check the current state";
-const conflict = (message: string) => new CliError("CONFLICT", message, inspect);
-
-function parse(flags: Flags) {
-  const [verb, kind, ...rest] = flags.positionals;
-  const action = actionSchema.safeParse(verb);
-  const event = flags.string("event");
-  const before = flags.string("before");
-  const destination = flags.string("destination");
-  const revision = flags.string("if-revision");
-  const apply = flags.string("apply");
-
-  if (!action.success || kind !== "sentry" || rest.length)
-    throw usage("Use `beachside inbox <action> sentry`");
-
-  if (verb === "inspect" && (revision !== undefined || apply !== undefined))
-    throw usage("Inspection takes only an optional --event or --before");
+async function overview(auth: Operator) {
+  const result = await read(auth, "", list);
+  const { usage: pool, limits, inboxes } = result;
 
   if (
-    before !== undefined &&
-    (verb !== "inspect" || event !== undefined || !hex.safeParse(before).success)
+    result.orgId !== auth.orgId ||
+    pool.events !== limits.events ||
+    pool.reserve !== limits.reserve ||
+    inboxes.some((row) => row.usage && row.usage.inboxId !== row.inboxId) ||
+    new Set(inboxes.map((row) => row.inboxId)).size !== inboxes.length ||
+    new Set(inboxes.map((row) => row.name)).size !== inboxes.length
   )
-    throw usage("Use --before with an inspection cursor and without --event");
+    throw malformed();
 
-  if (
-    (verb === "redirect") !== (destination !== undefined) ||
-    (destination !== undefined && !alias.safeParse(destination).success)
-  )
-    throw usage("Only redirect takes --destination <configured name>");
+  const lines = [
+    auth.org + " · " + result.plan + " · " + inboxes.length + "/" + limits.slots + " inboxes",
+    pool.spent +
+      " confirmed / " +
+      pool.events +
+      " included · " +
+      pool.reserve +
+      " reserve · " +
+      pool.outstanding +
+      " reserved · " +
+      pool.remaining +
+      " unallocated",
+    "Overage cap $" +
+      (pool.overageCents / 100).toFixed(2) +
+      " · resets " +
+      new Date(pool.resetAt).toISOString(),
+  ];
 
-  if (
-    (verb === "replay" && event === undefined) ||
-    (event !== undefined &&
-      (!["inspect", "replay"].includes(action.data) || !hex.safeParse(event).success))
-  )
-    throw usage("Replay needs --event <receipt ID>. Inspect also accepts this flag.");
+  if (pool.warning) lines.push("Monthly usage warning · " + pool.warning);
 
-  if (
-    revision !== undefined &&
-    (!/^(0|[1-9]\d*)$/.test(revision) || !Number.isSafeInteger(Number(revision)))
-  )
-    throw usage("Use --if-revision with a non-negative integer");
+  if (pool.spike) lines.push("Spike · " + pool.recent + " confirmed in the last 30 minutes");
 
-  if (apply !== undefined && !hex.safeParse(apply).success)
-    throw usage("Use the plan ID printed by the preview with --apply");
-
-  return { action: action.data, event, before, destination, revision, apply };
-}
-
-function failure(status: number) {
-  if (status === 401) return new CliError("UNAUTHENTICATED", "Sign in again", signInHint);
-
-  if (status === 403) return new CliError("FORBIDDEN", "The selected org denied inbox access");
-
-  if (status === 404)
-    return new CliError("NOT_FOUND", "The pilot inbox or receipt is unavailable in this org");
-
-  if (status === 409 || status === 412)
-    return conflict("The inbox changed or cannot accept this operation");
-
-  if (status === 422)
-    return new CliError("SETUP_FAILED", "The receiver did not prove control", inspect);
-
-  return (
-    transientCloudError(status) ??
-    new CliError("UNAVAILABLE", `Cloud could not verify the inbox (HTTP ${status})`)
-  );
-}
-
-export async function inboxCommand(session: Session, flags: Flags): Promise<number> {
-  const { action, event, before, destination, revision, apply } = parse(flags);
-
-  if (session.ctx.env.BEACHSIDE_TOKEN?.trim() || session.ctx.env.GITHUB_ACTIONS === "true")
-    throw new CliError(
-      "FORBIDDEN",
-      "Inbox commands require an operator's personal Cloud session",
-      "run on the operator machine without BEACHSIDE_TOKEN",
-    );
-  const { url, token, config } = await signedIn(session);
-
-  if (/^(bst|bsw|bsi)_/.test(token))
-    throw new CliError("FORBIDDEN", "Machine tokens cannot manage inboxes");
-  const me = await fetchMe(session, url, token);
-  const org = me.orgs.find((item) => item.id === config.org);
-
-  if (!org) throw new CliError("NOT_FOUND", "Choose a current org with `beachside org use <slug>`");
-
-  if (org.role !== "owner" && !(action === "inspect" && org.role === "developer"))
-    throw new CliError("FORBIDDEN", "Owners manage inboxes. Developers can inspect.");
-  const path = `/api/orgs/${encodeURIComponent(org.id)}/inboxes/sentry`;
-  const auth = { token, timeoutMs: 15_000 };
-  const query = event ? `?event=${event}` : before ? `?before=${before}` : "";
-  const res = await callCloud(session, url, path + query, auth);
-
-  if (res.status !== 200) throw failure(res.status);
-  const parsed = await parseBody(res, inbox);
-
-  if (
-    !parsed.success &&
-    parsed.error.issues.some((issue) => issue.path[0] === "targets" && issue.path.at(-1) === "url")
-  )
-    throw new CliError(
-      "UNAVAILABLE",
-      "The pilot only supports approved HTTPS boxd previews on port 3000 at /events",
+  if (pool.projectedAt)
+    lines.push(
+      "Projected exhaustion including reserve · " + new Date(pool.projectedAt).toISOString(),
     );
 
-  if (
-    !parsed.success ||
-    parsed.data.orgId !== org.id ||
-    (parsed.data.before ?? undefined) !== before ||
-    (before && parsed.data.events.some((item) => item.id === before)) ||
-    (parsed.data.nextBefore &&
-      (event || parsed.data.nextBefore !== parsed.data.events.at(-1)?.id)) ||
-    (event && (parsed.data.events.length !== 1 || parsed.data.events[0]?.id !== event))
-  )
-    throw new CliError("UNAVAILABLE", "Cloud did not confirm this org and inbox receipt");
-  const view = parsed.data;
+  for (const row of inboxes)
+    lines.push(
+      row.name +
+        "  " +
+        row.state +
+        "  " +
+        row.inboxId +
+        "  " +
+        (row.usage?.accepted ?? "awaiting usage report"),
+    );
+  auth.session.ctx.out.success({ org: auth.org, ...result }, lines.join("\n"));
 
-  if (view.endpoint !== undefined) {
-    const prefix = `${url}/api/hooks/sentry/`;
+  return 0;
+}
 
-    if (
-      !view.endpoint.startsWith(prefix) ||
-      !z.uuid().safeParse(view.endpoint.slice(prefix.length)).success
-    )
-      throw new CliError("UNAVAILABLE", "Cloud returned an unexpected source URL");
-  }
+function description(view: Inbox) {
+  const { stats, source, mcp, inboxId } = view;
 
-  const activeTarget = view.targets?.find(
-    (item) => item.name === view.destination && item.revision === view.revision,
-  );
+  const lines = [
+    view.kind +
+      " · " +
+      inboxId +
+      " · version " +
+      view.version +
+      " · managed delivery " +
+      view.state,
+    stats.accepted +
+      " accepted this month · " +
+      stats.retained +
+      " retained · " +
+      stats.bytes +
+      " bytes of event data · " +
+      stats.physicalBytes +
+      " bytes on disk",
+  ];
 
-  const receiver = view.destination
-    ? [`Destination ${view.destination}${activeTarget ? " at " + activeTarget.url : ""}`]
-    : [];
+  if (view.endpoint) lines.push("Intake " + view.endpoint);
 
-  if (action === "inspect") {
-    const lines = [
-      `${org.slug} / Sentry   ${view.state}   revision ${view.revision}   ${view.total} retained`,
-      ...receiver,
-      ...view.events.map(
-        (e) =>
-          `${e.id}   issue ${e.issue}   ${e.delivery}   attempts ${e.attempts.length}   outcome ${e.outcome}`,
-      ),
-    ];
+  if (source) lines.push("MCP " + mcp, eventType(source).name + " " + JSON.stringify({ inboxId }));
 
-    if (view.nextBefore)
-      lines.push(`Older receipts: beachside inbox inspect sentry --before ${view.nextBefore}`);
+  if (!view.callbacksEnabled) lines.push("Webhook delivery requires a private relay.");
 
-    if (view.endpoint) lines.push(view.endpoint);
-    session.ctx.out.success({ org: org.slug, ...view }, lines.join("\n"));
+  for (const reader of view.readers ?? [])
+    lines.push("Reader " + reader.label + " · Poll, Push" + (reader.webhook ? ", Webhook" : ""));
+
+  for (const d of view.destinations ?? [])
+    lines.push(
+      [
+        d.id,
+        d.label ?? "MCP",
+        d.host,
+        d.status.active ? "active" : "inactive",
+        d.pending + " pending",
+        d.status.lastError ?? "",
+        d.gap ? "gap" : "",
+      ]
+        .filter(Boolean)
+        .join("  "),
+    );
+
+  for (const e of view.events)
+    lines.push([e.eventId, e.name, new Date(e.acceptedAt).toISOString()].join("  "));
+
+  if (view.nextBefore)
+    lines.push(
+      "Older receipts · beachside inbox inspect " + view.name + " --before " + view.nextBefore,
+    );
+
+  return lines.join("\n");
+}
+
+async function show(auth: Operator, cmd: Extract<Command, { action: "inspect" }>) {
+  if (cmd.data && !auth.owner)
+    throw new CliError("FORBIDDEN", "Only owners may inspect retained fields");
+  const { name, before } = cmd;
+  const view = await inspect(auth, name, before);
+  const heading = auth.org + "/" + name + "  ";
+
+  if (!cmd.event) {
+    const subscription =
+      "source" in view && view.source
+        ? { name: eventType(view.source).name, arguments: { inboxId: view.inboxId } }
+        : undefined;
+
+    auth.session.ctx.out.success(
+      { org: auth.org, ...view, subscription },
+      heading + ("version" in view ? description(view) : view.state),
+    );
 
     return 0;
   }
 
-  if (revision !== undefined && Number(revision) !== view.revision)
-    throw conflict("The destination revision changed");
+  if (!("version" in view)) throw new CliError("NOT_FOUND", "Receipt history is unavailable");
 
-  if (
-    (action === "create" && view.state !== "unconfigured") ||
-    (action === "remove" && !["running", "paused"].includes(view.state)) ||
-    (["pause", "replay"].includes(action) && view.state !== "running") ||
-    (["resume", "redirect"].includes(action) && view.state !== "paused")
-  )
-    throw conflict(`Cannot ${action} a ${view.state} inbox`);
-
-  const target = view.targets?.find(
-    (item) => item.name === destination && item.revision === view.revision + 1,
-  );
-
-  if (action === "redirect" && !target) throw conflict("No approved next revision has this name");
-
-  if (action === "resume" && !activeTarget)
-    throw conflict(
-      "The current receiver is unavailable. Check its approval and revision before resuming",
-    );
-  const item = view.events[0];
-
-  if (
-    action === "replay" &&
-    (!item || !["accepted", "exhausted", "blocked"].includes(item.delivery) || item.replays >= 3)
-  )
-    throw conflict("This receipt is already pending or its replay budget is spent");
-
-  const command = {
-    action,
-    inbox: view.inbox,
-    ...(action !== "create" && { version: view.version, ifRevision: view.revision }),
-    ...(target && { destination: target.name, targetId: target.targetId }),
-    ...(event && { event }),
-  };
-
-  const plan = {
-    org: org.slug,
-    orgId: org.id,
-    action,
-    inbox: view.inbox,
-    state: view.state,
-    version: view.version,
-    revision: view.revision,
-    installation: view.installation,
-    project: view.project,
-    repositoryId: view.repositoryId,
-    destination: view.destination,
-    activeTarget,
-    target,
+  const { data, ...info } = await read(
+    auth,
+    "/" +
+      name +
+      "?event=" +
+      cmd.event +
+      (cmd.attemptBefore ? "&attemptBefore=" + cmd.attemptBefore : ""),
     event,
-  };
-
-  const planId = createHash("sha256")
-    .update(JSON.stringify({ actor: me.user.id, url, plan }))
-    .digest("hex");
-
-  if (apply === undefined) {
-    const lines = [
-      `${action} Sentry inbox ${view.inbox} in ${org.slug} (revision ${view.revision})`,
-      `Sentry project ${view.project} / GitHub repository ${view.repositoryId}`,
-      ...receiver,
-      ...(target ? [`Prove ${target.name} at ${target.url} and remain paused`] : []),
-      ...(event ? [`Replay ${event} with its original identity`] : []),
-      ...(action === "remove"
-        ? ["Removal erases retained receipts and attempts and disables this route."]
-        : []),
-      `Repeat with --apply ${planId} to confirm.`,
-    ];
-
-    session.ctx.out.success({ ...plan, planId }, lines.join("\n"));
-
-    return 0;
-  }
-
-  if (apply !== planId) throw conflict("The approved plan no longer matches");
-
-  const unknown = () =>
-    new CliError("OUTCOME_UNKNOWN", `Could not confirm ${action} for inbox ${view.inbox}`, inspect);
-
-  const result = await callCloud(session, url, path, {
-    ...auth,
-    method: "POST",
-    body: command,
-  }).catch(() => {
-    throw unknown();
-  });
-
-  if (result.status >= 400 && result.status < 500 && result.status !== 408)
-    throw failure(result.status);
-
-  const ack = await parseBody(
-    result,
-    z.object({
-      orgId: z.literal(org.id),
-      inbox: z.literal(view.inbox),
-      action: z.literal(action),
-      operationId: z.string().regex(/^[a-z0-9]{32}$/),
-    }),
   );
 
-  if (result.status !== (action === "create" ? 201 : 200) || !ack.success) throw unknown();
-  session.ctx.out.success(
-    { org: org.slug, ...ack.data },
-    `Cloud recorded ${action} for ${org.slug} (operation ${ack.data.operationId})`,
+  if (
+    info.inboxId !== view.inboxId ||
+    info.orgId !== auth.orgId ||
+    info.name !== name ||
+    info.event.eventId !== cmd.event ||
+    info.attempts.some(
+      (row, i) =>
+        row.id >= (info.attempts[i - 1]?.id ?? cmd.attemptBefore ?? Number.MAX_SAFE_INTEGER),
+    ) ||
+    (info.nextAttemptBefore !== undefined &&
+      (info.attempts.length !== 25 || info.attempts.at(-1)?.id !== info.nextAttemptBefore)) ||
+    (view.source && info.event.name !== eventType(view.source).name) ||
+    (!auth.owner && data) ||
+    (cmd.data && !data)
+  )
+    throw malformed();
+
+  if (cmd.data && data && view.source) {
+    const fields = eventType(view.source).fields;
+
+    const validators = {
+      integer: z.int(),
+      number: z.number(),
+      boolean: z.boolean(),
+      string: z.string(),
+    };
+
+    const schema = z.strictObject(
+      Object.fromEntries(Object.entries(fields).map(([name, type]) => [name, validators[type]])),
+    );
+
+    if (!schema.safeParse(data).success) throw malformed();
+  }
+
+  const lines = [
+    heading +
+      info.event.eventId +
+      " · " +
+      info.event.name +
+      " · application outcome " +
+      info.outcome,
+    ...info.attempts.map((a) =>
+      [
+        new Date(a.startedAt).toISOString(),
+        a.kind,
+        a.target,
+        a.messageId,
+        a.status ? "HTTP " + a.status : (a.error ?? "unconfirmed"),
+      ].join("  "),
+    ),
+    ...info.deliveries.map(
+      (d) =>
+        d.target +
+        "  " +
+        d.state +
+        "  " +
+        d.attempts +
+        " attempts" +
+        (d.error ? "  " + d.error : ""),
+    ),
+  ];
+
+  if (info.nextAttemptBefore)
+    lines.push(
+      "Older attempts · beachside inbox inspect " +
+        name +
+        " --event " +
+        cmd.event +
+        " --attempt-before " +
+        info.nextAttemptBefore,
+    );
+  auth.session.ctx.out.success(
+    { org: auth.org, ...info, ...(cmd.data && { data }) },
+    lines.join("\n"),
   );
 
   return 0;
+}
+
+async function reader(session: Session, cmd: Extract<Command, { inboxId: string }>) {
+  const token = readerKey.safeParse(session.ctx.env.BEACHSIDE_INBOX_TOKEN);
+
+  if (!token.success)
+    throw new CliError(
+      "UNAUTHENTICATED",
+      "Set BEACHSIDE_INBOX_TOKEN to a reader credential from a secret store",
+    );
+  registerSecret(token.data);
+  const { action, inboxId, lease, acceptGap, maxEvents } = cmd;
+
+  const effect: Effect = {
+    action,
+    url: cloudUrl(session.ctx.env),
+    token: token.data,
+    reader: true,
+    path: "/api/inboxes/" + inboxId + "/" + action,
+    body: action === "claim" ? { maxEvents } : { lease, acceptGap },
+    reference: inboxId + (lease ? " · " + lease : ""),
+    hint:
+      action === "claim"
+        ? "Wait for the 60-second lease to expire. Deduplicate by event ID."
+        : "Reconcile the batch. The most recent acknowledgement may be repeated with the same lease.",
+  };
+
+  const response = await submit(session, effect);
+
+  if (action === "ack") {
+    if (
+      response.status !== 204 ||
+      response.headers.get("inbox-id") !== inboxId ||
+      response.headers.get("inbox-lease") !== lease
+    )
+      throw unknown(effect);
+    session.ctx.out.success({ inboxId, lease, acknowledged: true }, "Acknowledged " + lease);
+
+    return 0;
+  }
+
+  const batch = await parseBody(response, claimResult);
+
+  if (response.status !== 200 || !batch.success || batch.data.inboxId !== inboxId)
+    throw unknown(effect);
+  const result = batch.data;
+  const { events, truncated } = result;
+
+  if (
+    events.length > (maxEvents ?? 50) ||
+    new Set(events.map((e) => e.eventId)).size !== events.length ||
+    (truncated && events.length > 0) ||
+    Boolean(result.lease) !== Boolean(events.length || truncated) ||
+    Boolean(result.lease) !== Boolean(result.expiresAt)
+  )
+    throw unknown(effect);
+
+  const lines = [
+    truncated
+      ? "History gap. Reconcile with the source before acknowledging."
+      : events.length + " events",
+    ...events.map((e) => [e.eventId, e.name, e.timestamp].join("  ")),
+  ];
+
+  if (result.lease) lines.push("Lease " + result.lease + " · process durably before acknowledging");
+  session.ctx.out.success(result, lines.join("\n"));
+
+  return 0;
+}
+
+export async function inboxCommand(session: Session, flags: Flags): Promise<number> {
+  const cmd = parseInbox(flags, session.ctx.env, session.ctx.flags.json);
+
+  if (session.ctx.flags.offline) throw usage("Cloud inboxes require a connection");
+
+  if ("inboxId" in cmd) return reader(session, cmd);
+  const auth = await operator(session, cmd.action !== "write");
+
+  if (cmd.action === "list") return overview(auth);
+
+  if (cmd.action === "inspect") return show(auth, cmd);
+
+  return write(auth, cmd);
 }
