@@ -15,7 +15,10 @@ test("isolation",()=>{
   assert.equal(existsSync("/etc"),false);
   assert.equal(Object.keys(networkInterfaces()).some(name=>name!=="lo"),false);
 });
-test("missing record",()=>assert.equal(label(null),""));`;
+test("missing record",()=>{
+  assert.doesNotThrow(()=>label(null));
+  assert.equal(label(null),"");
+});`;
 
 const signal = AbortSignal.timeout(45_000);
 
@@ -23,7 +26,7 @@ process.env.FIXER_PRIVATE = "fixture";
 
 const before = await testProject(
   {
-    [file]: 'export const label=item=>item==null?"unknown":item.name;',
+    [file]: "export const label=item=>item.name;",
     [regression]: test,
   },
   [regression],

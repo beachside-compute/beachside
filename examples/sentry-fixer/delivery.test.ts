@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { identity, maxBytes, receiver, sentry, type Incident } from "./delivery";
-import { AccessDenied, queue, type Investigation, type Lookup } from "./queue";
+import { AccessDenied, openQueueDb, queue, type Investigation, type Lookup } from "./queue";
 
 const source = {
   installation: "48deda3f-f57a-452b-a313-620cd02e50a4",
@@ -75,8 +75,15 @@ test("check the raw body before parsing and return success only after a durable 
   });
 
   expect(
-    (await handle(new Request("https://receiver.invalid/events", { method: "POST", body: stream })))
-      .status,
+    (
+      await handle(
+        new Request("https://receiver.invalid/events", {
+          method: "POST",
+          headers: send().headers,
+          body: stream,
+        }),
+      )
+    ).status,
   ).toBe(413);
   expect(jobs).toEqual([]);
 
@@ -94,8 +101,48 @@ test("check the raw body before parsing and return success only after a durable 
   expect(JSON.stringify(jobs)).not.toContain(privateDetail);
 });
 
+test("check routes and headers before reading and cancel a stalled request", async () => {
+  const accept = receiver(verify, () => {
+    throw new Error("Unexpected delivery");
+  });
+
+  const url = "https://receiver.invalid/events";
+  expect((await accept(new Request("https://receiver.invalid/health"))).status).toBe(204);
+  expect((await accept(new Request(url))).status).toBe(404);
+  expect((await accept(new Request(url + "/other", { method: "POST" }))).status).toBe(404);
+
+  for (const signature of [null, "bad"]) {
+    const req = send();
+    req.headers.delete("sentry-hook-signature");
+
+    if (signature) req.headers.set("sentry-hook-signature", signature);
+    expect((await accept(req)).status).toBe(401);
+    expect(req.bodyUsed).toBe(false);
+  }
+
+  const badLength = send();
+  badLength.headers.set("content-length", "1x");
+  expect((await accept(badLength)).status).toBe(400);
+  expect(badLength.bodyUsed).toBe(false);
+  let cancelled = false;
+
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(4));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+
+  expect(
+    (await accept(new Request(url, { method: "POST", headers: send().headers, body }))).status,
+  ).toBe(408);
+  expect(cancelled).toBe(true);
+});
+
 test("only route errors from the configured installation and project, with a distinct regression identity", async () => {
-  const db = new Database(":memory:");
+  const db = openQueueDb(":memory:");
   const work = queue(db, source);
   const handle = receiver(verify, work.accept);
 
@@ -140,13 +187,16 @@ test("only route errors from the configured installation and project, with a dis
 test("restart after acknowledgement and process overlapping arrivals one at a time", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "fixer-"));
   const path = join(tmp, "jobs.sqlite");
-  const db = new Database(path);
+  const db = openQueueDb(path);
 
   try {
+    expect(db.query("PRAGMA busy_timeout").get()).toEqual({ timeout: 250 });
+    expect(db.query("PRAGMA synchronous").get()).toEqual({ synchronous: 2 });
+    expect(db.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
     const accept = receiver(verify, queue(db, source).accept);
     expect((await accept(send())).status).toBe(202);
     db.close();
-    const restarted = new Database(path);
+    const restarted = openQueueDb(path);
 
     try {
       const work = queue(restarted, source);
@@ -187,7 +237,7 @@ test("restart after acknowledgement and process overlapping arrivals one at a ti
 });
 
 test("recover real checkpoints by reading GitHub only after publication began", async () => {
-  const db = new Database(":memory:");
+  const db = openQueueDb(":memory:");
   const work = queue(db, source);
   const accept = receiver(verify, work.accept);
   await accept(send());
@@ -215,7 +265,11 @@ test("recover real checkpoints by reading GitHub only after publication began", 
   for (const [index, snapshot] of snapshots.entries()) {
     const copy = Database.deserialize(snapshot);
     const restarted = queue(copy, source);
+    copy.exec("UPDATE jobs SET updated = 0");
     restarted.recoverAfterRestart();
+    expect(copy.query("SELECT state FROM jobs WHERE updated > 0").get()).toEqual({
+      state: index === 0 ? "interrupted" : "checking",
+    });
     await restarted.drain(noWrite, async () => {
       reads++;
 

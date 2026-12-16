@@ -13,6 +13,13 @@ case "$(uname -m)" in
 esac
 sudo -n apt-get -qq update
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap nodejs util-linux coreutils
+if ! command -v npm >/dev/null 2>&1; then
+  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq npm
+fi
+if ! /usr/bin/node --test --test-reporter=tap --test-concurrency=1 /dev/null >/dev/null; then
+  echo 'The system Node must support --test --test-reporter=tap --test-concurrency=1.' >&2
+  exit 1
+fi
 npm install --prefix "$HOME/fixer-tools" --no-fund --no-audit --ignore-scripts "@oven/bun-linux-$arch@1.4.4"
 bun="$HOME/fixer-tools/node_modules/@oven/bun-linux-$arch/bin/bun"
 test "$("$bun" --version)" = 1.4.4

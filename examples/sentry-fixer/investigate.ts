@@ -80,7 +80,7 @@ async function evidence(
     !tags.some((tag) => tag.key === "environment" && tag.value === event.environment) ||
     Math.abs(Date.parse(dateCreated) - Date.parse(event.observed)) > 1000 ||
     !metadata.type ||
-    !metadata.filename?.match(/^src\/[\w./-]+\.m?js$/)
+    !metadata.filename?.match(/^src\/(?:[\w-]+\/)*[\w.-]+\.m?js$/)
   )
     return null;
 
@@ -92,6 +92,23 @@ const fix = z.strictObject({
   before: z.string().min(1).max(2000),
   after: z.string().min(1).max(3000),
   test: z.string().min(1).max(4000),
+});
+
+const modelResponse = z.object({
+  choices: z.tuple([
+    z.object({
+      finish_reason: z.literal("stop").optional(),
+      message: z.object({
+        content: z.string().transform((text) => {
+          try {
+            return fix.parse(JSON.parse(text));
+          } catch {
+            return null;
+          }
+        }),
+      }),
+    }),
+  ]),
 });
 
 async function propose(
@@ -126,7 +143,8 @@ async function propose(
 Return only JSON. Return {} unless a small, specific fix can be reproduced with a Node unit test.
 Use {"path":"src/module.js","before":"exact unique code to replace","after":"replacement","test":"complete ESM regression test"}.
 Change only the named exception file. The new test lives at ${project.regression}.
-Use node:test and node:assert/strict to show expected behavior. Never include credentials, stack data, network or shell access.`,
+Use node:test and node:assert/strict. For a crash, wrap the throwing call in assert.doesNotThrow, then assert the expected result.
+Never include credentials, stack data, network or shell access.`,
         },
         { role: "user", content: JSON.stringify({ details, source }) },
       ],
@@ -137,23 +155,28 @@ Use node:test and node:assert/strict to show expected behavior. Never include cr
 
   if (response.status !== 200) throw new Error("Model unavailable");
 
-  const result = z
-    .object({
-      choices: z.array(z.object({ message: z.object({ content: z.string() }) })).length(1),
-    })
-    .parse(await response.json());
+  const result = modelResponse.safeParse(
+    await response.json().catch((error) => {
+      if (error instanceof SyntaxError) return null;
 
-  const proposal = fix.safeParse(JSON.parse(result.choices[0]!.message.content));
+      throw error;
+    }),
+  );
 
-  if (!proposal.success || proposal.data.path !== details.filename) return null;
-  const { path, before, after, test } = proposal.data;
+  const proposal = result.success && result.data.choices[0].message.content;
+
+  if (!proposal) return null;
+
+  const { path, before, after, test } = proposal;
+
+  if (path !== details.filename) return null;
   const original = source[path]!;
   const parts = original.split(before);
 
   if (
     parts.length !== 2 ||
     before === after ||
-    /\b(?:github_pat_|gh[pousr]_|sk-|sntrys_)[\w-]{8,}/i.test(after + test)
+    /\b(?:github_pat_|gh[pousr]_|sk-|sntrys_)[\w-]{8,}/i.test(`${after}\n${test}`)
   )
     return null;
 
