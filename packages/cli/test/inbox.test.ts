@@ -551,6 +551,22 @@ test("reject mismatched scope, repeated pages, unexpected credentials and off-or
   expect((await cli(inspect)).error.code).toBe("UNAVAILABLE");
 });
 
+test("inspect distinguishes declined requests from queued deliveries and strips private extras", async () => {
+  const request = { reason: "intake", requests: 3, firstAt: 1, lastAt: 4, key: hidden };
+  const report = { ...view, stats: { ...view.stats, pending: 14 }, refusals: [request] };
+  override = (req) => (new URL(req.url).pathname === path ? response(report) : undefined);
+  const args = ["inspect", name];
+  expect((await cli(args)).data).toMatchObject({
+    stats: { pending: 14 },
+    refusals: [{ reason: "intake", requests: 3 }],
+  });
+  const human = await invoke(args, { human: true });
+  expect(human.stdout).toContain("Queued deliveries · 14");
+  expect(human.stdout).toContain("intake  3  1970-01-01T00:00:00.001Z");
+  request.firstAt = 9;
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+});
+
 test("inspection never echoes upstream diagnostics and still returns the receiver", async () => {
   const destination = initial.destinations[0];
 

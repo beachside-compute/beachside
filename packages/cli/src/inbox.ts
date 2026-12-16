@@ -88,6 +88,26 @@ function description(view: Inbox) {
       " bytes on disk",
   ];
 
+  if (stats.pending !== undefined) lines.push("Queued deliveries · " + stats.pending);
+
+  if (view.refusals?.length) {
+    lines.push("Intake rejections in the last day, including retries");
+
+    for (const refusal of view.refusals)
+      lines.push(
+        [
+          refusal.reason,
+          refusal.requests,
+          new Date(refusal.firstAt).toISOString(),
+          "to",
+          new Date(refusal.lastAt).toISOString(),
+        ].join("  "),
+      );
+    lines.push(
+      "Compare sender logs with stored receipts. Resend missing events with their original IDs.",
+    );
+  }
+
   if (view.endpoint) lines.push("Intake " + view.endpoint);
 
   if (source) lines.push("MCP " + mcp, eventType(source).name + " " + JSON.stringify({ inboxId }));

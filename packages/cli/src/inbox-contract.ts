@@ -254,7 +254,21 @@ const config = z.object({
     accepted: num,
     credits: num,
     physicalBytes: num,
+    pending: num.optional(),
   }),
+  refusals: z
+    .array(
+      z
+        .object({
+          reason: z.enum(["events", "intake", "storage", "backlog"]),
+          requests: z.int().positive(),
+          firstAt: millis,
+          lastAt: millis,
+        })
+        .refine((row) => row.firstAt <= row.lastAt),
+    )
+    .max(4)
+    .optional(),
   events: z.array(receipt).max(25),
   nextBefore: num.optional(),
 });
