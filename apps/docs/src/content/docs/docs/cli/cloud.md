@@ -46,11 +46,30 @@ Run this on the operator's machine before installing a workflow.
 beachside workflow inspect acme/web --json
 ```
 
-The result includes the selected org and role, broker URL and OIDC audience, eligible GitHub connection IDs, enabled integrations by ID and kind, and the existing trust rules for this repository. An OpenRouter integration can have any ID. If more than one matches, ask which to use. The command leaves trust and the active state store unchanged.
+The result includes the selected org and role, broker URL and OIDC audience, linked GitHub connection IDs, enabled integrations by ID and kind, and the existing trust rules for this repository. An OpenRouter integration can have any ID. If more than one matches, ask which to use. The command leaves trust and the active state store unchanged.
 
 Cloud uses your `beachside login` session and the exact org you chose. Unset `BEACHSIDE_TOKEN` first. `github` lists linked, unsuspended installations covering the repository. `githubPermissions` maps each ID to its observed permissions so you can check the access needed by your workflow. Check the GitHub App installation if the list is empty. A listing cannot prove a key still works or that a provider secret exists in Actions.
 
 The usual [broker selection](/docs/cli/reference/#broker) also works signed out. For example, `beachside workflow inspect acme/web --broker work --json` reads the selected self-hosted broker with its admin key. Its GitHub IDs are candidates only and `githubPermissions` is `null`. Verify the underlying token's repository scope and permissions yourself. Keep the admin key on the operator machine.
+
+### Add a missing rule
+
+Use an authenticated [GitHub CLI](https://cli.github.com/) on the operator machine. Choose IDs from the inspection result. Both hosted GitHub presets need contents read. The `pr-review` preset also needs pull requests write. You can inspect legacy self-hosted rules that lack repository IDs, but the CLI stops before planning changes to those rules. This example trusts one workflow on the repository's default branch.
+
+```sh
+beachside workflow trust acme/web pr-review.yml --event pull_request_target \
+  --integration github-42 --integration reviews-router --github-access pr-review --json
+```
+
+Check `data.workflow`, `data.broker`, the org and `data.warnings` before continuing. The `pr-review` preset requests metadata and contents read plus **pull requests and issues write**. Reviews only use pull requests write. GitHub App installation permissions further limit access. The `read-only` preset requests read access to all four. Neither preset grants access to other repositories through the hosted App. A self-hosted token must itself have the right scope.
+
+An exact match returns `unchanged`. A conflicting rule stops the command. A missing rule returns `create` and a `planId`. Once authorized, repeat the command with `--apply <plan-id>`. The CLI looks up the broker, user membership, repository IDs, default branch and current trust again. Only developers and owners can add Cloud trust. A workflow cannot use this command to authorize itself.
+
+The broker replaces a matching rule on write and has no conditional update, so coordinate with other operators editing the same workflow.
+
+The CLI reports `created` only when the receipt includes both numeric IDs and matches the plan. Record that receipt with the setup change. Older Cloud versions can accept a write and omit the IDs. In that case the CLI reports `OUTCOME_UNKNOWN`. Inspect the rule and verify its repository identity with the broker administrator before making another change. A matching legacy listing can return `unchanged` with a warning. Do not remove a pre-existing, changed or shared rule.
+
+For the first self-hosted workflow, supply a unique public `--audience` if none is configured. Adding a runtime rule copies the deployment workflow list. Further changes to `BROKER_CONFIG` workflows no longer take effect. Use the broker's workflow management commands for later changes.
 
 ## In CI
 
