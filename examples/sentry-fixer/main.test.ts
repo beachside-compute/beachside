@@ -40,8 +40,15 @@ test("validate settings without printing inputs, starting a listener or writing 
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("SENTRY_PROJECT_ID");
     expect(bad.stderr.toString()).not.toContain("sensitive-value");
+    const empty = run("--check", { ...env, SENTRY_CLIENT_SECRET: "" });
+    expect(empty.exitCode).toBe(1);
+    expect(empty.stderr.toString()).toContain("SENTRY_CLIENT_SECRET");
+    expect(empty.stderr.toString()).not.toContain(env.GITHUB_TOKEN);
     expect(run("--check", env).exitCode).toBe(0);
-    expect(run("--status", {}).exitCode).toBe(1);
+    const missing = run("--status", {});
+    expect(missing.exitCode).toBe(74);
+    expect(missing.stderr.toString()).toContain("jobs.sqlite");
+    expect(missing.stderr.toString()).not.toContain(cwd);
     expect(readdirSync(cwd)).toEqual([]);
 
     const db = new Database(join(cwd, "jobs.sqlite"));

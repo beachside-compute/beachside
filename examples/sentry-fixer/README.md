@@ -93,6 +93,8 @@ Save the machine reference, listener PID and reviewed revision. The process runs
 
 ## Verify and operate
 
+Startup reports invalid setting names before launching. If the listener exits immediately, check the reported lock, port or `jobs.sqlite` problem. Verify the recorded process before stopping anything. Leave the ledger and lock file in place.
+
 A receipt returns 202 even for a duplicate. Read the last 50 jobs privately on the machine (this can wake it).
 
 ```sh
