@@ -5,6 +5,28 @@ import { dirname, join } from "node:path";
 
 export type TestResult = "passed" | "assertion-failed" | "inconclusive";
 
+const outputLimit = 65536;
+
+export function testOutcome(code: number | null, output: string, stderr: boolean): TestResult {
+  if (code !== 0 && code !== 1) throw new Error("Isolated test runner failed");
+
+  if (output.length >= outputLimit) return "inconclusive";
+
+  if (!/^# tests [1-9]\d*$/m.test(output)) {
+    if (stderr || code !== 0) throw new Error("Isolated test runner did not produce a test report");
+
+    return "inconclusive";
+  }
+
+  if (code === 0 && /^# fail 0$/m.test(output) && /^# pass [1-9]\d*$/m.test(output))
+    return "passed";
+
+  if (code === 1 && /^# fail 1$/m.test(output) && output.includes("ERR_ASSERTION"))
+    return "assertion-failed";
+
+  return "inconclusive";
+}
+
 export async function testProject(
   files: Record<string, string>,
   tests: string[],
@@ -75,32 +97,29 @@ export async function testProject(
       ...tests,
     ];
 
-    return await new Promise<TestResult>((resolve, reject) => {
+    let output = "";
+    let stderr = false;
+
+    const code = await new Promise<number | null>((resolve, reject) => {
       const child = spawn("/usr/bin/timeout", args, {
         signal,
         cwd: folder,
         env: {},
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: ["ignore", "pipe", "pipe"],
       });
 
-      let output = "";
+      child.stderr.on("data", () => {
+        stderr = true;
+      });
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
-        if (output.length < 65536) output += chunk;
+        if (output.length < outputLimit) output += chunk.slice(0, outputLimit - output.length);
       });
       child.once("error", reject);
-      child.once("close", (code) => {
-        if (output.length >= 65536 || !/^# tests [1-9]\d*$/m.test(output))
-          return resolve("inconclusive");
-
-        if (code === 0 && /^# fail 0$/m.test(output) && /^# pass [1-9]\d*$/m.test(output))
-          return resolve("passed");
-
-        if (code === 1 && /^# fail 1$/m.test(output) && output.includes("ERR_ASSERTION"))
-          return resolve("assertion-failed");
-        resolve("inconclusive");
-      });
+      child.once("close", resolve);
     });
+
+    return testOutcome(code, output, stderr);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

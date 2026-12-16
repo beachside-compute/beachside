@@ -1,8 +1,7 @@
-import { Database } from "bun:sqlite";
 import { createHmac, randomBytes } from "node:crypto";
 import { identity, receiver, sentry, type Incident, type Mapping } from "./delivery";
 import { destination, inbox, type Destination } from "./inbox";
-import { queue } from "./queue";
+import { openQueueDb, queue } from "./queue";
 import { event, fixture } from "./upstreams.fixture";
 
 export const source: Mapping = {
@@ -239,7 +238,7 @@ export function pilot() {
 }
 
 export function machine(target: Destination, now: () => number, key = randomBytes(32)) {
-  const db = new Database(":memory:");
+  const db = openQueueDb(":memory:");
   const work = queue(db, source);
 
   const handle = receiver(

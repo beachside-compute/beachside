@@ -1,4 +1,4 @@
-import { expect } from "bun:test";
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { identity, type Incident } from "./delivery";
 import { investigator, settings, type Transport } from "./investigate";
@@ -65,6 +65,10 @@ export type Options = {
   changedAfterWrite?: boolean;
   denied?: boolean;
   unsafe?: boolean;
+  filename?: string;
+  content?: string;
+  truncated?: boolean;
+  noPull?: boolean;
   mismatch?: boolean;
   tests?: TestResult[];
 };
@@ -73,7 +77,9 @@ export function fixture(options: Options = {}) {
   const writes: string[] = [];
   const attempts: string[] = [];
   const repo = { id: 314, full_name: "acme/web", default_branch: "main" };
-  let prior: Response | null = null;
+  const refs = new Set<string>();
+  const pulls = new Map<string, unknown>();
+  let current = event;
   let runs = 0;
   let marked = 0;
   let reads = 0;
@@ -81,23 +87,23 @@ export function fixture(options: Options = {}) {
 
   const send: Transport = async (url, init) => {
     const auth = new Headers(init.headers).get("authorization");
-    expect(init.redirect).toBe("error");
+    assert.equal(init.redirect, "error");
 
     if (url.host === "sentry.io") {
-      expect(auth).toBe("Bearer fixture-read");
-      expect(url.searchParams.get("environment")).toBe(event.environment);
-      expect(url.pathname).toContain("/issues/413/events/");
+      assert.equal(auth, "Bearer fixture-read");
+      assert.equal(url.searchParams.get("environment"), event.environment);
+      assert.ok(url.pathname.includes(`/issues/${current.issue}/events/`));
       attempts.push(url.pathname);
 
       return Response.json(
         {
-          groupID: event.issue,
+          groupID: current.issue,
           projectID: options.project ?? event.project,
-          dateCreated: options.date ?? event.observed,
+          dateCreated: options.date ?? current.observed,
           tags: [{ key: "environment", value: options.env ?? "production" }],
           metadata: {
             type: "TypeError",
-            filename: proposal.path,
+            filename: options.filename ?? proposal.path,
             function: "label",
             value: secret,
           },
@@ -109,41 +115,48 @@ export function fixture(options: Options = {}) {
 
     if (url.host === "openrouter.ai") {
       proposals++;
-      expect(auth).toBe("Bearer fixture-model");
-      expect(init.body).not.toContain(secret);
+      assert.equal(auth, "Bearer fixture-model");
+      assert.ok(!String(init.body).includes(secret));
       const prompt = JSON.parse(String(init.body)).messages[1].content;
-      expect(JSON.parse(prompt).source).toEqual({ [proposal.path]: script });
-      expect(init.body).not.toContain("fixture-repo");
+      assert.deepEqual(JSON.parse(prompt).source, { [proposal.path]: script });
+      assert.ok(!String(init.body).includes("fixture-repo"));
       const value = options.unsafe ? { ...proposal, path: ".github/workflows/ci.yml" } : proposal;
 
-      return Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+      return Response.json({
+        choices: [
+          {
+            finish_reason: options.truncated ? "length" : "stop",
+            message: { content: options.content ?? JSON.stringify(value) },
+          },
+        ],
+      });
     }
 
-    expect(url.origin).toBe("https://api.github.com");
-    expect(auth).toBe("Bearer fixture-repo");
-    expect(url.pathname.startsWith("/repos/acme/web")).toBe(true);
+    assert.equal(url.origin, "https://api.github.com");
+    assert.equal(auth, "Bearer fixture-repo");
+    assert.equal(url.pathname.startsWith("/repos/acme/web"), true);
     const path = url.pathname.slice("/repos/acme/web".length);
 
     if (options.denied) return new Response(null, { status: 403 });
 
     if (init.method === "POST") {
-      expect(marked).toBe(1);
+      assert.equal(marked, 1);
       writes.push(path);
       const body = JSON.parse(String(init.body));
-      expect(init.body).not.toContain(secret);
+      assert.ok(!String(init.body).includes(secret));
 
       if (path === "/git/trees") {
-        expect(body.base_tree).toBe(tree);
-        expect(body.tree.map((file: { path: string }) => file.path)).toEqual([
-          proposal.path,
-          `test/beachside-${identity(event).slice(0, 12)}.test.mjs`,
-        ]);
+        assert.equal(body.base_tree, tree);
+        assert.deepEqual(
+          body.tree.map((file: { path: string }) => file.path),
+          [proposal.path, `test/beachside-${identity(current).slice(0, 12)}.test.mjs`],
+        );
 
         return Response.json({ sha: updated }, { status: 201 });
       }
 
       if (path === "/git/commits") {
-        expect(body.parents).toEqual([base]);
+        assert.deepEqual(body.parents, [base]);
 
         return Response.json(
           { sha: commit, tree: { sha: body.tree }, parents: [{ sha: base }] },
@@ -151,23 +164,27 @@ export function fixture(options: Options = {}) {
         );
       }
 
-      if (path === "/git/refs")
+      if (path === "/git/refs") {
+        if (refs.has(body.ref)) return new Response(null, { status: 422 });
+        refs.add(body.ref);
+
         return Response.json({ ref: body.ref, object: { sha: body.sha } }, { status: 201 });
+      }
 
       if (path === "/pulls") {
-        expect(body.draft).toBe(true);
-        expect(body.base).toBe("main");
-        prior = Response.json([
-          {
-            number: 81,
-            body: body.body,
-            state: "open",
-            draft: true,
-            user: { login: config.GITHUB_LOGIN },
-            head: { ref: body.head, repo, sha: options.wrongSha ? base : commit },
-            base: { ref: "main", repo, sha: options.changedAfterWrite ? updated : base },
-          },
-        ]);
+        assert.equal(body.draft, true);
+        assert.equal(body.base, "main");
+
+        if (options.noPull) return new Response(null, { status: 503 });
+        pulls.set(`acme:${body.head}`, {
+          number: 81,
+          body: body.body,
+          state: "open",
+          draft: true,
+          user: { login: config.GITHUB_LOGIN },
+          head: { ref: body.head, repo, sha: options.wrongSha ? base : commit },
+          base: { ref: "main", repo, sha: options.changedAfterWrite ? updated : base },
+        });
 
         if (options.loseAck) throw new Error("reply lost");
 
@@ -177,7 +194,12 @@ export function fixture(options: Options = {}) {
 
     if (path === "") return Response.json(options.differentRepo ? { ...repo, id: 315 } : repo);
 
-    if (path === "/pulls") return prior && !options.hidden ? prior.clone() : Response.json([]);
+    if (path === "/pulls") {
+      const head = url.searchParams.get("head");
+      const matches = head ? [pulls.get(head)].filter(Boolean) : [...pulls.values()];
+
+      return Response.json(options.hidden ? [] : matches);
+    }
 
     if (path === "/git/ref/heads/main") {
       reads++;
@@ -188,7 +210,13 @@ export function fixture(options: Options = {}) {
       });
     }
 
-    if (path.startsWith("/git/ref/heads/")) return new Response(null, { status: 404 });
+    if (path.startsWith("/git/ref/heads/")) {
+      const ref = "refs/" + path.slice("/git/ref/".length);
+
+      return refs.has(ref)
+        ? Response.json({ ref, object: { sha: commit } })
+        : new Response(null, { status: 404 });
+    }
 
     if (path === `/git/commits/${base}`)
       return Response.json({ sha: base, tree: { sha: tree }, parents: [] });
@@ -209,17 +237,20 @@ export function fixture(options: Options = {}) {
   const checks: TestResult[] = options.tests ?? ["assertion-failed", "passed", "passed"];
 
   const agent = investigator(config, send, async (snapshot, tests) => {
-    expect(snapshot[proposal.path]).toBe(
+    assert.equal(
+      snapshot[proposal.path],
       runs === 0 ? script : script.replace(proposal.before, proposal.after),
     );
-    expect(tests).toHaveLength(runs === 2 ? 2 : 1);
-    expect(JSON.stringify(snapshot)).not.toContain("fixture-repo");
+    assert.equal(tests.length, runs === 2 ? 2 : 1);
+    assert.ok(!JSON.stringify(snapshot).includes("fixture-repo"));
 
     return checks[runs++] ?? "inconclusive";
   });
 
-  const investigate: Investigation = (input, mark, signal) =>
-    agent.investigate(
+  const investigate: Investigation = (input, mark, signal) => {
+    current = input;
+
+    return agent.investigate(
       input,
       () => {
         mark();
@@ -227,6 +258,7 @@ export function fixture(options: Options = {}) {
       },
       signal,
     );
+  };
 
   const signal = new AbortController().signal;
 
@@ -234,7 +266,7 @@ export function fixture(options: Options = {}) {
     investigate,
     lookup: agent.lookup,
     run: (input = event) => investigate(input, () => {}, signal),
-    read: () => agent.lookup(event, signal),
+    read: () => agent.lookup(current, signal),
     writes,
     attempts,
     models: () => proposals,

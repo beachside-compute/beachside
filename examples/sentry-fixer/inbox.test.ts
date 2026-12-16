@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { identity } from "./delivery";
 import { destination } from "./inbox";
 import {
@@ -51,15 +52,31 @@ test("verify the exact message, timestamp, receiver, mapping and event identity 
     changedId.headers.set("webhook-id", "f".repeat(64));
     const changedTime = make();
     changedTime.headers.set("webhook-timestamp", String(Math.floor(now / 1000) + 1));
-    const wrongId = make();
-    const altered = signed(replacement, key, now, { ...event, issue: "999" });
-    wrongId.headers.set("webhook-signature", altered.request.headers.get("webhook-signature")!);
+
+    function resign(body: string, id: string) {
+      const request = make();
+      const timestamp = request.headers.get("webhook-timestamp");
+
+      const signature = createHmac("sha256", key)
+        .update(`${id}.${timestamp}.${body}`)
+        .digest("base64");
+
+      request.headers.set("webhook-id", id);
+      request.headers.set("webhook-signature", `v1,${signature}`);
+
+      return new Request(request, { method: "POST", body });
+    }
+
+    const wrongId = resign(await make().text(), identity({ ...event, issue: "999" }));
+    expect((await handle(resign("{", identity(event)))).status).toBe(400);
 
     for (const request of [
       upstream(),
       changedId,
       changedTime,
       wrongId,
+      signed(replacement, key, now, { ...event, observed: event.observed.replace("Z", "+00:00") })
+        .request,
       new Request(changedBody, { method: "POST", body: (await changedBody.clone().text()) + " " }),
       signed(replacement, key, now - 301_000, event).request,
       signed(replacement, key, now + 301_000, event).request,

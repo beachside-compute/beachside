@@ -2,34 +2,63 @@ import { Database, SQLiteError } from "bun:sqlite";
 import { z } from "zod";
 import { mapping, maxBytes, receiver, sentry, type Mapping, type Verify } from "./delivery";
 import { investigator, settings } from "./investigate";
-import { queue } from "./queue";
+import { openQueueDb, queue } from "./queue";
 
-export function listen(source: Mapping, verify: Verify, worker: ReturnType<typeof investigator>) {
-  process.umask(0o077);
-  const work = queue(new Database("jobs.sqlite", { create: true }), source);
+export function listen(
+  source: Mapping,
+  verify: Verify,
+  worker: ReturnType<typeof investigator>,
+  { port = 3000, hostname = "0.0.0.0", dbPath = "jobs.sqlite" } = {},
+) {
+  const db = openQueueDb(dbPath);
+  let bound: Bun.Server<undefined> | undefined;
 
-  function schedule() {
-    setImmediate(() => {
-      void work.drain(worker.investigate, worker.lookup).catch(() => process.exit(1));
+  try {
+    const work = queue(db, source);
+    let active: Promise<void> | undefined;
+    let stopping: Promise<void> | undefined;
+
+    function schedule() {
+      if (active) return;
+
+      active = new Promise<void>((resolve) => setImmediate(resolve))
+        .then(() => work.drain(worker.investigate, worker.lookup))
+        .finally(() => {
+          active = undefined;
+        });
+      void active.catch(() => process.exit(1));
+    }
+
+    const server = Bun.serve({
+      hostname,
+      port,
+      reusePort: false,
+      maxRequestBodySize: maxBytes,
+      development: false,
+      fetch: receiver(verify, (event) => {
+        work.accept(event);
+        schedule();
+      }),
+      error: () => new Response(null, { status: 503 }),
     });
+
+    bound = server;
+
+    work.recoverAfterRestart();
+    schedule();
+
+    async function shutdown() {
+      await server.stop();
+      await active;
+      db.close();
+    }
+
+    return { port: server.port, stop: () => (stopping ??= shutdown()) };
+  } catch (error) {
+    void bound?.stop(true);
+    db.close();
+    throw error;
   }
-
-  const server = Bun.serve({
-    hostname: "0.0.0.0",
-    port: 3000,
-    maxRequestBodySize: maxBytes,
-    development: false,
-    fetch: receiver(verify, (event) => {
-      work.accept(event);
-      schedule();
-    }),
-    error: () => new Response(null, { status: 503 }),
-  });
-
-  work.recoverAfterRestart();
-  schedule();
-
-  return server;
 }
 
 const startup = settings.extend({
@@ -49,7 +78,20 @@ function start(check: boolean) {
     environment: "production",
   };
 
-  if (!check) listen(source, sentry(source, env.SENTRY_CLIENT_SECRET), investigator(env));
+  if (check) return;
+
+  process.umask(0o077);
+  const listener = listen(source, sentry(source, env.SENTRY_CLIENT_SECRET), investigator(env));
+
+  const stop = () => {
+    void listener.stop().then(
+      () => process.exit(0),
+      () => process.exit(1),
+    );
+  };
+
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
 }
 
 function status() {
@@ -87,7 +129,10 @@ if (import.meta.main) {
     }
 
     if (error instanceof z.ZodError)
-      console.error("Check these settings", error.issues.map((issue) => issue.path[0]).join(", "));
+      console.error(
+        "Check these settings",
+        [...new Set(error.issues.map((issue) => issue.path[0]))].join(", "),
+      );
     else console.error("Could not start the fixer. Check the installation and listener settings.");
     process.exit(1);
   }

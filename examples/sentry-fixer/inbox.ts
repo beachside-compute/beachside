@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { identity, incident, type Mapping, type Verify } from "./delivery";
+import { identity, incident, readBounded, type Mapping, type Verify } from "./delivery";
 
 export const destination = z.strictObject({
   inbox: z.uuid(),
@@ -32,7 +32,8 @@ export function inbox(
 
   if (key.toString("base64") !== secret.slice(6)) throw new Error("Invalid inbox key");
 
-  return (headers, raw) => {
+  return async (request) => {
+    const { headers } = request;
     const id = headers.get("webhook-id");
     const timestamp = headers.get("webhook-timestamp");
     const supplied = headers.get("webhook-signature");
@@ -48,6 +49,10 @@ export function inbox(
       !signature.test(supplied)
     )
       return reject();
+
+    const raw = await readBounded(request);
+
+    if (raw instanceof Response) return raw;
 
     const content = `${id}.${timestamp}.`;
     const digest = createHmac("sha256", key).update(content).update(raw).digest("base64");

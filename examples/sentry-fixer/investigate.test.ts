@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { testOutcome, testProject } from "./isolate";
 import { AccessDenied } from "./queue";
 import { event, fixture, type Options } from "./upstreams.fixture";
 
@@ -8,6 +9,7 @@ test("require a production event from the right issue, time and project before s
     { env: "dev" },
     { date: "2024-01-02T12:00:00Z" },
     { response: 404 },
+    { filename: "src/../label.mjs" },
   ]) {
     const f = fixture(options);
     expect(await f.run()).toEqual({ state: "unconfirmed-event" });
@@ -43,6 +45,10 @@ test("require a reproduced error, passing fix and unchanged base, and constrain 
     [{ tests: ["assertion-failed", "passed", "inconclusive"] }, "tests-failed"],
     [{ changedBase: true }, "needs-review"],
     [{ unsafe: true }, "needs-review"],
+    [{ content: "{}" }, "needs-review"],
+    [{ content: '{"path":' }, "needs-review"],
+    [{ content: "not a proposal" }, "needs-review"],
+    [{ truncated: true }, "needs-review"],
   ];
 
   for (const [options, state] of cases) {
@@ -66,4 +72,40 @@ test("verify one draft after a lost response and reconcile a later retry from a 
     expect(await uncertain.run()).toEqual({ state: "unknown" });
     expect(uncertain.writes.filter((path) => path === "/pulls")).toHaveLength(1);
   }
+});
+
+test("a branch without a PR cannot be overwritten after a partial publication", async () => {
+  const f = fixture({ noPull: true });
+  expect(await f.run()).toEqual({ state: "unknown" });
+  expect(await f.read()).toEqual({ state: "unknown" });
+  expect(await f.run()).toEqual({ state: "unknown" });
+  expect(f.models()).toBe(1);
+  expect(f.writes).toEqual(["/git/trees", "/git/commits", "/git/refs", "/pulls"]);
+});
+
+test("publish the regression's own test and stop on an open fix for the same issue", async () => {
+  const f = fixture();
+  expect((await f.run({ ...event, kind: "regressed" })).state).toBe("verified");
+  expect((await f.read()).state).toBe("existing");
+  expect(await f.run()).toEqual({ state: "needs-review" });
+  expect(f.models()).toBe(1);
+  expect(f.writes.filter((path) => path === "/pulls")).toHaveLength(1);
+});
+
+test("reject invalid test paths and separate wrapper failures from test results", async () => {
+  const signal = new AbortController().signal;
+  await expect(testProject({ "src/../bad.js": "" }, ["test/a.js"], signal)).rejects.toThrow(
+    "Unexpected file",
+  );
+  await expect(testProject({ "src/a.js": "" }, ["src/a.js"], signal)).rejects.toThrow(
+    "Unexpected test",
+  );
+
+  for (const code of [null, 1, 124, 125, 126, 127])
+    expect(() => testOutcome(code, "", true)).toThrow("Isolated test runner");
+
+  const report = "TAP version 13\n# tests 1\n# pass 0\n# fail 1\n";
+  expect(testOutcome(1, report + "SyntaxError", false)).toBe("inconclusive");
+  expect(testOutcome(1, report + "code: 'ERR_ASSERTION'", false)).toBe("assertion-failed");
+  expect(testOutcome(0, "# tests 1\n# pass 1\n# fail 0", false)).toBe("passed");
 });

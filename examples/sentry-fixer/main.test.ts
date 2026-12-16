@@ -1,9 +1,12 @@
 import { Database } from "bun:sqlite";
+import { createHmac } from "node:crypto";
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, symlinkSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { queue } from "./queue";
+import { openQueueDb, queue, type Investigation, type Lookup } from "./queue";
+import { sentry } from "./delivery";
+import { listen } from "./main";
 
 const source = {
   installation: "48deda3f-f57a-452b-a313-620cd02e50a4",
@@ -36,6 +39,9 @@ test("validate settings without printing inputs, starting a listener or writing 
     });
 
   try {
+    const usage = run("--invalid", env);
+    expect(usage.exitCode).toBe(1);
+    expect(usage.stderr.toString()).toContain("--check");
     const bad = run("--check", { ...env, SENTRY_PROJECT_ID: "sensitive-value" });
     expect(bad.exitCode).toBe(1);
     expect(bad.stderr.toString()).toContain("SENTRY_PROJECT_ID");
@@ -51,7 +57,7 @@ test("validate settings without printing inputs, starting a listener or writing 
     expect(missing.stderr.toString()).not.toContain(cwd);
     expect(readdirSync(cwd)).toEqual([]);
 
-    const db = new Database(join(cwd, "jobs.sqlite"));
+    const db = openQueueDb(join(cwd, "jobs.sqlite"));
     queue(db, source).accept({
       ...source,
       issue: "413",
@@ -74,3 +80,105 @@ test("validate settings without printing inputs, starting a listener or writing 
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test("listen recovers interruptions, authenticates, and shuts down after the accepted job", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "fixer-web-"));
+  const dbPath = join(cwd, "jobs.sqlite");
+  const seed = openQueueDb(dbPath);
+  const observed = "2026-12-08T12:20:00.123Z";
+  queue(seed, source).accept({ ...source, issue: "412", observed, kind: "created" });
+  seed.exec("UPDATE jobs SET state='investigating'");
+  seed.close();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+
+  const investigate: Investigation = async () => {
+    started.resolve();
+    await finish.promise;
+
+    return { state: "needs-review" };
+  };
+
+  const lookup: Lookup = async () => ({ state: "unknown" });
+  const worker = { investigate, lookup };
+  const verify = sentry(source, env.SENTRY_CLIENT_SECRET);
+  const hostname = "127.0.0.1";
+  const app = listen(source, verify, worker, { hostname, port: 0, dbPath });
+  const url = `http://${hostname}:${app.port}`;
+
+  try {
+    expect(() =>
+      listen(source, verify, worker, { hostname, port: app.port, dbPath: ":memory:" }),
+    ).toThrow(expect.objectContaining({ code: "EADDRINUSE" }));
+    expect((await fetch(url + "/health")).status).toBe(204);
+    expect((await fetch(url + "/events", { method: "POST" })).status).toBe(401);
+
+    const body = JSON.stringify({
+      action: "created",
+      installation: { uuid: source.installation },
+      data: {
+        issue: {
+          id: "413",
+          project: { id: source.project },
+          issueCategory: "error",
+          status: "unresolved",
+          firstSeen: observed,
+          lastSeen: observed,
+        },
+      },
+    });
+
+    const headers = {
+      "sentry-hook-resource": "issue",
+      "sentry-hook-signature": createHmac("sha256", env.SENTRY_CLIENT_SECRET)
+        .update(body)
+        .digest("hex"),
+    };
+
+    expect((await fetch(url + "/events", { method: "POST", headers, body })).status).toBe(202);
+    await started.promise;
+    const done = app.stop();
+    expect(app.stop()).toBe(done);
+    finish.resolve();
+    await done;
+    const db = new Database(dbPath, { readonly: true });
+
+    try {
+      expect(db.query("SELECT state FROM jobs ORDER BY rowid").all()).toEqual([
+        { state: "interrupted" },
+        { state: "needs-review" },
+      ]);
+    } finally {
+      db.close();
+    }
+  } finally {
+    finish.resolve();
+    await app.stop();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
+  "the launcher reports contention without starting a second worker",
+  () => {
+    const cwd = mkdtempSync(join(tmpdir(), "fixer-lock-"));
+
+    try {
+      copyFileSync(join(import.meta.dir, "start.sh"), join(cwd, "start.sh"));
+      symlinkSync(join(import.meta.dir, "main.ts"), join(cwd, "main.ts"));
+      symlinkSync(process.execPath, join(cwd, "bun"));
+
+      const attempt = Bun.spawnSync(["/usr/bin/flock", "-n", ".listener.lock", "sh", "start.sh"], {
+        cwd,
+        env: { ...env, PATH: "/usr/bin:/bin" },
+      });
+
+      expect(attempt.exitCode).toBe(1);
+      expect(attempt.stderr.toString()).toContain("Another listener holds .listener.lock");
+      expect(attempt.stderr.toString()).not.toContain(env.SENTRY_CLIENT_SECRET);
+      expect(readdirSync(cwd)).not.toContain("jobs.sqlite");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
