@@ -1,4 +1,8 @@
-# Run OpenCode with Beachside
+# Beachside examples
+
+[Investigate Sentry issues on boxd](sentry-fixer/README.md) shows how to wake a customer-owned listener, reproduce a production error and verify a draft fix.
+
+## Run OpenCode with Beachside
 
 Each example has a recipe page on the docs site: [Review pull requests with Pi](https://beachside.run/docs/recipes/pr-review/) ([source](pr-review/README.md)), [Trace a Pi run](https://beachside.run/docs/recipes/pi-tracing/) ([source](pi-tracing/README.md)) and [Run OpenCode in a sandbox](https://beachside.run/docs/recipes/opencode/), which covers the two applications below.
 
