@@ -148,7 +148,7 @@ test("the prompt asks for one comment-only review", () => {
   const prompt = reviewPrompt(target);
 
   expect(prompt).toContain(
-    'gh api --hostname "$GH_HOST" --method POST repos/beachside-compute/beachside/pulls/271/reviews --input /tmp/review.json',
+    'gh api --hostname "$GH_HOST" --method POST repos/beachside-compute/beachside/pulls/271/reviews --input /tmp/review.json --jq .id',
   );
   expect(prompt).toContain("exactly ONE review");
   expect(prompt).toContain("never a test, probe");
