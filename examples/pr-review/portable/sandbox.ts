@@ -103,7 +103,7 @@ When there are no findings, use an empty comments array. Do not include credenti
 
 export const configure = `const fs = require("node:fs");
 const model = process.env.REVIEW_MODEL;
-const effort = Number(process.env.GITHUB_RUN_ATTEMPT) > 1 ? "none" : "low";
+const effort = process.env.REVIEW_OUTPUT_LIMIT_RETRY === "true" ? "none" : "low";
 fs.mkdirSync(".pi/agent", { recursive: true });
 fs.writeFileSync(".pi/agent/models.json", JSON.stringify({ providers: { review: {
   api: "openai-completions", baseUrl: process.env.OPENROUTER_BASE_URL, apiKey: "$OPENROUTER_API_KEY",
@@ -174,7 +174,7 @@ export async function draft(box: Box, broker: Broker, target: Target, signal: Ab
 
     await exec(box, ["node", "-e", configure], signal, {
       REVIEW_MODEL: target.model,
-      GITHUB_RUN_ATTEMPT: target.attempt,
+      REVIEW_OUTPUT_LIMIT_RETRY: String(target.recoverOutputLimit),
       OPENROUTER_BASE_URL,
     });
 

@@ -94,14 +94,16 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
   try {
     const flash = "deepseek/deepseek-v4.1-flash-1017";
 
-    for (const [id, integration, prefix, model, purpose, effort, attempt] of [
+    for (const [id, integration, prefix, model, purpose, effort, attempt, optIn] of [
       ["kilo", "", "KILO", flash, "review"],
       ["kilo", "kilo-gateway", "KILO_GATEWAY", flash, "review"],
       ["openrouter", "", "OPENROUTER", flash, "review", "low", "1"],
-      ["openrouter", "", "OPENROUTER", flash, "review", "none", "2"],
+      ["openrouter", "", "OPENROUTER", flash, "review", "low", "2"],
+      ["openrouter", "", "OPENROUTER", flash, "review", "low", "1", "true"],
+      ["openrouter", "", "OPENROUTER", flash, "review", "none", "2", "true"],
       ["openrouter", "team-router", "OPENROUTER", flash, "review", "low"],
-      ["openrouter", "", "OPENROUTER", "custom/reviewer", "review", undefined, "2"],
-      ["openrouter", "", "OPENROUTER", flash, "changelog", undefined, "2"],
+      ["openrouter", "", "OPENROUTER", "custom/reviewer", "review", undefined, "2", "true"],
+      ["openrouter", "", "OPENROUTER", flash, "changelog", undefined, "2", "true"],
     ] as const) {
       const base = `https://broker.example/gateway/${integration || id}${id === "openrouter" ? "/v1" : ""}`;
       const path = join(dir, `${id}-${prefix}`, "models.json");
@@ -112,6 +114,7 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
           REVIEW_GATEWAY_INTEGRATION: integration,
           REVIEW_MODEL: model,
           GITHUB_RUN_ATTEMPT: attempt,
+          REVIEW_OUTPUT_LIMIT_RETRY: optIn,
         }),
         path,
         purpose,
@@ -243,6 +246,15 @@ test("a review runs Pi in the clone and fails when Pi fails", async () => {
     ]);
 
     await expect(review(broken.box, target, gateway, signal)).rejects.toThrow("Pi exited with 1");
+    const notice = expect.stringContaining("::error title=Pi output limit::");
+    expect(quiet[0]).not.toHaveBeenCalledWith(notice);
+
+    const limited = fakeBox([
+      [isPi, output(1, "", "Response was truncated: the model reached its output token limit.\n")],
+    ]);
+
+    await expect(review(limited.box, target, gateway, signal)).rejects.toThrow("Pi exited with 1");
+    expect(quiet[0]).toHaveBeenCalledWith(notice);
   } finally {
     for (const spy of quiet) spy.mockRestore();
   }

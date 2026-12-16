@@ -37,7 +37,8 @@ export function selectGateway(env: Record<string, string | undefined>) {
     integration,
     prefixes,
     model: env.REVIEW_MODEL?.trim() || DEFAULT_MODEL,
-    rerun: Number.isSafeInteger(attempt) && attempt > 1,
+    recoverOutputLimit:
+      env.REVIEW_OUTPUT_LIMIT_RETRY === "true" && Number.isSafeInteger(attempt) && attempt > 1,
   };
 }
 
@@ -72,7 +73,7 @@ export function modelsScript(
               purpose === "review" &&
               gateway.id === "openrouter" &&
               gateway.model === DEEPSEEK_FLASH
-                ? { reasoning: { effort: gateway.rerun ? "none" : "low" } }
+                ? { reasoning: { effort: gateway.recoverOutputLimit ? "none" : "low" } }
                 : undefined,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             compat: {

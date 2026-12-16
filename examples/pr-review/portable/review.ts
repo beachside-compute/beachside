@@ -32,6 +32,7 @@ const settings = z.object({
     .string()
     .regex(/^[1-9]\d*$/)
     .default("1"),
+  REVIEW_OUTPUT_LIMIT_RETRY: z.enum(["true", "false"]).default("false"),
   REVIEW_GITHUB: integration,
   REVIEW_OPENROUTER: integration,
   REVIEW_LOGIN: z.string().regex(/^[\w-]+(\[bot\])?$/),
@@ -59,7 +60,8 @@ export function targetFor(payload: string, env: NodeJS.ProcessEnv) {
     openrouter: config.REVIEW_OPENROUTER,
     login: config.REVIEW_LOGIN,
     model: config.REVIEW_MODEL,
-    attempt: config.GITHUB_RUN_ATTEMPT,
+    recoverOutputLimit:
+      config.REVIEW_OUTPUT_LIMIT_RETRY === "true" && config.GITHUB_RUN_ATTEMPT !== "1",
   };
 
   return eligible(target, pr) ? target : null;
