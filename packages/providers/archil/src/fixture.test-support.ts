@@ -671,6 +671,7 @@ export function archilFixture(options: { plan?: "free" | "developer" } = {}) {
   const findProcess = (sandbox: string, id: string) => sandboxes.get(sandbox)?.processes.get(id);
 
   const server = Bun.serve<SocketData>({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(request, bun) {
       const url = new URL(request.url);

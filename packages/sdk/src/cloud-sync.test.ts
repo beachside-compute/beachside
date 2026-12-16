@@ -595,10 +595,9 @@ test("a refused token fails at once, with no retries", async () => {
   await client.close();
 });
 
-test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect applied, retryable false, and reference", async () => {
+test("post-provider Cloud write failure preserves the created sandbox for recovery", async () => {
   const client = await connect();
 
-  // 1. Create succeeded at provider, confirm PUT failed.
   failing = "confirm";
   const createErr = await refusal(client.sandboxes.create({ ...base, name: "confirm-fail" }));
 
@@ -615,8 +614,11 @@ test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect ap
   expect(diagnosticContext(createErr).recoveryAvailable).toBe(true);
   expect((await client.recover(createErr.reference!)).reference.kind).toBe("create");
 
-  // 2. Suspend succeeded at provider, suspend PUT failed.
-  failing = "none";
+  await client.close();
+});
+
+test("post-provider Cloud write failures preserve applied suspend, resume and destroy outcomes", async () => {
+  const client = await connect();
   const box = await client.sandboxes.create({ ...base, name: "lifecycle-fail" });
   failing = "suspend";
   const suspendErr = await refusal(box.suspend());
@@ -633,7 +635,7 @@ test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect ap
   expect(diagnosticContext(suspendErr).recoveryAvailable).toBe(true);
   expect((await client.recover(suspendErr.reference!)).reference.kind).toBe("sandbox_suspend");
 
-  // 3. Resume succeeded at provider, resume PUT failed (after successful suspend).
+  // Let Cloud observe a successful suspend before testing the failed resume write.
   failing = "none";
   await box.suspend();
   failing = "resume";
@@ -650,7 +652,6 @@ test("post-provider Cloud write failures throw CLOUD_WRITE_FAILED with effect ap
   expect(diagnosticContext(resumeErr).recoveryAvailable).toBe(true);
   expect((await client.recover(resumeErr.reference!)).reference.kind).toBe("sandbox_resume");
 
-  // 4. Destroy succeeded at provider, DELETE failed.
   failing = "delete";
   log = [];
   const destroyErr = await refusal(box.destroy());
