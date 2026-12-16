@@ -34,6 +34,7 @@ const option = (value: string, description: string) => ({
 const toggle = (description: string) => ({ type: "boolean" as const, description });
 
 export const inboxFlags = {
+  storage: toggle("Check storage across active inboxes when listing"),
   days: option("count", "Activity over 1 (default), 7 or 30 days"),
   source: option("kind", "Create a custom, github or sentry source"),
   "event-name": option("name", "Custom event name such as build.failed"),
@@ -73,7 +74,7 @@ export const inboxFlags = {
 type Authorization = { apply?: string; secret: boolean };
 
 export type Command =
-  | { action: "list" }
+  | { action: "list"; storage: boolean }
   | { action: "activity"; name: string; days: 1 | 7 | 30 }
   | {
       action: "inspect";
@@ -118,11 +119,11 @@ export function parseInbox(
   };
 
   if (op === "list") {
-    only();
+    only("storage");
 
     if (target !== undefined) throw usage("List takes no inbox name");
 
-    return { action: op };
+    return { action: op, storage: flags.bool("storage") };
   }
 
   if (op === "claim" || op === "ack") {

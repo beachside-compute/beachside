@@ -149,12 +149,15 @@ Reuse a label to verify a replacement before switching. Duplicates can arrive du
 beachside inbox test build-alerts --json
 beachside inbox inspect build-alerts --event "$EVENT_ID" --json
 beachside inbox activity build-alerts --days 7 --json
+beachside inbox list --storage --json
 beachside inbox replay build-alerts --target "$TARGET_ID" --event "$EVENT_ID" --json
 ```
 
 For a custom source, review the generated sample and apply with the source credential. This sends a real event, can trigger readers and consumes one event credit. Use the provider's controls for GitHub or Sentry. The latest 25 receipts are shown by default. Page back with `--before` and the returned `nextBefore`. Each receipt includes its latest 25 delivery attempts. For older attempts, use `--event <id> --attempt-before <nextAttemptBefore>`. Repeated message IDs show retries. An interrupted dispatch can have an unconfirmed outcome. An owner can explicitly request retained fields with `--event <id> --data --json`. Replay preserves the event ID and original expiry and spends a separate replay allowance.
 
 Owners and developers can use `activity` for the last day (default), seven days or 30 days. Check `data.status` before using the counters. A `ready` response lists completed five-minute windows grouped by UTC hour for one day or by UTC day for longer ranges. The first and last groups can be partial. Missing windows can mean a quiet inbox or delayed reporting. Poll, Push and claim counts include repeat reads. Webhook results include replays and retries. `disabled` and `unavailable` indicate that reporting is off or the data could not be retrieved. Use `inspect` for individual receipts.
+
+Use `list --storage` for a one-time storage check. It can wake idle inboxes. Ordinary `list` leaves them asleep. The report covers active inboxes and includes the retained count, bytes of event data and physical SQLite bytes. A warning names the limit at or above 70% or 90%. If any inbox is missing, `data.storage.totals` is null. Inspect `data.storage.samples` for the IDs that reported. Allow for events awaiting cleanup.
 
 Check `list` for shared usage, reserved credits, reset date and projected exhaustion including reserve. Reporting can lag by five minutes. Check `inspect` for retained count, bytes, pending jobs and gaps. On deployments that report intake limits, `stats.pending` counts queued deliveries. Entries in `refusals` count authenticated attempts declined by the inbox in the past day, including repeated attempts. Each reason has first and last times in Unix milliseconds. Check the original sender's delivery log and resend missing events with their original identities. Only stored events can be replayed. Edge throttles and invalid signatures are outside these counts.
 

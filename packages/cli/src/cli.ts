@@ -1040,6 +1040,7 @@ export const commands: readonly CommandSpec[] = [
     remoteExit: false,
     examples: [
       "beachside inbox list --json",
+      "beachside inbox list --storage --json",
       "beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json",
       "beachside inbox inspect build-alerts --json",
       "beachside inbox activity build-alerts --days 7 --json",

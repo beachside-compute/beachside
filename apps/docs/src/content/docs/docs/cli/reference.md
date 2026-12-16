@@ -829,6 +829,7 @@ beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|d
 
 | Flag                          | Description                                                                                 |
 | ----------------------------- | ------------------------------------------------------------------------------------------- |
+| `--storage`                   | Check storage across active inboxes when listing                                            |
 | `--days <count>`              | Activity over 1 (default), 7 or 30 days                                                     |
 | `--source <kind>`             | Create a custom, github or sentry source                                                    |
 | `--event-name <name>`         | Custom event name such as build.failed                                                      |
@@ -857,6 +858,7 @@ Examples:
 
 ```sh
 beachside inbox list --json
+beachside inbox list --storage --json
 beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json
 beachside inbox inspect build-alerts --json
 beachside inbox activity build-alerts --days 7 --json

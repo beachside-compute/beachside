@@ -182,7 +182,26 @@ const row = z.object({
   updatedAt: stamp,
 });
 
+const footprint = z.object({ retained: num, bytes: num, physicalBytes: num });
+
+const storageReport = z.object({
+  checkedAt: millis,
+  active: num,
+  totals: footprint.nullable(),
+  samples: z
+    .array(
+      footprint.extend({
+        inboxId: id,
+        warning: z
+          .object({ limit: z.enum(["events", "data", "disk"]), threshold: z.enum(["70%", "90%"]) })
+          .nullable(),
+      }),
+    )
+    .max(50),
+});
+
 export const list = z.object({
+  storage: storageReport.optional(),
   orgId: z.string(),
   plan,
   limits,

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { parseBody, cloudUrl } from "./cloud-http";
 import type { Flags } from "./commands";
 import { activity, claimResult, event, eventType, list, readerKey } from "./inbox-contract";
-import type { Inbox } from "./inbox-contract";
+import type { Inbox, Overview } from "./inbox-contract";
 import { parseInbox } from "./inbox-flags";
 import type { Command } from "./inbox-flags";
 import { inspect, malformed, operator, read, submit, unknown } from "./inbox-http";
@@ -11,8 +11,56 @@ import { write } from "./inbox-write";
 import { CliError, registerSecret, usage } from "./output";
 import type { Session } from "./session";
 
-async function overview(auth: Operator) {
-  const result = await read(auth, "", list);
+type Storage = NonNullable<Overview["storage"]>;
+
+function storageLine({ retained, bytes, physicalBytes }: NonNullable<Storage["totals"]>) {
+  return `${retained} retained · ${bytes} bytes of event data · ${physicalBytes} bytes on disk`;
+}
+
+function validateStorage(result: Overview, requested: boolean) {
+  const { storage, inboxes } = result;
+
+  if (!requested) {
+    if (storage) throw malformed();
+
+    return;
+  }
+
+  if (!storage)
+    throw new CliError("UNAVAILABLE", "This Cloud deployment did not return inbox storage");
+
+  const active = new Set(
+    inboxes.filter((item) => item.state === "active").map((item) => item.inboxId),
+  );
+
+  if (storage.active !== active.size) throw malformed();
+
+  let retained = 0,
+    bytes = 0,
+    physicalBytes = 0;
+
+  for (const sample of storage.samples) {
+    if (!active.delete(sample.inboxId)) throw malformed();
+    retained += sample.retained;
+    bytes += sample.bytes;
+    physicalBytes += sample.physicalBytes;
+  }
+
+  const { totals } = storage;
+
+  if (active.size) {
+    if (totals !== null) throw malformed();
+  } else if (
+    !totals ||
+    totals.retained !== retained ||
+    totals.bytes !== bytes ||
+    totals.physicalBytes !== physicalBytes
+  )
+    throw malformed();
+}
+
+async function overview(auth: Operator, requested: boolean) {
+  const result = await read(auth, requested ? "?storage=1" : "", list);
   const { usage: pool, limits, inboxes } = result;
 
   if (
@@ -24,6 +72,8 @@ async function overview(auth: Operator) {
     new Set(inboxes.map((row) => row.name)).size !== inboxes.length
   )
     throw malformed();
+
+  validateStorage(result, requested);
 
   const lines = [
     auth.org + " · " + result.plan + " · " + inboxes.length + "/" + limits.slots + " inboxes",
@@ -52,7 +102,35 @@ async function overview(auth: Operator) {
       "Projected exhaustion including reserve · " + new Date(pool.projectedAt).toISOString(),
     );
 
-  for (const row of inboxes)
+  const { storage } = result;
+
+  if (storage) {
+    lines.push(
+      "Storage checked " +
+        new Date(storage.checkedAt).toISOString() +
+        " · " +
+        storage.samples.length +
+        "/" +
+        storage.active +
+        " active inboxes reported",
+    );
+    lines.push(
+      storage.totals ? storageLine(storage.totals) : "Partial storage report · total unavailable",
+    );
+  }
+
+  for (const row of inboxes) {
+    const sample = storage?.samples.find((item) => item.inboxId === row.inboxId);
+    const warning = sample?.warning;
+
+    const detail = sample
+      ? " · " +
+        storageLine(sample) +
+        (warning ? " · " + warning.limit + " at or above " + warning.threshold : "")
+      : storage && row.state === "active"
+        ? " · storage unavailable"
+        : "";
+
     lines.push(
       row.name +
         "  " +
@@ -60,8 +138,11 @@ async function overview(auth: Operator) {
         "  " +
         row.inboxId +
         "  " +
-        (row.usage?.accepted ?? "awaiting usage report"),
+        (row.usage?.accepted ?? "awaiting usage report") +
+        detail,
     );
+  }
+
   auth.session.ctx.out.success({ org: auth.org, ...result }, lines.join("\n"));
 
   return 0;
@@ -384,7 +465,7 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
   if ("inboxId" in cmd) return reader(session, cmd);
   const auth = await operator(session, cmd.action !== "write");
 
-  if (cmd.action === "list") return overview(auth);
+  if (cmd.action === "list") return overview(auth, cmd.storage);
 
   if (cmd.action === "inspect") return show(auth, cmd);
 

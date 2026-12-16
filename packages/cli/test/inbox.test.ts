@@ -405,6 +405,65 @@ const create = [
 const connect = ["connect", name, "--label", "dispatch", "--url-env", "CALLBACK"];
 const callback = { env: { CALLBACK: privateUrl } };
 
+test("organization storage is opt-in and cannot present partial readings as a full total", async () => {
+  const totals = { retained: 7000, bytes: 500000, physicalBytes: 1000000 };
+
+  const sample = {
+    inboxId,
+    ...totals,
+    warning: { limit: "events", threshold: "70%" },
+    extra: hidden,
+  };
+
+  const report = { checkedAt: 1, active: 1, totals, samples: [sample] };
+
+  type Snapshot = Omit<typeof report, "totals"> & { totals: typeof totals | null };
+
+  let storage: Snapshot | undefined = report;
+  const row = { inboxId, name, state: "active", updatedAt: time, usage: null };
+  override = (req) => {
+    const url = new URL(req.url);
+
+    if (url.pathname === root && url.search === "?storage=1")
+      return response({ orgId: org.id, plan: "free", limits, usage, storage, inboxes: [row] });
+
+    return undefined;
+  };
+
+  const ordinary = await cli(["list"]);
+  expect(ordinary.data).not.toHaveProperty("storage");
+  expect(calls).not.toContain("GET " + root + "?storage=1");
+  role = "developer";
+  const args = ["list", "--storage"];
+  const full = await cli(args);
+  expect(full.data.storage).toMatchObject({
+    totals,
+    samples: [{ inboxId, warning: sample.warning }],
+  });
+  expect(calls.at(-1)).toBe("GET " + root + "?storage=1");
+  const human = await invoke(args, { human: true });
+  expect(human.stdout).toContain("events at or above 70%");
+  expect(human.stdout).toContain("1000000 bytes on disk");
+  storage = { ...report, totals: null, samples: [] };
+  const partial = await invoke(args, { human: true });
+  expect(partial.stdout).toContain("0/1 active inboxes reported");
+  expect(partial.stdout).toContain("total unavailable");
+  expect(partial.stdout).toContain("storage unavailable");
+
+  for (const invalid of [
+    undefined,
+    { ...report, active: 2 },
+    { ...report, totals: null },
+    { ...report, totals: { ...totals, bytes: 0 } },
+    { ...report, samples: [] },
+    { ...report, samples: [sample, sample] },
+    { ...report, samples: [{ ...sample, inboxId: crypto.randomUUID() }] },
+  ]) {
+    storage = invalid;
+    expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  }
+});
+
 test("list and inspect expose scoped usage, MCP subscription details and redacted receipts", async () => {
   const summary = await cli(["list"]);
   expect(summary.data).toMatchObject({
@@ -608,6 +667,7 @@ test("invalid commands refuse before contact, including secrets on the preview p
     ["rotate", name, "--apply", "wrong"],
     ["list", name],
     ["list", "--days", "7"],
+    ["inspect", name, "--storage"],
     ["activity", name, "--days", "2"],
     ["activity", name, "--days", "07"],
     ["activity", name, "--apply", "bad"],
