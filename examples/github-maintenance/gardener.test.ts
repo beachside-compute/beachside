@@ -60,7 +60,10 @@ function fixture(
 
   const paths = [
     path,
-    ...Array.from({ length: options.extraFiles ?? 0 }, (_, i) => `tests/z${i}.test.ts`),
+    ...Array.from(
+      { length: options.extraFiles ?? 0 },
+      (_, i) => `tests/z${String(i).padStart(2, "0")}.test.ts`,
+    ),
   ];
 
   const inspected: string[] = [];
@@ -90,7 +93,7 @@ function fixture(
           .parse(payload);
 
         edits.push(...change.tree.map((item) => item.path));
-        expect(edits).toEqual(paths.slice(0, edits.length));
+        expect(edits.every((candidate) => paths.includes(candidate))).toBe(true);
         content = change.tree[0].content;
 
         return Response.json({ sha: after }, { status: 201 });
@@ -224,7 +227,7 @@ function fixture(
   };
 
   return {
-    run: (config = env) => garden(config, transport, 0),
+    run: (config = env, day = 0) => garden(config, transport, day),
     writes,
     edits,
     inspected,
@@ -255,7 +258,7 @@ test("an automation footer leaves the verified proposal and the next run's dupli
   expect(api.writes.filter((path) => path === "/pulls")).toHaveLength(1);
 });
 
-test("an uncertain removal never creates a branch", async () => {
+test("only unambiguous top-level removals become candidates", async () => {
   for (const source of [
     imports + skipped,
     imports + kept + skipped.replace('"abc"', '"def"'),
@@ -263,19 +266,42 @@ test("an uncertain removal never creates a branch", async () => {
     imports.replace("node:test", "./local") + kept + skipped,
     imports + kept + skipped.replace("test.skip", "test"),
     imports + kept + skipped.replace("old", "flaky case #27"),
-    imports + kept + "const n = 1\n" + skipped + "(function run(){})()\n",
     imports + kept + skipped + 'test.only("focus", () => {});\n',
     imports + kept + skipped + "const broken = ;",
     `const example = \x60\n${expired}\x60;\n`,
+    `function keep() {\n  ${expired}  return true;\n}\n`,
     "// TODO: ask about #37\n",
   ]) {
+    expect(await candidates(path, source, async () => true)).toEqual([]);
     const api = fixture(source);
     expect((await api.run()).status).toBe("quiet");
     expect(api.writes).toEqual([]);
   }
 
+  expect(await candidates(path, expired, async () => false)).toEqual([]);
   const behind = fixture(expired + "export const x=1;", { unmerged: true });
   expect((await behind.run()).status).toBe("quiet");
+});
+
+test("reject a deletion that would join the surrounding statements", async () => {
+  const source = imports + kept + "const n = 1\n" + skipped + "(function run(){})()\n";
+  const edits = await candidates(path, source, async () => true);
+  expect(edits).toHaveLength(1);
+  expect(remove(source, edits)).toBeUndefined();
+  const api = fixture(source);
+  expect((await api.run()).status).toBe("quiet");
+  expect(api.writes).toEqual([]);
+});
+
+test("link each removal to its evidence and preserve surrounding bytes and line endings", async () => {
+  const suffix = "export const flag = true;\n";
+  const text = (imports + kept + skipped + expired + suffix).replaceAll("\n", "\r\n");
+  const edits = await candidates(path, text, async (number) => number === 37);
+  expect(edits).toMatchObject([
+    { line: 4, evidence: { retained: 3 } },
+    { line: 5, evidence: { merged: 37 } },
+  ]);
+  expect(remove(text, edits)).toBe((imports + kept + suffix).replaceAll("\n", "\r\n"));
 });
 
 test("missing acknowledgement with no readback and orphaned branches stop without destructive recovery", async () => {
@@ -330,6 +356,12 @@ test("skip missing merge evidence, but propagate access and service errors", asy
   }
 });
 
+test("advance the next day by 24 files and wrap at the end of the tree", async () => {
+  const api = fixture(input, { extraFiles: 25 });
+  expect((await api.run(env, 1)).status).toBe("verified");
+  expect(api.edits).toEqual(["tests/z23.test.ts", "tests/z24.test.ts", path]);
+});
+
 test("stop at four distinct PR lookups, three edited files and five deletions", async () => {
   const notes = Array.from({ length: 6 }, (_, i) => expired.replace("#37", "#" + (i + 1))).join("");
   const lookups = fixture(notes);
@@ -338,14 +370,7 @@ test("stop at four distinct PR lookups, three edited files and five deletions", 
   expect(lookups.content()).toBe(notes.split("\n").slice(4).join("\n"));
   const files = fixture(input, { extraFiles: 4 });
   expect((await files.run()).status).toBe("verified");
-  expect(files.edits).toHaveLength(3);
+  expect(files.edits).toEqual([path, "tests/z00.test.ts", "tests/z01.test.ts"]);
   expect(files.body().match(/^- \[/gm)).toHaveLength(5);
   expect(files.inspected).toEqual(["/pulls/37"]);
-});
-
-test("preserve surrounding bytes and line endings", async () => {
-  const text = (imports + kept + skipped).replaceAll("\n", "\r\n");
-  expect(remove(text, await candidates(path, text, async () => false))).toBe(
-    (imports + kept).replaceAll("\n", "\r\n"),
-  );
 });
