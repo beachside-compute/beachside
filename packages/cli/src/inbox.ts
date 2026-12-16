@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { fetchMe, signedIn, signInHint } from "./cloud-auth";
-import { callCloud, parseBody } from "./cloud-http";
+import { callCloud, parseBody, transientCloudError } from "./cloud-http";
 import type { Flags } from "./commands";
 import { CliError, usage } from "./output";
 import type { Session } from "./session";
@@ -63,7 +63,7 @@ const inbox = z.object({
     .array(z.object({ name: alias, targetId: hex, revision: number, url: preview }))
     .max(8)
     .optional(),
-  endpoint: z.url().optional(),
+  endpoint: z.string().optional(),
   events: z.array(receipt).max(25),
 });
 
@@ -123,9 +123,10 @@ function failure(status: number) {
   if (status === 422)
     return new CliError("FORBIDDEN", "The receiver did not prove control", inspect);
 
-  if (status === 429) return new CliError("RATE_LIMIT", "Cloud rate limited the request");
-
-  return new CliError("UNAVAILABLE", `Cloud could not verify the inbox (HTTP ${status})`);
+  return (
+    transientCloudError(status) ??
+    new CliError("UNAVAILABLE", `Cloud could not verify the inbox (HTTP ${status})`)
+  );
 }
 
 export async function inboxCommand(session: Session, flags: Flags): Promise<number> {
@@ -156,6 +157,15 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
   const parsed = await parseBody(res, inbox);
 
   if (
+    !parsed.success &&
+    parsed.error.issues.some((issue) => issue.path[0] === "targets" && issue.path.at(-1) === "url")
+  )
+    throw new CliError(
+      "UNAVAILABLE",
+      "The pilot only supports approved HTTPS boxd previews on port 3000 at /events",
+    );
+
+  if (
     !parsed.success ||
     parsed.data.orgId !== org.id ||
     (event && (parsed.data.events.length !== 1 || parsed.data.events[0]?.id !== event))
@@ -163,13 +173,12 @@ export async function inboxCommand(session: Session, flags: Flags): Promise<numb
     throw new CliError("UNAVAILABLE", "Cloud did not confirm this org and inbox receipt");
   const view = parsed.data;
 
-  if (view.endpoint) {
-    const endpoint = new URL(view.endpoint);
+  if (view.endpoint !== undefined) {
+    const prefix = `${url}/api/hooks/sentry/`;
 
     if (
-      endpoint.origin !== url ||
-      endpoint.href !== url + endpoint.pathname ||
-      !/^\/api\/hooks\/sentry\/[0-9a-f-]{36}$/.test(endpoint.pathname)
+      !view.endpoint.startsWith(prefix) ||
+      !z.uuid().safeParse(view.endpoint.slice(prefix.length)).success
     )
       throw new CliError("UNAVAILABLE", "Cloud returned an unexpected source URL");
   }

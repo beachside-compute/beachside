@@ -10,7 +10,14 @@ import {
 import { z } from "zod";
 import { resolveEnvReferences, type CloudConfig } from "./config";
 import { cloudError } from "./cloud-store";
-import { callCloud, cloudOrigin, cloudUrl, parseBody, userAgent } from "./cloud-http";
+import {
+  callCloud,
+  cloudOrigin,
+  cloudUrl,
+  parseBody,
+  transientCloudError,
+  userAgent,
+} from "./cloud-http";
 import { CliError, registerSecret } from "./output";
 import type { Session } from "./session";
 
@@ -491,6 +498,9 @@ export async function fetchMe(session: Session, url: string, token: string): Pro
       signInHint,
     );
 
+  const transient = transientCloudError(response.status);
+
+  if (transient) throw transient;
   const body = await parseBody(response, Me);
 
   if (!response.ok || !body.success)

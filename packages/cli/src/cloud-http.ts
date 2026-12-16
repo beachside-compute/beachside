@@ -81,6 +81,21 @@ export async function callCloud(
   }
 }
 
+/** Only for reads or a known rejection. A lost mutation acknowledgement stays unknown. */
+export function transientCloudError(status: number) {
+  if (status !== 429 && status !== 408 && status < 500) return;
+
+  return new CliError(
+    status === 429 ? "RATE_LIMIT" : "UNAVAILABLE",
+    status === 429 ? "Cloud rate limited the request" : `Cloud is unavailable (HTTP ${status})`,
+    "wait and try again",
+    undefined,
+    "rejected",
+    undefined,
+    true,
+  );
+}
+
 /** The response body checked against `schema`; a body that is not JSON fails the check. */
 export async function parseBody<T>(response: Response, schema: z.ZodType<T>) {
   return schema.safeParse(await response.json().catch(() => undefined));

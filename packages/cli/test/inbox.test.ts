@@ -55,7 +55,8 @@ const path = `/api/orgs/${org.id}/inboxes/sentry`;
 let dir: string;
 let server: ReturnType<typeof Bun.serve>;
 let role: string;
-let view: typeof initial;
+let view: typeof initial & { endpoint?: string };
+let failedRead: { path: string; status: number } | undefined;
 const post = z.looseObject({ action: z.string() });
 let posts: Array<z.infer<typeof post>>;
 let response: (action: string) => Response;
@@ -69,6 +70,7 @@ beforeEach(async () => {
   view = structuredClone(initial);
   posts = [];
   requests = [];
+  failedRead = undefined;
   response = (action) =>
     Response.json(
       { orgId: org.id, inbox: id, action, operationId, raw: hidden },
@@ -83,6 +85,9 @@ beforeEach(async () => {
 
       if (request.headers.get("authorization") !== "Bearer " + token)
         return new Response(null, { status: 401 });
+
+      if (request.method === "GET" && failedRead?.path === url.pathname)
+        return new Response(null, { status: failedRead.status });
 
       if (url.pathname === "/api/me")
         return Response.json({ user: { ...user, id: actor }, orgs: [{ ...org, role }] });
@@ -127,7 +132,7 @@ async function cli(
   for (const value of [hidden, user.email, token])
     expect(result.stdout + result.stderr).not.toContain(value);
 
-  return JSON.parse(result.stdout);
+  return { ...JSON.parse(result.stdout), exit: result.code };
 }
 
 test("inspection scopes the receipt and reports unknown investigation outcome separately", async () => {
@@ -142,6 +147,50 @@ test("inspection scopes the receipt and reports unknown investigation outcome se
   expect((await cli("inspect", ["--event", "b".repeat(64)])).error.code).toBe("UNAVAILABLE");
   view.orgId = "elsewhere";
   expect((await cli("inspect")).error.code).toBe("UNAVAILABLE");
+});
+
+test("only the exact Cloud hook and an approved pilot receiver can be shown", async () => {
+  const hook = `/api/hooks/sentry/${crypto.randomUUID()}`;
+  view.endpoint = server.url.origin + hook;
+  expect((await cli("inspect")).data.endpoint).toBe(view.endpoint);
+
+  for (const endpoint of [
+    "https://foreign.example" + hook,
+    server.url.origin + "/other" + hook,
+    server.url.origin + hook + "?secret=" + hidden,
+    server.url.origin + "/api/hooks/sentry/" + "-".repeat(36),
+  ]) {
+    view.endpoint = endpoint;
+    expect((await cli("inspect")).error.code).toBe("UNAVAILABLE");
+  }
+
+  delete view.endpoint;
+  view.targets[0]!.url = "https://unknown.example/events";
+  const invalid = await cli("redirect", ["--destination", target.name]);
+  expect(invalid.error).toMatchObject({
+    code: "UNAVAILABLE",
+    message: expect.stringContaining("boxd"),
+  });
+  expect(posts).toHaveLength(0);
+});
+
+test("a rate limit or unavailable read rejects before any effect and exits 7", async () => {
+  for (const route of ["/api/me", path]) {
+    for (const status of [429, 503, 408]) {
+      failedRead = { path: route, status };
+      const result = await cli("inspect");
+      expect(result).toMatchObject({
+        exit: 7,
+        error: {
+          code: status === 429 ? "RATE_LIMIT" : "UNAVAILABLE",
+          outcome: "rejected",
+          retryable: true,
+        },
+      });
+    }
+  }
+
+  expect(posts).toHaveLength(0);
 });
 
 test("an owner preview is bound to the person, version and exact staged receiver", async () => {
@@ -251,6 +300,10 @@ test("replay never auto-retries a changed or uncertain receipt", async () => {
       );
     const result = await cli("replay", apply);
     expect(result.error.code).toBe(code);
+
+    expect(result.error.retryable).toBe(status === 429);
+
+    if (status === 429) expect(result.exit).toBe(7);
 
     if (code === "OUTCOME_UNKNOWN") expect(result.error.outcome).toBe("unknown");
     expect(posts).toHaveLength(count + 1);
