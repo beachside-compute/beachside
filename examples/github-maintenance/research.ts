@@ -34,26 +34,22 @@ function overlap(keys: string[], text: string) {
   return keys.filter((key) => words.has(key)).length;
 }
 
-function references(source: string, number: number, web: string, limit = 5) {
-  const refs = new Set<number>();
-
-  for (const match of source.matchAll(/(?:^|[\s(])#([1-9]\d{0,8})\b/g)) {
-    const id = Number(match[1]);
-
-    if (id !== number) refs.add(id);
-
-    if (refs.size === limit) break;
-  }
+function* localReferences(source: string, web: string) {
+  for (const match of source.matchAll(/(?:^|[\s(])#([1-9]\d{0,8})\b/g)) yield Number(match[1]);
 
   for (const match of source.matchAll(
     /https:\/\/github\.com\/[\w-]+\/[\w.-]+\/(?:issues|pull)\/([1-9]\d{0,8})\b/g,
   )) {
-    if (refs.size >= limit) break;
+    if (match[0].startsWith(web + "/")) yield Number(match[1]);
+  }
+}
 
-    if (match[0].startsWith(web + "/") && Number(match[1]) !== number) refs.add(Number(match[1]));
+function mentionsIssue(source: string, number: number, web: string) {
+  for (const id of localReferences(source, web)) {
+    if (id === number) return true;
   }
 
-  return refs;
+  return false;
 }
 
 async function related(
@@ -63,31 +59,37 @@ async function related(
   source: string,
   hits: Hit[],
 ) {
-  const recent = await github.get(
+  const repositoryUrl = `https://api.github.com${github.api}`;
+
+  const page = await github.get(
     "/issues?state=all&sort=updated&direction=desc&per_page=100",
-    z.array(ticket),
+    z.array(ticket).max(100),
   );
 
-  const refs = references(source, number, github.web);
+  const recent = page.filter((item) => item.repository_url === repositoryUrl);
+  const refs = new Set<number>();
+
+  for (const id of localReferences(source, github.web)) {
+    if (id !== number) refs.add(id);
+
+    if (refs.size === 5) break;
+  }
 
   for (const id of refs) {
     if (recent.some((item) => item.number === id)) continue;
 
     const other = await github.reference(`/issues/${id}`, ticket.extend({ number: z.literal(id) }));
 
-    if (other) recent.push(other);
+    if (other?.repository_url === repositoryUrl) recent.push(other);
   }
 
   const matches = recent
     .flatMap((item) => {
-      if (item.repository_url !== `https://api.github.com${github.api}`)
-        throw new Error("Unexpected repository");
-
       if (item.number === number) return [];
       const direct = refs.has(item.number);
       const score = overlap(keys, item.title);
 
-      const mentions = references(item.body ?? "", item.number, github.web, Infinity).has(number);
+      const mentions = !direct && mentionsIssue(item.body ?? "", number, github.web);
 
       if (!direct && !mentions && score < 2) return [];
       const kind = item.pull_request ? "PR" : "Issue";
@@ -99,7 +101,8 @@ async function related(
           ? "links to this issue"
           : `${score} matching title terms`;
 
-      const state = item.pull_request?.merged_at ? "merged" : item.state;
+      const state =
+        item.state === "closed" && item.pull_request?.merged_at ? "closed, merged" : item.state;
 
       return [
         {
@@ -126,7 +129,9 @@ async function related(
 
     const changes = await github.get(
       `/pulls/${item.number}/files?per_page=100`,
-      z.array(z.object({ filename: z.string(), previous_filename: z.string().optional() })),
+      z
+        .array(z.object({ filename: z.string(), previous_filename: z.string().optional() }))
+        .max(100),
     );
 
     const touched = hits.find((hit) =>
@@ -135,7 +140,9 @@ async function related(
       ),
     );
 
-    lines.push(touched ? `${item.line} Its diff touches \`${touched.path}\`.` : item.line);
+    const scope = changes.length === 100 ? " I checked the first 100 changed files." : "";
+    const evidence = touched ? ` Its diff touches \`${touched.path}\`.` : "";
+    lines.push(item.line + evidence + scope);
   }
 
   return lines;

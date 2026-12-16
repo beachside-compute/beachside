@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { test, expect } from "bun:test";
 import { z } from "zod";
 import { diagnostic, triage } from "./triage";
+import { GitHub, settings } from "./github";
+import { ticket } from "./research";
 import type { Transport } from "./github";
 
 const sha = "a".repeat(40);
@@ -87,12 +89,15 @@ function fixture(
   let scans = 0;
   let reads = 0;
   const issue = structuredClone(current);
+  const inspected: string[] = [];
 
   if (options.alternative) issue.labels = [{ name: "investigate" }];
 
   const transport: Transport = async (url, init) => {
     const path = url.pathname.slice("/repos/acme/web".length);
-    const optionalReference = path === "/issues/8" || path === "/issues/999";
+    const optionalReference = /^\/issues\/\d+$/.test(path) && path !== "/issues/17";
+
+    if (optionalReference) inspected.push(path);
 
     if (!url.href.startsWith(root) || init.redirect !== (optionalReference ? "manual" : "error"))
       throw new Error("Unexpected request origin or redirect policy");
@@ -151,6 +156,8 @@ function fixture(
 
       return Response.json([
         current,
+        { ...current, number: 8, repository_url: "https://api.github.com/repos/other/web" },
+        { ...current, number: 21, repository_url: "https://api.github.com/repos/other/web" },
         {
           ...current,
           number: 18,
@@ -163,12 +170,16 @@ function fixture(
           number: 20,
           title: "Implementation",
           body: "#1 #2 #3 #4 #5 https://github.com/acme/web/issues/17#comment",
-          pull_request: { merged_at: null },
+          state: "closed",
+          pull_request: { merged_at: "2026-12-01T00:00:00Z" },
         },
       ]);
     }
 
-    if (path === "/pulls/20/files") return Response.json([]);
+    if (path === "/pulls/20/files")
+      return Response.json(
+        Array.from({ length: 100 }, (_, index) => ({ filename: "other/" + index })),
+      );
 
     if (path === "/pulls/18/files")
       return Response.json([
@@ -191,7 +202,7 @@ function fixture(
         state: "closed",
       });
 
-    if (path === "/issues/999") return new Response(null, { status: 404 });
+    if (optionalReference) return new Response(null, { status: 404 });
 
     if (path === "/git/commits/" + sha) return Response.json({ sha, tree: { sha: tree } });
 
@@ -216,6 +227,7 @@ function fixture(
 
   return {
     issue,
+    inspected,
     comments,
     writes,
     scans: () => scans,
@@ -234,8 +246,10 @@ test("read back exactly one research comment with code, relevant tickets and an 
   const comment = api.comments[0].body;
 
   for (const evidence of [
-    "/issues/8",
-    "/pull/18",
+    "/issues/8) (closed)",
+    "/pull/18) (open)",
+    "/pull/20) (closed, merged)",
+    "first 100 changed files",
     "Its diff touches `src/session.ts`",
     `/blob/${sha}/src/session.ts#L1`,
     "tests/session.test.ts",
@@ -258,6 +272,7 @@ test("read back exactly one research comment with code, relevant tickets and an 
     "$(do-not-execute)",
     "elsewhere.test",
     "/issues/19",
+    "/issues/21",
     "/issues/999",
   ])
     expect(comment).not.toContain(raw);
@@ -420,4 +435,33 @@ test("an uncertain write needs inspection, never a blind second attempt", async 
     await expect(api.run()).rejects.toThrow();
     expect(api.writes).toEqual(["POST /issues/17/comments"]);
   }
+});
+
+test("only five distinct report references can make additional requests", async () => {
+  const api = fixture();
+  api.issue.body = "#17 #100 #100 #101 #102 #103 #104 #105 https://github.com/acme/web/pull/106";
+  await api.run();
+  expect(api.inspected).toEqual([
+    "/issues/100",
+    "/issues/101",
+    "/issues/102",
+    "/issues/103",
+    "/issues/104",
+  ]);
+});
+
+test("GitHub refusals preserve status and distinguish reads from writes", async () => {
+  const github = await GitHub.open(settings.parse(env), async (url, init) => {
+    if (url.href === root) return Response.json({ ...repo, default_branch: "main" });
+
+    return new Response("private details", { status: init.method === "POST" ? 403 : 429 });
+  });
+
+  await expect(github.get("/issues/17", ticket)).rejects.toMatchObject({
+    status: 429,
+    message: "GitHub read failed (429)",
+  });
+  await expect(
+    github.write("/issues/17/comments", { body: "fixture" }, ticket),
+  ).rejects.toMatchObject({ status: 403, message: "GitHub write failed (403)" });
 });
