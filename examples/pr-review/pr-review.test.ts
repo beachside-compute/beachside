@@ -92,16 +92,41 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
   const dir = await mkdtemp(join(tmpdir(), "pr-review-"));
 
   try {
-    for (const [id, integration, prefix, base] of [
+    for (const [id, integration, prefix, base, model = DEFAULT_MODEL, effort] of [
       ["kilo", "", "KILO", "https://broker.example/gateway/kilo"],
       ["kilo", "kilo-gateway", "KILO_GATEWAY", "https://broker.example/gateway/kilo-gateway"],
-      ["openrouter", "", "OPENROUTER", "https://broker.example/gateway/openrouter/v1"],
-      ["openrouter", "team-router", "OPENROUTER", "https://broker.example/gateway/team-router/v1"],
+      [
+        "openrouter",
+        "",
+        "OPENROUTER",
+        "https://broker.example/gateway/openrouter/v1",
+        DEFAULT_MODEL,
+        "low",
+      ],
+      [
+        "openrouter",
+        "team-router",
+        "OPENROUTER",
+        "https://broker.example/gateway/team-router/v1",
+        DEFAULT_MODEL,
+        "low",
+      ],
+      [
+        "openrouter",
+        "",
+        "OPENROUTER",
+        "https://broker.example/gateway/openrouter/v1",
+        "custom/reviewer",
+      ],
     ] as const) {
       const path = join(dir, `${id}-${prefix}`, "models.json");
 
       const script = modelsScript(
-        selectGateway({ REVIEW_GATEWAY: id, REVIEW_GATEWAY_INTEGRATION: integration }),
+        selectGateway({
+          REVIEW_GATEWAY: id,
+          REVIEW_GATEWAY_INTEGRATION: integration,
+          REVIEW_MODEL: model,
+        }),
         path,
       );
 
@@ -114,7 +139,8 @@ test("the guest writes Pi's models.json from the grant's base URL, never the key
       const provider = config.providers[id];
       expect(provider.baseUrl).toBe(base);
       expect(provider.apiKey).toBe(`$${prefix}_API_KEY`);
-      expect(provider.models[0].id).toBe(DEFAULT_MODEL);
+      expect(provider.models[0]).toMatchObject({ id: model, maxTokens: 8_192 });
+      expect(provider.models[0].samplingParams?.reasoning?.effort).toBe(effort);
       expect(JSON.stringify(config)).not.toContain('"k"');
     }
 

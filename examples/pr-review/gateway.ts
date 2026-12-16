@@ -59,6 +59,11 @@ export function modelsScript(gateway: SelectedGateway, path: string) {
             input: ["text"],
             contextWindow: 128_000,
             maxTokens: 8_192,
+            // Leave room for tool calls and the review within the same output limit.
+            samplingParams:
+              gateway.id === "openrouter" && gateway.model === DEFAULT_MODEL
+                ? { reasoning: { effort: "low" } }
+                : undefined,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             compat: {
               maxTokensField: "max_tokens",
