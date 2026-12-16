@@ -247,7 +247,7 @@ async function hosted(session: Session, repository: string) {
           "inspect this repository's connections and workflow trust again",
         );
 
-      const result = await parseBody(response, etag || supportsCreateFor ? brokerPolicy : policy);
+      const result = await parseBody(response, brokerPolicy);
 
       if (response.status !== 201 || !result.success || !samePolicy(result.data, workflow))
         throw unknownWrite(workflow);

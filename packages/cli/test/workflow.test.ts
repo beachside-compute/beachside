@@ -114,8 +114,8 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function cli(args = ["inspect", "acme/web"], env: Record<string, string> = {}) {
-  const result = await runCli(["workflow", ...args, "--json"], {
+async function invoke(args: string[], env: Record<string, string> = {}) {
+  const result = await runCli(["workflow", ...args], {
     cwd: dir,
     env: {
       HOME: dir,
@@ -131,7 +131,11 @@ async function cli(args = ["inspect", "acme/web"], env: Record<string, string> =
   for (const secret of [token, adminKey, hidden, user.email])
     expect(result.stdout + result.stderr).not.toContain(secret);
 
-  return JSON.parse(result.stdout);
+  return result;
+}
+
+async function cli(args = ["inspect", "acme/web"], env: Record<string, string> = {}) {
+  return JSON.parse((await invoke([...args, "--json"], env)).stdout);
 }
 
 test("inspect uses the selected personal session and projects only usable connection metadata", async () => {
@@ -258,6 +262,24 @@ test("never fall back to a personal org after loss of membership or accept misma
   expect((await cli()).error.code).toBe("FORBIDDEN");
 });
 
+test("inspect prints the selected audience and rejects write flags before reading Cloud", async () => {
+  expect((await cli(["inspect", "acme/web", "--apply", "unused"])).error.code).toBe("USAGE");
+  expect(calls).toEqual([]);
+  const result = await invoke(["inspect", "acme/web"]);
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain(`Audience: ${trust.audience}`);
+  expect(result.stdout).toContain(`${model.id} (openrouter)`);
+});
+
+test("an inactive broker or unmanaged connections stop trust before a write", async () => {
+  reply(`${base}/broker`, { status: "inactive", url: null });
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  reply(`${base}/broker`, { status: "active", url: "https://acme.broker.example" });
+  reply(`${base}/integrations`, { orgId: org.id, managed: false, integrations: [] });
+  expect((await cli(args)).error.code).toBe("FORBIDDEN");
+  expect(writes).toEqual([]);
+});
+
 test("name the missing self-hosted admin setting without reading Cloud", async () => {
   await config({ brokers: { own: { url: server.url.origin } } });
   expect((await cli(["inspect", "acme/web", "--broker", "own"])).error.hint).toContain(
@@ -333,7 +355,7 @@ test("preview and create trust once, then reuse the same integration set in any 
   expect(preview.data.warnings.join(" ")).toContain("no conditional trust");
   expect(preview.data.warnings.join(" ")).toContain("cannot check repository IDs");
   expect(writes).toHaveLength(0);
-  reply(`POST ${base}/workflows`, rule, 201);
+  reply(`POST ${base}/workflows`, preview.data.workflow, 201);
   const apply = [...args, "--apply", preview.data.planId];
 
   expect((await cli(apply)).data.action).toBe("created");
@@ -356,6 +378,58 @@ test("preview and create trust once, then reuse the same integration set in any 
   expect(reused.data.warnings.join(" ")).toContain("omits repository IDs");
   expect(writes).toHaveLength(1);
   expect(conditions).toEqual([null]);
+});
+
+test("a legacy Cloud receipt cannot confirm trust without both matching IDs", async () => {
+  const path = `${base}/workflows`;
+  reply(path, { ...trust, workflows: [] });
+  const { data } = await cli(args);
+  expect(data.warnings.join(" ")).toContain("outcome will be unknown");
+
+  for (const ids of [
+    {},
+    { repositoryId: "314" },
+    { repositoryOwnerId: "27" },
+    { repositoryId: "314", repositoryOwnerId: "99" },
+  ]) {
+    reply(`POST ${path}`, { ...rule, ...ids }, 201);
+    const result = await cli([...args, "--apply", data.planId]);
+    expect(result.error).toMatchObject({ code: "OUTCOME_UNKNOWN", retryable: false });
+    expect(result.error.hint).toContain("workflow inspect acme/web");
+  }
+
+  expect(writes).toHaveLength(4);
+});
+
+test("model-only trust never requests GitHub permissions", async () => {
+  const path = `${base}/workflows`;
+  reply(path, { ...trust, workflows: [] });
+
+  const request = [
+    "trust",
+    "acme/web",
+    "nightly.yml",
+    "--event",
+    "schedule",
+    "--integration",
+    model.id,
+  ];
+
+  const { data } = await cli(request);
+  expect(data.action).toBe("create");
+  expect(data.warnings.join(" ")).not.toContain("issues write");
+  reply(`POST ${path}`, data.workflow, 201);
+  expect((await cli([...request, "--apply", data.planId])).data.action).toBe("created");
+  expect(JSON.parse(writes[0]!)).toEqual({
+    repository: "acme/web",
+    file: "nightly.yml",
+    branch: "refs/heads/main",
+    event: "schedule",
+    integrations: [model.id],
+  });
+  reply(path, { ...trust, workflows: [data.workflow] });
+  expect((await cli(request)).data.action).toBe("unchanged");
+  expect(writes).toHaveLength(1);
 });
 
 test("negotiate create-only trust independently of the broker ETag and reject a downgrade", async () => {
@@ -484,7 +558,11 @@ test("a refused write stays refused and uncertain publication is never retried",
   expect((await cli(apply)).error).toMatchObject({ code: "FORBIDDEN", outcome: "rejected" });
 
   for (const status of [201, 503]) {
-    reply(`POST ${base}/workflows`, { ...rule, allRepositories: true, message: hidden }, status);
+    reply(
+      `POST ${base}/workflows`,
+      { ...data.workflow, allRepositories: true, message: hidden },
+      status,
+    );
     const result = await cli(apply);
 
     expect(result.error).toMatchObject({

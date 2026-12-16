@@ -241,7 +241,7 @@ export async function trustWorkflow(
 
   if (!existing.length && broker.kind === "cloud" && !supportsCreateFor)
     warnings.push(
-      "This Cloud deployment cannot check repository IDs against your preview. Verify ownership after transfers or renames.",
+      "This Cloud deployment cannot check repository IDs against your preview. If its receipt omits the IDs, the outcome will be unknown. Inspect before making another change.",
     );
 
   if (

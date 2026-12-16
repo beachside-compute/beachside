@@ -69,7 +69,7 @@ When a deployment returns a strong workflow ETag, the CLI includes that version 
 
 When Cloud advertises `supportsCreateFor`, the CLI sends the repository and owner IDs from the preview. Cloud checks both IDs and the default branch and refuses to replace an existing rule. Older deployments get the original request format and the CLI warns that Cloud cannot compare the IDs with the preview. If support changes, preview again.
 
-Record a `created` result with the setup change so the operator knows which rule this setup added. If the outcome is unknown, inspect again before acting. Do not remove a pre-existing, changed or shared rule.
+The CLI reports `created` only when the receipt includes both numeric IDs and matches the plan. Record that receipt with the setup change. Older Cloud versions can accept a write and omit the IDs. In that case the CLI reports `OUTCOME_UNKNOWN`. Inspect the rule and verify its repository identity with the broker administrator before making another change. A matching legacy listing can return `unchanged` with a warning. Do not remove a pre-existing, changed or shared rule.
 
 For the first self-hosted workflow, supply a unique public `--audience` if none is configured. Adding a runtime rule copies the deployment workflow list. Further changes to `BROKER_CONFIG` workflows no longer take effect. Use the broker's workflow management commands for later changes.
 
