@@ -65,7 +65,9 @@ Check `data.workflow`, `data.broker`, the org and `data.warnings` before continu
 
 An exact match returns `unchanged`. A conflicting rule stops the command. A missing rule returns `create` and a `planId`. Once authorized, repeat the command with `--apply <plan-id>`. The CLI looks up the broker, user membership, repository IDs, default branch and current trust again. Only developers and owners can add Cloud trust. A workflow cannot use this command to authorize itself.
 
-The broker replaces a matching rule on write and has no conditional update, so coordinate with other operators editing the same workflow.
+When a deployment returns a strong workflow ETag, the CLI includes that version in the plan and sends it with the write. If the policy changes, inspect it and preview again. A weak or invalid ETag blocks trust changes while `workflow inspect` stays available. Without an ETag, the CLI warns you to coordinate edits with other operators.
+
+When Cloud advertises `supportsCreateFor`, the CLI sends the repository and owner IDs from the preview. Cloud checks both IDs and the default branch and refuses to replace an existing rule. Older deployments get the original request format and the CLI warns that Cloud cannot compare the IDs with the preview. If support changes, preview again.
 
 The CLI reports `created` only when the receipt includes both numeric IDs and matches the plan. Record that receipt with the setup change. Older Cloud versions can accept a write and omit the IDs. In that case the CLI reports `OUTCOME_UNKNOWN`. Inspect the rule and verify its repository identity with the broker administrator before making another change. A matching legacy listing can return `unchanged` with a warning. Do not remove a pre-existing, changed or shared rule.
 

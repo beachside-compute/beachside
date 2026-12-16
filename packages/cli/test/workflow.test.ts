@@ -51,6 +51,8 @@ const trust = {
 const replies = new Map<string, () => Response>();
 const calls: string[] = [];
 const writes: string[] = [];
+const conditions: (string | null)[] = [];
+const tag = '"policy-v3"';
 let dir: string;
 let server: ReturnType<typeof Bun.serve>;
 
@@ -75,6 +77,7 @@ test "$*" = "api --hostname github.com repos/acme/web" || exit 1
   );
   calls.length = 0;
   writes.length = 0;
+  conditions.length = 0;
   replies.clear();
   server = Bun.serve({
     hostname: "127.0.0.1",
@@ -88,6 +91,7 @@ test "$*" = "api --hostname github.com repos/acme/web" || exit 1
         return Response.json({ message: hidden }, { status: 401 });
 
       if (request.method === "POST") {
+        conditions.push(request.headers.get("if-match"));
         writes.push(await request.text());
 
         return replies.get(`POST ${path}`)?.() ?? new Response("Unexpected write", { status: 500 });
@@ -397,6 +401,8 @@ test("preview and create trust once, then reuse the same integration set in any 
     workflow: { ...rule, repositoryId: "314", repositoryOwnerId: "27" },
   });
   expect(preview.data.warnings.join(" ")).toContain("issues write");
+  expect(preview.data.warnings.join(" ")).toContain("no conditional trust");
+  expect(preview.data.warnings.join(" ")).toContain("cannot check repository IDs");
   expect(writes).toHaveLength(0);
   reply(`POST ${base}/workflows`, preview.data.workflow, 201);
   const apply = [...args, "--apply", preview.data.planId];
@@ -416,8 +422,11 @@ test("preview and create trust once, then reuse the same integration set in any 
     ...trust,
     workflows: [{ ...rule, integrations: [...rule.integrations].reverse() }],
   });
-  expect((await cli(apply)).data.action).toBe("unchanged");
+  const reused = await cli(apply);
+  expect(reused.data.action).toBe("unchanged");
+  expect(reused.data.warnings.join(" ")).toContain("omits repository IDs");
   expect(writes).toHaveLength(1);
+  expect(conditions).toEqual([null]);
 });
 
 test("a legacy Cloud receipt cannot confirm trust without both matching IDs", async () => {
@@ -523,6 +532,68 @@ test("model-only trust never requests GitHub permissions", async () => {
   reply(path, { ...trust, workflows: [data.workflow] });
   expect((await cli(request)).data.action).toBe("unchanged");
   expect(writes).toHaveLength(1);
+});
+
+test("negotiate create-only trust independently of the broker ETag and reject a downgrade", async () => {
+  const path = `${base}/workflows`;
+  const rules = { ...trust, supportsCreateFor: true, workflows: [] };
+  reply(path, rules);
+  const preview = await cli(args);
+  expect(preview.data.warnings.join(" ")).not.toContain("cannot check repository IDs");
+  expect(preview.data.warnings.join(" ")).toContain("no conditional trust");
+  const apply = [...args, "--apply", preview.data.planId];
+  reply(path, { ...trust, workflows: [] });
+  expect((await cli(apply)).error.code).toBe("CONFLICT");
+  expect(writes).toHaveLength(0);
+
+  reply(path, rules);
+  const ids = { repositoryId: "314", repositoryOwnerId: "27" };
+  reply(`POST ${path}`, { ...rule, ...ids }, 201);
+  expect((await cli(apply)).data.action).toBe("created");
+  expect(JSON.parse(writes[0]!).createFor).toEqual(ids);
+  expect(conditions).toEqual([null]);
+});
+
+test("pin an offered workflow ETag through preview and reject a race or downgrade without a retry", async () => {
+  const path = `${base}/workflows`;
+  const rules = { ...trust, workflows: [] };
+  replies.set(path, () => Response.json(rules, { headers: { etag: tag } }));
+  const preview = await cli(args);
+  expect(preview.data.warnings.join(" ")).not.toContain("no conditional trust");
+  const apply = [...args, "--apply", preview.data.planId];
+  replies.set(path, () => Response.json(rules, { headers: { etag: '"next-version"' } }));
+  expect((await cli(apply)).error.code).toBe("CONFLICT");
+
+  for (const etag of ['W/"weak"', '"one", "two"', "*", '""', "unquoted"]) {
+    replies.set(path, () => Response.json(rules, { headers: { etag } }));
+    expect((await cli()).ok).toBe(true);
+    expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  }
+
+  reply(path, rules);
+  expect((await cli(apply)).error.code).toBe("CONFLICT");
+  expect(writes).toHaveLength(0);
+  replies.set(path, () => Response.json(rules, { headers: { etag: tag } }));
+  reply(`POST ${path}`, { message: hidden }, 412);
+  expect((await cli(apply)).error.code).toBe("CONFLICT");
+  expect(conditions).toEqual([tag]);
+});
+
+test("require repository identity on versioned Cloud rules and creation receipts", async () => {
+  const path = `${base}/workflows`;
+  replies.set(path, () => Response.json(trust, { headers: { etag: tag } }));
+  expect((await cli()).data.workflows).toEqual([rule]);
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  const legacy = { ...rule, repositoryId: "legacy", repositoryOwnerId: "27" };
+  reply(path, { ...trust, workflows: [legacy], supportsCreateFor: true });
+  expect((await cli()).data.workflows).toEqual([legacy]);
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  replies.set(path, () => Response.json({ ...trust, workflows: [] }, { headers: { etag: tag } }));
+  const preview = await cli(args);
+  reply(`POST ${path}`, { ...rule, repositoryId: "314" }, 201);
+  const result = await cli([...args, "--apply", preview.data.planId]);
+  expect(result.error).toMatchObject({ code: "OUTCOME_UNKNOWN", retryable: false });
+  expect(conditions).toEqual([tag]);
 });
 
 test("match the broker's case-sensitive workflow path and use Cloud's own audience", async () => {
@@ -690,4 +761,26 @@ test("the first self-hosted trust pins repository IDs and discloses the change f
   reply("POST /v1/admin/workflows", { source: "runtime", audience: "own", workflows: [rule] });
   expect((await cli([...request, "--apply", data.planId])).error.code).toBe("OUTCOME_UNKNOWN");
   expect(writes).toHaveLength(2);
+  replies.set("/v1/admin/workflows", () =>
+    Response.json(
+      { source: "deployment", audience: null, workflows: [] },
+      { headers: { etag: 'W/"weak"' } },
+    ),
+  );
+  expect((await cli()).data.broker.kind).toBe("self-hosted");
+  expect((await cli(request)).error.code).toBe("UNAVAILABLE");
+  expect(writes).toHaveLength(2);
+  replies.set("/v1/admin/workflows", () =>
+    Response.json(
+      { source: "deployment", audience: null, workflows: [] },
+      { headers: { etag: tag } },
+    ),
+  );
+  const guarded = await cli(request);
+  reply("POST /v1/admin/workflows", { error: "workflows_changed" }, 412);
+  expect((await cli([...request, "--apply", guarded.data.planId])).error).toMatchObject({
+    code: "CONFLICT",
+    hint: "inspect the current rules and preview again",
+  });
+  expect(conditions).toEqual([null, null, tag]);
 });

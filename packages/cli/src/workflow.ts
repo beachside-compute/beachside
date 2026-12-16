@@ -16,6 +16,7 @@ const repositoryName = z
   .refine((name) => !/\/\.{1,2}$/.test(name));
 
 const integrationId = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const githubId = z.string().regex(/^[1-9]\d*$/);
 const audience = z.string().regex(/^[!-~]{1,256}$/);
 
 const policy = z.object({
@@ -31,10 +32,7 @@ const policy = z.object({
   allRepositories: z.boolean().optional(),
 });
 
-const brokerPolicy = policy.extend({
-  repositoryId: z.string().regex(/^[1-9]\d*$/),
-  repositoryOwnerId: z.string().regex(/^[1-9]\d*$/),
-});
+const brokerPolicy = policy.extend({ repositoryId: githubId, repositoryOwnerId: githubId });
 
 const installation = z.object({
   installationId: z.int().positive(),
@@ -53,6 +51,14 @@ const brokerOrigin = z
 
 const brokerStatus = z.object({ status: z.string(), url: brokerOrigin.nullable() });
 const connection = z.object({ id: integrationId, kind: z.string(), enabled: z.boolean() });
+
+function workflowTag(response: Response) {
+  const tag = response.headers.get("etag");
+
+  if (tag === null) return;
+
+  return /^"[\x21\x23-\x7e\x80-\xff]+"$/.test(tag) ? tag : null;
+}
 
 function matchingPolicies(repository: string, policies: z.infer<typeof policy>[]) {
   return policies.filter((rule) => rule.repository.toLowerCase() === repository.toLowerCase());
@@ -83,6 +89,7 @@ async function hosted(session: Session, repository: string) {
 
   const { id, slug, role } = org;
   const path = `/api/orgs/${encodeURIComponent(id)}`;
+  let etag: string | null | undefined;
 
   async function get<T>(route: string, schema: z.ZodType<T>): Promise<T> {
     const response = await callCloud(session, url, `${path}/${route}`, {
@@ -119,6 +126,8 @@ async function hosted(session: Session, repository: string) {
         "check the CLI version and selected Cloud deployment",
       );
 
+    if (route === "workflows") etag = workflowTag(response);
+
     return parsed.data;
   }
 
@@ -140,7 +149,16 @@ async function hosted(session: Session, repository: string) {
       "github",
       z.object({ orgId, available: z.boolean(), installations: z.array(installation) }),
     ),
-    get("workflows", z.object({ orgId, managed, audience, workflows: z.array(policy) })),
+    get(
+      "workflows",
+      z.object({
+        orgId,
+        managed,
+        audience,
+        workflows: z.array(policy),
+        supportsCreateFor: z.boolean().optional(),
+      }),
+    ),
   ]);
 
   if (!keys.managed || !trust.managed)
@@ -150,6 +168,7 @@ async function hosted(session: Session, repository: string) {
       "use a self-hosted broker with --broker <name> and its admin key",
     );
 
+  const supportsCreateFor = trust.supportsCreateFor === true;
   const [owner] = repository.toLowerCase().split("/");
 
   const githubPermissions = Object.fromEntries(
@@ -183,6 +202,8 @@ async function hosted(session: Session, repository: string) {
   return {
     data,
     actor: me.user.id,
+    etag,
+    supportsCreateFor,
     identitiesVerified: data.workflows.every((rule) => brokerPolicy.safeParse(rule).success),
     async add(workflow: BrokerWorkflowInput, file: string) {
       const {
@@ -198,7 +219,22 @@ async function hosted(session: Session, repository: string) {
         token,
         method: "POST",
         timeoutMs: 15_000,
-        body: { repository, file, branch, event, integrations, githubAccess, allRepositories },
+        headers: etag ? { "if-match": etag } : undefined,
+        body: {
+          repository,
+          file,
+          branch,
+          event,
+          integrations,
+          githubAccess,
+          allRepositories,
+          ...(supportsCreateFor && {
+            createFor: {
+              repositoryId: workflow.repositoryId,
+              repositoryOwnerId: workflow.repositoryOwnerId,
+            },
+          }),
+        },
       });
 
       if (response.status === 401)
@@ -246,7 +282,26 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     );
 
   try {
-    const admin = createCredentialBrokerAdmin({ url: target.url, apiKey });
+    let etag: string | null | undefined;
+    let refusal: CliError | undefined;
+
+    const admin = createCredentialBrokerAdmin({
+      url: target.url,
+      apiKey,
+      async fetch(request) {
+        const rules = new URL(request.url).pathname === "/v1/admin/workflows";
+
+        if (rules && request.method === "POST" && etag) request.headers.set("if-match", etag);
+        const response = await fetch(request);
+
+        if (rules && request.method === "GET") etag = workflowTag(response);
+
+        if (rules && request.method === "POST") refusal = workflowError(response.status);
+
+        return response;
+      },
+    });
+
     const options = { signal: session.ctx.signal };
 
     const [keys, trust] = await Promise.all([
@@ -281,9 +336,16 @@ async function inspect(session: Session, repository: string, chosen?: string) {
     return {
       data,
       actor: null,
+      etag,
+      supportsCreateFor: false,
       identitiesVerified: data.workflows.every((rule) => brokerPolicy.safeParse(rule).success),
       async add(workflow: BrokerWorkflowInput, _file: string, audience: string) {
-        const updated = await admin.workflows.add(workflow, { ...options, audience });
+        const updated = await admin.workflows
+          .add(workflow, { ...options, audience })
+          .catch((cause) => {
+            throw refusal ?? cause;
+          });
+
         const result = z.array(brokerPolicy).safeParse(updated.workflows);
 
         if (
