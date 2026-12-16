@@ -77,6 +77,7 @@ const commandNames = [
   "logout",
   "whoami",
   "org",
+  "workflow",
   "archive",
   "token",
 ] as const;

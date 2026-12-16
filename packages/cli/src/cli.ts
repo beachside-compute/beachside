@@ -46,6 +46,7 @@ import {
 } from "./cloud-account";
 import { archiveCommand } from "./cloud-fleet";
 import { tokenActions, tokenCommand } from "./cloud-tokens";
+import { workflowCommand } from "./workflow";
 import { initCommand, initFlagSpecs, interactive } from "./init";
 import { gcCommand } from "./gc";
 import { complete, completionCommand, formatCompletion } from "./completion";
@@ -1027,6 +1028,22 @@ export const commands: readonly CommandSpec[] = [
     run: orgCommand,
   },
   {
+    name: "workflow",
+    summary: "Inspect a repository's GitHub Actions trust and broker connections",
+    usage: "beachside workflow inspect <owner/repo> [--broker <name>]",
+    flags: {
+      broker: {
+        type: "string",
+        value: "name",
+        description: "Use a configured broker or the signed-in org's cloud broker",
+      },
+    },
+    passthrough: false,
+    remoteExit: false,
+    examples: ["beachside workflow inspect acme/web --json"],
+    run: workflowCommand,
+  },
+  {
     name: "token",
     summary:
       "Create, list or revoke your Beachside Cloud org's API tokens (BEACHSIDE_TOKEN for the SDK and CI)",
@@ -1600,6 +1617,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           skill: ["show", "setup", "status", "remove"],
           broker: [...brokerActions, ...managedGroups],
           org: orgActions,
+          workflow: ["inspect"],
           token: tokenActions,
           config: configActions,
           env: envActions,

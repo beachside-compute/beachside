@@ -819,6 +819,24 @@ beachside org ls
 beachside org use sandcastle
 ```
 
+## workflow
+
+Inspect a repository's GitHub Actions trust and broker connections.
+
+```sh
+beachside workflow inspect <owner/repo> [--broker <name>]
+```
+
+| Flag              | Description                                                 |
+| ----------------- | ----------------------------------------------------------- |
+| `--broker <name>` | Use a configured broker or the signed-in org's cloud broker |
+
+Examples:
+
+```sh
+beachside workflow inspect acme/web --json
+```
+
 ## token
 
 Create, list or revoke your Beachside Cloud org's API tokens (BEACHSIDE_TOKEN for the SDK and CI).

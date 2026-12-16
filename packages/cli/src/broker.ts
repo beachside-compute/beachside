@@ -135,7 +135,9 @@ function makeCloudBroker(
   };
 }
 
-function makeLocalBroker(session: Session, name: string, config: BrokerConfig): ResolvedBroker {
+type LocalBroker = Extract<ResolvedBroker, { kind: "local" }>;
+
+function makeLocalBroker(session: Session, name: string, config: BrokerConfig): LocalBroker {
   return {
     kind: "local",
     name,
@@ -183,7 +185,12 @@ function selectBroker(value: CliConfig, env: Env, chosen?: string): BrokerSelect
  * Existing self-hosted brokers named `cloud` in `beachside.json` keep taking precedence over the
  * virtual hosted broker until removed.
  */
-export async function resolveBroker(session: Session, chosen?: string): Promise<ResolvedBroker> {
+export async function brokerTarget(
+  session: Session,
+  chosen?: string,
+): Promise<
+  LocalBroker | { kind: "cloud"; source: "implicit" | "explicit" | "default"; names: string[] }
+> {
   const { value, path } = await session.config();
   const { env } = session.ctx;
   const brokers = value.brokers ?? {};
@@ -195,18 +202,12 @@ export async function resolveBroker(session: Session, chosen?: string): Promise<
 
     if (config) return makeLocalBroker(session, selected.name, config);
 
-    if (selected.name === CLOUD_BROKER) {
-      const state = await configuredCloudBroker(session, { explicit: true });
-
-      if (state.kind !== "ready")
-        throw cloudBrokerError(
-          state,
-          selected.source === "explicit" ? "explicit" : "default",
-          names,
-        );
-
-      return makeCloudBroker(session, state);
-    }
+    if (selected.name === CLOUD_BROKER)
+      return {
+        kind: "cloud",
+        source: selected.source === "explicit" ? "explicit" : "default",
+        names,
+      };
 
     throw new CliError(
       "NOT_FOUND",
@@ -233,11 +234,20 @@ export async function resolveBroker(session: Session, chosen?: string): Promise<
       `pick one with --broker <name> or \`${prefix} use <name>\``,
     );
 
-  const state = await configuredCloudBroker(session);
+  return { kind: "cloud", source: "implicit", names };
+}
+
+export async function resolveBroker(session: Session, chosen?: string): Promise<ResolvedBroker> {
+  const target = await brokerTarget(session, chosen);
+
+  if (target.kind === "local") return target;
+
+  const state = await configuredCloudBroker(session, { explicit: target.source !== "implicit" });
 
   if (state.kind === "ready") return makeCloudBroker(session, state);
 
-  if (state.kind !== "signed_out") throw cloudBrokerError(state, "implicit", names);
+  if (target.source !== "implicit" || state.kind !== "signed_out")
+    throw cloudBrokerError(state, target.source, target.names);
 
   throw new CliError("USAGE", "No credential broker is set up", setupHint);
 }
