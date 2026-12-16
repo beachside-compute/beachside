@@ -3,12 +3,13 @@ title: Agent skills
 description: Install Beachside skills so coding agents can drive sandboxes with the CLI (local or Beachside Cloud) and build apps with the TypeScript SDK.
 ---
 
-Beachside ships two user-facing agent skills so coding agents load the right guidance only when a task needs it:
+Choose the skill for the work you want your agent to do.
 
-| Skill           | Use it for                                                                                                                                                                                                  | Install                                                           |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `beachside-cli` | Drive sandboxes from the shell with `beachside`—locally or with Beachside Cloud (orgs, shared profiles/setups/env sets, hosted broker grants, agent boards), JSON output, exit codes, and failure recovery. | `beachside skill setup`                                           |
-| `beachside`     | Write Node.js or Bun application code with the `beachside` TypeScript SDK and `@beachside/<provider>` adapters.                                                                                             | `npx skills add beachside-compute/beachside --skill beachside -g` |
+| Skill               | Use it for                                                                                                                                                                                                  | Install                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `beachside-cli`     | Drive sandboxes from the shell with `beachside`—locally or with Beachside Cloud (orgs, shared profiles/setups/env sets, hosted broker grants, agent boards), JSON output, exit codes, and failure recovery. | `beachside skill setup`                                                   |
+| `beachside`         | Write Node.js or Bun application code with the `beachside` TypeScript SDK and `@beachside/<provider>` adapters.                                                                                             | `npx skills add beachside-compute/beachside --skill beachside -g`         |
+| `beachside-recipes` | Install, adapt and verify editable examples such as [PR review](/docs/recipes/pr-review/).                                                                                                                  | `npx skills add beachside-compute/beachside --skill beachside-recipes -g` |
 
 ## Use the CLI (local or Beachside Cloud)
 
@@ -37,13 +38,17 @@ npx skills add beachside-compute/beachside --skill beachside -g
 
 `-g` installs the skill for your user; omit it to install into the current repository so teammates share it. For agents without a skill system, copy [`skills/beachside/SKILL.md`](https://github.com/beachside-compute/beachside/blob/main/skills/beachside/SKILL.md) into project instructions or paste the [SDK prompt](/docs/agents/build-with-sdk/).
 
+## Install and change a recipe
+
+Install [the recipe skill](https://github.com/beachside-compute/beachside/blob/main/skills/beachside-recipes/SKILL.md) alongside the CLI. In the target checkout, try “Use Beachside to install PR review for this repo. I added an OpenRouter token to the credential broker.” In a fresh session try “Modify the existing reviewer so it also reviews new commits.” The workflow and source live in your repository. Review their Git diff, keep the trust receipt and ask for the link to the verified review.
+
 ## Reading docs as Markdown
 
 Agents can read every Beachside documentation page as Markdown. [`/llms.txt`](https://beachside.run/llms.txt) lists every page, and each page is available with `.md` in place of its trailing slash (for example `https://beachside.run/docs/agents/skills.md`).
 
-## What the skills do not do
+## Credentials and cleanup
 
-Beachside skills never store credentials. The SDK skill reads keys from environment variables; the CLI skill uses your configured profiles and secret references and leaves credential setup to you. Both remind agents that live sandboxes cost money, to clean up what they create, and never to replay an operation whose outcome is unknown.
+Beachside skills never store credentials. The SDK skill reads keys from environment variables. The CLI skill uses your configured profiles and secret references. The recipe skill checks for existing access and leaves secret entry to you. Live sandboxes cost money. Verify that temporary machines were destroyed and investigate unknown outcomes before repeating an operation.
 
 ## Contributor and self-hosting skills
 

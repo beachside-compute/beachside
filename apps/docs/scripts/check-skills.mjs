@@ -5,7 +5,12 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
-const skills = ["skills/beachside", "skills/beachside-cli", ".agents/skills/add-provider"];
+const skills = [
+  "skills/beachside",
+  "skills/beachside-cli",
+  "skills/beachside-recipes",
+  ".agents/skills/add-provider",
+];
 
 const failures = [];
 
