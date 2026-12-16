@@ -4,6 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { redact } from "../src/output";
 import { runCli } from "./run-cli";
 
 const token = "personal-cloud-login-fixture";
@@ -155,7 +156,7 @@ let modifyPreview:
   | Partial<{
       actorId: string;
       version: number;
-      input: { action: string };
+      input: { action: string; source?: unknown };
       expiresAt: number;
       needsSecret: boolean;
       inboxId: string;
@@ -570,6 +571,17 @@ test("activity verifies inbox identity, separates missing data from failed repor
   expect(submitted).toEqual([]);
 });
 
+test("inspect accepts server-issued UUIDv7 values with matching inbox identity and route", async () => {
+  const next = "018f72f3-783e-7101-986d-20d24700f112";
+  const endpoint = view.endpoint.slice(0, -36) + "018f72f3-783e-7101-986d-20d24700f113";
+  const mcp = view.mcp.replace(inboxId, next);
+  override = (req) =>
+    new URL(req.url).pathname === path
+      ? response({ ...view, inboxId: next, mcp, endpoint })
+      : undefined;
+  expect((await cli(["inspect", name])).data).toMatchObject({ inboxId: next, mcp, endpoint });
+});
+
 test("inspect rejects duplicate reader IDs, control characters and invalid date ranges", async () => {
   for (const patch of [
     { readers: [initial.readers[0], { ...initial.readers[0], label: "agent-two" }] },
@@ -596,7 +608,8 @@ test("reject mismatched scope, repeated pages, unexpected credentials and off-or
     { inboxId: crypto.randomUUID() },
     { endpoint: "https://foreign.example" + route },
     { endpoint: view.endpoint + "?q=" + hidden },
-    { endpoint: view.endpoint.slice(0, -36) + "018f72f3-783e-7101-986d-20d24700f112" },
+    { endpoint: view.endpoint.slice(0, -36) + "018f72f3-783e-7101-086d-20d24700f112" },
+    { endpoint: view.endpoint + "/extra" },
     { mcp: view.mcp + "#extra" },
   ]) {
     const original = view;
@@ -679,6 +692,31 @@ test("invalid commands refuse before contact, including secrets on the preview p
   ])
     expect((await cli(args)).error.code).toBe("USAGE");
   expect(calls).toHaveLength(0);
+});
+
+test("callback URLs from the environment are redacted before and after URL normalization", async () => {
+  const supplied = "https://Agent.Example.com:443/events?key=" + crypto.randomUUID();
+  await preview(connect, { env: { CALLBACK: supplied } });
+
+  for (const value of [supplied, new URL(supplied).href]) {
+    expect(redact(value)).toBe("[redacted]");
+    expect(redact(encodeURIComponent(value))).toBe("[redacted]");
+  }
+});
+
+test("a preview can reorder custom fields but cannot change their types", async () => {
+  const args = [...create, "--field", "passed:boolean"];
+  const fields = { passed: "boolean", build: "integer" };
+  modifyPreview = {
+    input: {
+      action: "create",
+      source: { kind: "custom", auth: "hmac", name: "build.failed", fields },
+    },
+  };
+  await preview(args);
+  fields.passed = "string";
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  expect(submitted).toHaveLength(0);
 });
 
 test("creation previews preserve selected fields and accept one piped credential on apply", async () => {

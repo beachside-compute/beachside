@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { parseBody } from "./cloud-http";
 import {
@@ -159,7 +160,7 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
       !result.plan.startsWith(result.operationId + "." + result.expiresAt + ".") ||
       result.expiresAt <= Date.now() ||
       result.needsSecret !== needsSecret(result.input.action) ||
-      JSON.stringify(result.input) !== JSON.stringify(input))
+      !isDeepStrictEqual(result.input, input))
   )
     throw malformed();
   const expiresAt = result?.expiresAt ?? Date.now() + 600_000;

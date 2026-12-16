@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Flags } from "./commands";
-import { usage } from "./output";
+import { registerSecret, usage } from "./output";
 import { change, inboxName, receiptId, uuid } from "./inbox-contract";
 import type { Change } from "./inbox-contract";
 
@@ -283,7 +283,15 @@ export function parseInbox(
             "Choose one public --url or use --url-env NAME for a URL containing sensitive values",
           );
 
-        return { action: op, label: text("label"), url: variable ? env[variable] : literal };
+        const url = variable ? env[variable] : literal;
+
+        if (variable && url) {
+          registerSecret(url);
+
+          if (URL.canParse(url)) registerSecret(new URL(url).href);
+        }
+
+        return { action: op, label: text("label"), url };
       }
 
       case "disconnect":

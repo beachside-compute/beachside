@@ -1,8 +1,8 @@
-import { z } from "zod";
+import type { z } from "zod";
 import { fetchMe, signedIn, signInHint } from "./cloud-auth";
 import { callCloud, parseBody, transientCloudError } from "./cloud-http";
 import type { Change } from "./inbox-contract";
-import { detail, eventType } from "./inbox-contract";
+import { detail, eventType, uuid } from "./inbox-contract";
 import { CliError, registerSecret } from "./output";
 import type { Session } from "./session";
 
@@ -107,8 +107,7 @@ export async function inspect(auth: Operator, name: string, before?: number) {
   if (
     view.mcp !== auth.url + "/api/inboxes/" + inboxId + "/mcp" ||
     (endpoint !== undefined &&
-      (!endpoint.startsWith(prefix) ||
-        !z.uuidv4().safeParse(endpoint.slice(prefix.length)).success)) ||
+      (!endpoint.startsWith(prefix) || !uuid.safeParse(endpoint.slice(prefix.length)).success)) ||
     (auth.owner
       ? !(endpoint && source && readers && destinations)
       : [endpoint, source, readers, destinations].some((v) => v !== undefined)) ||

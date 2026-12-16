@@ -20,7 +20,7 @@ const deliveryError = z
   .string()
   .pipe(z.enum([...attemptError.options, "challenge_failed", "unknown"]).catch("unknown"));
 
-export const uuid = z.uuidv4();
+export const uuid = z.uuid();
 export const receiptId = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 export const readerKey = z.string().regex(/^bci_[A-Za-z0-9_-]{43}$/);
 
