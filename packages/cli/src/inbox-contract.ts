@@ -470,6 +470,13 @@ export const applied = z.object({
   impact: impact.optional(),
 });
 
+export const created = applied.extend({
+  action: z.literal("create"),
+  endpoint: z.url(),
+  mcp: z.url(),
+  subscription: z.object({ name: eventName, arguments: z.object({ inboxId: id }) }),
+});
+
 export type Inbox = z.infer<typeof config>;
 
 export type Overview = z.infer<typeof list>;

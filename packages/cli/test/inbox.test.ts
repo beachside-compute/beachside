@@ -172,6 +172,9 @@ let modifyReceipt:
       version: number;
       operationId: string;
       impact: { newCredential: boolean };
+      endpoint: string;
+      mcp: string;
+      subscription: unknown;
       action: string;
       inboxId: string;
     }>
@@ -349,7 +352,31 @@ beforeEach(async () => {
 
       submitted.push(post);
 
+      const created =
+        action === "create"
+          ? z
+              .object({
+                kind: z.string(),
+                name: z.string().optional(),
+                event: z.string().optional(),
+              })
+              .parse(post.input.source)
+          : undefined;
+
       const ack = {
+        endpoint: created ? view.endpoint : undefined,
+        mcp: created ? view.mcp : undefined,
+        subscription: created
+          ? {
+              name:
+                created.kind === "sentry"
+                  ? "sentry.issue"
+                  : created.kind === "github"
+                    ? "github." + created.event
+                    : created.name,
+              arguments: { inboxId },
+            }
+          : undefined,
         orgId: org.id,
         inboxId,
         name,
@@ -701,7 +728,13 @@ test("scoped keys allow a fresh agent to operate without a session, including in
     INPUT_KEY: key,
   };
 
-  expect((await cli([...create, "--secret-env", "INPUT_KEY"], { env })).ok).toBe(true);
+  const receipt = await cli([...create, "--secret-env", "INPUT_KEY"], { env });
+  expect(receipt.ok).toBe(true);
+  expect(receipt.data).toMatchObject({
+    endpoint: view.endpoint,
+    mcp: view.mcp,
+    subscription: { name: "build.failed", arguments: { inboxId } },
+  });
   expect(calls).toEqual(["GET /api/token", "POST " + root + "/" + name]);
   expect(previews).toHaveLength(0);
   expect(submitted[0]).toMatchObject({ input: { action: "create" }, secret: key });
@@ -1089,6 +1122,35 @@ test("creation previews preserve selected fields and accept one piped credential
     action: "create",
     source: { kind: "custom", fields: { build: "integer" }, auth: "hmac" },
   });
+});
+
+test("human create includes the intake URL and the MCP subscription without inspecting", async () => {
+  const result = await invoke([...create, "--secret-stdin"], { human: true, stdin: key });
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("Intake " + view.endpoint);
+  expect(result.stdout).toContain("MCP " + view.mcp);
+  expect(result.stdout).toContain("build.failed " + JSON.stringify({ inboxId }));
+  expect(calls).not.toContain("GET " + path);
+});
+
+test("untrusted or missing create details leave the result unconfirmed without a retry", async () => {
+  const cases = [
+    { endpoint: "https://other.example.test" + route },
+    { endpoint: view.endpoint + "?private=" + hidden },
+    { mcp: view.mcp.replace(inboxId, crypto.randomUUID()) },
+    { subscription: { name: "build.other", arguments: { inboxId } } },
+    { subscription: { name: "build.failed", arguments: { inboxId: crypto.randomUUID() } } },
+    { subscription: undefined },
+  ];
+
+  for (const change of cases) {
+    modifyReceipt = change;
+    const result = await cli([...create, "--secret-stdin"], { stdin: key });
+    expect(result.error.code).toBe("OUTCOME_UNKNOWN");
+  }
+
+  expect(submitted).toHaveLength(cases.length);
+  expect(calls).not.toContain("GET " + path);
 });
 
 test("reject a malformed grant before sending it and allow a saved token for the reviewed plan", async () => {

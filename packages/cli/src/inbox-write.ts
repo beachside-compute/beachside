@@ -4,6 +4,7 @@ import { z } from "zod";
 import { parseBody } from "./cloud-http";
 import {
   applied,
+  created,
   needsSecret,
   eventType,
   valueType,
@@ -24,6 +25,7 @@ import {
   secretInput,
   submit,
   unknown,
+  validConnection,
 } from "./inbox-http";
 import type { Effect, Operator } from "./inbox-http";
 import { usage } from "./output";
@@ -387,7 +389,11 @@ export async function write(auth: Operator, cmd: Write) {
   };
 
   const response = await submit(auth.session, effect);
-  const ack = await parseBody(response, applied);
+
+  const ack = await parseBody<z.infer<typeof created> | z.infer<typeof applied>>(
+    response,
+    action === "create" ? created : applied,
+  );
 
   if (
     response.status !== (action === "create" ? 201 : 200) ||
@@ -403,9 +409,24 @@ export async function write(auth: Operator, cmd: Write) {
         !item?.source ||
         ack.data.impact.newCredential !== credentialChange(input, item) ||
         ack.data.impact.previous !== (item.eventName ?? eventType(item.source).name))) ||
+    (action === "create" &&
+      (!("endpoint" in ack.data) ||
+        !validConnection(auth.url, ack.data) ||
+        ack.data.subscription.arguments.inboxId !== ack.data.inboxId ||
+        ack.data.subscription.name !== eventType(input.source).name)) ||
     (action === "connect" && !ack.data.target)
   )
     throw unknown(effect);
+
+  const connection =
+    "endpoint" in ack.data
+      ? [
+          "Intake " + ack.data.endpoint,
+          "MCP " + ack.data.mcp,
+          ack.data.subscription.name + " " + JSON.stringify(ack.data.subscription.arguments),
+        ]
+      : [];
+
   auth.session.ctx.out.success(
     { org: auth.org, ...ack.data },
     "Confirmed " +
@@ -413,7 +434,8 @@ export async function write(auth: Operator, cmd: Write) {
       " for " +
       reference +
       (ack.data.target ? " · " + ack.data.target : "") +
-      (ack.data.impact ? "\n" + describeImpact(ack.data.impact, "applied") : ""),
+      (ack.data.impact ? "\n" + describeImpact(ack.data.impact, "applied") : "") +
+      (connection.length ? "\n" + connection.join("\n") : ""),
   );
 
   return 0;
