@@ -100,7 +100,7 @@ Save the machine reference, listener PID and reviewed revision. The process runs
 
 ## Receive through a managed inbox
 
-Use a Cloud deployment with managed Webhooks enabled and a matching Beachside CLI. An organization owner operates the inbox. The receiver runs without Cloud credentials. Keep the provider key, operator session, Sentry client secret and application credentials separate. A customer who grants Cloud access to a Sentry client secret should use a dedicated integration.
+Use a Cloud deployment with managed inboxes and a matching Beachside CLI. An organization owner operates the inbox. The receiver runs without Cloud credentials. Keep the provider key, operator session, Sentry client secret and application credentials separate. A customer who grants Cloud access to a Sentry client secret should use a dedicated integration.
 
 ### 1. Create a paused inbox
 
@@ -121,7 +121,9 @@ Use the reviewed `data.planId` as `CREATE_PLAN` within ten minutes. Repeat this 
 
 ### 2. Prove the receiver address
 
-Set `CALLBACK_URL` to the checked public HTTPS preview URL plus `/events`. Generate a fresh Standard Webhooks signing secret for this receiver in the secret manager. Use `whsec_` followed by 32 random bytes encoded as standard base64. Supply that value as `BEACHSIDE_WEBHOOK_SECRET` on the receiver and use its reference as `WEBHOOK_SECRET_REF` on the operator machine. Do not share the key between routes. The subscription header selects a route. The signature authenticates the message ID, timestamp and exact body.
+Set `CALLBACK_URL` to the public HTTPS preview URL plus `/events`. Keep the port if the provider includes one. Cloud posts directly to that URL and does not follow redirects. The receiver must answer a signed challenge at that exact address.
+
+Generate a fresh Standard Webhooks signing secret for this receiver in the secret manager. Use `whsec_` followed by 32 random bytes encoded as standard base64. Supply that value as `BEACHSIDE_WEBHOOK_SECRET` on the receiver and use its reference as `WEBHOOK_SECRET_REF` on the operator machine. Do not share the key between routes. The subscription header selects a route. The signature authenticates the message ID, timestamp and exact body.
 
 ```sh
 export BEACHSIDE_VERIFY_ONLY=1
@@ -134,7 +136,7 @@ op read "$WEBHOOK_SECRET_REF" | beachside inbox connect production-errors \
   --label fixer --url-env CALLBACK_URL --apply "$CONNECT_PLAN" --secret-stdin --json
 ```
 
-This listener answers signed challenges without opening the queue or running jobs. Check the host and address fingerprint on the preview before applying. Save `data.target` from the confirmed connection as `BEACHSIDE_SUBSCRIPTION_ID`. Keep delivery paused, confirm the recorded verifier PID and stop that process with TERM. Wait for it to exit.
+This example starts a verification-only listener because its job worker requires the subscription ID that Cloud returns after verification. Other receivers can answer the challenge and process events in one process. Check the host, port and address fingerprint on the preview before applying. Save `data.target` from the confirmed connection as `BEACHSIDE_SUBSCRIPTION_ID`. Keep delivery paused, confirm the recorded verifier PID and stop that process with TERM. Wait for it to exit.
 
 ### 3. Start the worker and resume
 
