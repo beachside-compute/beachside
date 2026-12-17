@@ -1,0 +1,81 @@
+# Daily Dependabot PR batcher: merges open Dependabot PRs into one green branch using Pi inside
+# an ephemeral Upstash Box sandbox, resolving lockfile conflicts and bisecting out broken bumps.
+# See recipes/dependabot-batch/README.md.
+name: Daily Dependabot batch
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Assemble and verify the batch without opening or updating a pull request
+        required: false
+        type: boolean
+        default: false
+permissions:
+  contents: write
+  pull-requests: write
+  # Allows exchanging GitHub OIDC for a short-lived credential broker grant.
+  id-token: write
+concurrency:
+  group: daily-dependabot-batch
+  cancel-in-progress: false
+jobs:
+  batch:
+    if: vars.DEPENDABOT_BATCH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      # Delete this step when copying the workflow to a repository outside the Beachside monorepo.
+      - run: bun run build:packages
+      - name: Batch open Dependabot PRs with Pi in Upstash Box
+        id: batch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTASH_BOX_API_KEY: ${{ secrets.UPSTASH_BOX_API_KEY }}
+          BEACHSIDE_BROKER_URL: ${{ vars.BEACHSIDE_BROKER_URL }}
+          BEACHSIDE_BROKER_AUDIENCE: ${{ vars.BEACHSIDE_BROKER_AUDIENCE }}
+          BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
+          DEPENDABOT_BATCH_PROMPT: ${{ vars.DEPENDABOT_BATCH_PROMPT }}
+          DEPENDABOT_BATCH_SETUP_COMMAND: ${{ vars.DEPENDABOT_BATCH_SETUP_COMMAND || 'bun install && bun run build:packages' }}
+          DEPENDABOT_BATCH_TEST_COMMAND: ${{ vars.DEPENDABOT_BATCH_TEST_COMMAND || 'bun run test:sdk:built' }}
+          DEPENDABOT_BATCH_MIN_PRS: ${{ vars.DEPENDABOT_BATCH_MIN_PRS }}
+          DEPENDABOT_BATCH_MAX_PRS: ${{ vars.DEPENDABOT_BATCH_MAX_PRS }}
+          DEPENDABOT_BATCH_IGNORE_LABEL: ${{ vars.DEPENDABOT_BATCH_IGNORE_LABEL }}
+          DEPENDABOT_BATCH_BRANCH: ${{ vars.DEPENDABOT_BATCH_BRANCH }}
+          DEPENDABOT_BATCH_GATEWAY: ${{ vars.DEPENDABOT_BATCH_GATEWAY || vars.PR_REVIEW_GATEWAY }}
+          DEPENDABOT_BATCH_MODEL: ${{ vars.DEPENDABOT_BATCH_MODEL || vars.PR_REVIEW_MODEL }}
+          DEPENDABOT_BATCH_GATEWAY_INTEGRATION: ${{ vars.DEPENDABOT_BATCH_GATEWAY_INTEGRATION || vars.PR_REVIEW_GATEWAY_INTEGRATION }}
+          DEPENDABOT_BATCH_GITHUB_INTEGRATION: ${{ vars.DEPENDABOT_BATCH_GITHUB_INTEGRATION }}
+          DEPENDABOT_BATCH_NETWORK_ALLOW: ${{ vars.DEPENDABOT_BATCH_NETWORK_ALLOW }}
+          DEPENDABOT_BATCH_DEBUG: ${{ vars.DEPENDABOT_BATCH_DEBUG }}
+        run: bun recipes/dependabot-batch/run.ts
+      - name: Open or update the batch pull request
+        if: steps.batch.outputs.patch != '' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH: ${{ steps.batch.outputs.patch }}
+          BODY_FILE: ${{ steps.batch.outputs.body_file }}
+          TITLE: ${{ steps.batch.outputs.title }}
+          BRANCH: ${{ steps.batch.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git apply --binary "$PATCH"
+          git add -A
+          git commit -m "$TITLE"
+          git push --force origin "$BRANCH"
+          gh pr create \
+            --head "$BRANCH" \
+            --title "$TITLE" \
+            --body-file "$BODY_FILE" ||
+            gh pr edit "$BRANCH" --title "$TITLE" --body-file "$BODY_FILE"

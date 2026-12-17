@@ -24,7 +24,7 @@ if [ "$EVENT" = pull_request ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; 
       */package.json|*/tsconfig*.json|*/.gitignore|*/.npmignore)
         full=true; docs=true; shared=true ;;
       # Nothing else imports these, so their own tests cover a change to them.
-      examples/*|actions/*|tools/*)
+      examples/*|recipes/*|actions/*|tools/*)
         full=true; docs=true
         root=./${path%%/*}/
         case " $roots " in *" $root "*) ;; *) roots="$roots $root" ;; esac ;;

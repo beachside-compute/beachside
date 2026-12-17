@@ -87,6 +87,9 @@ export default defineConfig({
           label: "Recipes",
           items: [
             { slug: "docs/recipes", label: "Overview" },
+            { slug: "docs/recipes/test-pruner" },
+            { slug: "docs/recipes/dependabot-batch" },
+            { slug: "docs/recipes/exe-dev-runner" },
             { slug: "docs/recipes/pr-review" },
             { slug: "docs/recipes/pi-tracing" },
             { slug: "docs/recipes/opencode" },
