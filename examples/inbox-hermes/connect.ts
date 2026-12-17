@@ -109,13 +109,19 @@ const launcher = [
 type Request = Pick<Inbox, "mcp" | "subscription"> & { inbox: string } & (
     | { action: "probe" }
     | ({ port: number; base: string; key: string; reader: string | null } & (
-        | { action: "prepare"; instructions?: string; token?: string }
+        | { action: "prepare"; instructions?: string; token?: string; script?: string }
         | { action: "subscribe" }
       ))
   );
 
-async function remote<T>(cli: Cli, id: string, data: Request, schema: z.ZodType<T>) {
-  const program = await Bun.file(new URL("./receiver.py", import.meta.url)).text();
+export async function execute<T>(
+  cli: Cli,
+  id: string,
+  file: "receiver.py" | "install.py",
+  input: string,
+  schema: z.ZodType<T>,
+) {
+  const program = await Bun.file(new URL(file, import.meta.url)).text();
 
   const output = await command(
     cli,
@@ -134,7 +140,7 @@ async function remote<T>(cli: Cli, id: string, data: Request, schema: z.ZodType<
       program,
     ],
     executed,
-    JSON.stringify(data),
+    input,
   );
 
   const receipt = decode(
@@ -151,6 +157,10 @@ async function remote<T>(cli: Cli, id: string, data: Request, schema: z.ZodType<
   return receipt;
 }
 
+function remote<T>(cli: Cli, id: string, data: Request, schema: z.ZodType<T>) {
+  return execute(cli, id, "receiver.py", JSON.stringify(data), schema);
+}
+
 function active(item: Inbox, id: string | null, host: string) {
   return item.destinations.some(
     (d) =>
@@ -158,7 +168,12 @@ function active(item: Inbox, id: string | null, host: string) {
   );
 }
 
-export async function connect(cli: Cli, options: Options, item: Inbox) {
+type Install = (
+  sandbox: string,
+  route: string,
+) => Promise<{ script: string; instructions: string }>;
+
+export async function connect(cli: Cli, options: Options, item: Inbox, install?: Install) {
   const target = await command(cli, ["inspect", options.sandbox, "--no-trace"], sandbox);
 
   if (
@@ -230,6 +245,8 @@ export async function connect(cli: Cli, options: Options, item: Inbox) {
 
   const request = { ...shared, port: state.port, base, key: state.key };
 
+  const filter = await install?.(id, state.key);
+
   const ready = await remote(
     cli,
     id,
@@ -238,7 +255,8 @@ export async function connect(cli: Cli, options: Options, item: Inbox) {
       action: "prepare",
       reader: state.reader,
       token,
-      instructions: options.instructions,
+      instructions: filter?.instructions ?? options.instructions,
+      script: filter?.script,
     },
     z.object({ reader }),
   );

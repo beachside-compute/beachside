@@ -20,6 +20,34 @@ This authorizes future agent runs on that sandbox. Runs can spend provider and m
 - It provisions a dedicated webhook reader through stdin, keeps it in the Hermes credential store and generates a signing key inside the sandbox. The organization key stays with the operator. Treat the sandbox as a trusted reader of that inbox. The signed registration challenge confirms control of the callback. The script requests `ttlMs: null`, persists the granted `refreshBefore: null` and checks Cloud for the same active destination. Repeating setup with the same profile and inbox reuses the grant. If a source edit retires an event, rerun setup to subscribe to the replacement with that same reader. Each new event route gets its own signing key and prompt. Omitting instructions on an existing route preserves its prompt.
 - The result includes the route, reader label, subscription ID, callback host, provider wake support and any advertised preview expiry. An unknown wake flag is inconclusive. A provider that cannot wake on HTTP needs a running listener or another wake mechanism. A subscription can outlive a short-lived preview URL.
 
+## Investigate production Sentry issues
+
+Use this path for a request like “Set up our existing Hermes agent to investigate production Sentry issues.” It includes the connection step. Supply the Sentry organization and project slugs, an existing dedicated internal integration slug, the new or existing inbox name and a sandbox with access to the code.
+
+```sh
+bun examples/inbox-hermes/sentry.ts --org example --project api --app api-alerts \
+  --inbox production-errors --sandbox investigator
+```
+
+The operator can use an authorized secret store. No credentials go in the command.
+
+| Credential | Where it is used |
+| --- | --- |
+| `BEACHSIDE_TOKEN` | The setup process manages the inbox with `inboxes:manage`. |
+| `SENTRY_AUTH_TOKEN` | The setup process reads the [project](https://docs.sentry.io/api/projects/retrieve-a-project/), [integration](https://docs.sentry.io/api/integration/retrieve-a-custom-integration-by-id-or-slug/) and [installation](https://docs.sentry.io/api/integration/list-an-organizations-integration-platform-installations/). Use project read and organization read access. A change to webhook settings needs a [user-backed token](https://github.com/getsentry/sentry/blob/master/src/sentry/sentry_apps/api/endpoints/sentry_app_details.py#L135-L137) with `org:write` or `org:admin`. Delivery has no ongoing dependency on that token or user. |
+| `SENTRY_CLIENT_SECRET` | The signing key of the selected integration. Needed for initial intake if the API masks the secret. It travels to Cloud through CLI stdin. It stays out of the sandbox. |
+| `SENTRY_READ_TOKEN` | A separate organization integration credential with `event:read`. The installer provisions it in the Hermes credential store and checks project issue access from the sandbox. It can also use an existing reader there. Use a machine credential that survives employee offboarding. |
+
+`SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_APP` and `SENTRY_HOST` supply defaults. Use `--host` for the Sentry region, for example `de.sentry.io`. The source URL and signing key belong to one internal integration. Choose a dedicated integration because [webhook settings](https://docs.sentry.io/api/integration/update-an-existing-custom-integration/) apply across the Sentry organization. Setup preserves an unrelated destination. Existing exact event selections are kept when adding `issue.created` and `issue.unresolved`.
+
+If the request authorizes creating a new dedicated integration, replace `--app api-alerts` with `--create-app "Beachside production errors"`. It checks for an existing integration with that name before creating one with `event:read`. Sentry marks [this creation endpoint](https://github.com/getsentry/sentry/blob/master/src/sentry/sentry_apps/api/endpoints/sentry_apps.py) private and can change it. It does not issue a default read token. Setup uses the signing secret when Sentry returns it. If the response is interrupted, check which app and inbox exist before resuming. If it is already masked and creation did not finish, recovery needs the original signing credential. Setup never rotates it automatically.
+
+`--dry-run` discovers the source and existing resources without provisioning them. If the integration or inbox does not exist, the preview stops before receiver setup. On a normal run the installer checks the source identity, sends an authenticated ignored action when it has the signing secret and verifies the Hermes route before updating Sentry. It reads the settings back. `signatureChecked` records whether the source key was tested. `liveIssueObserved: false` means the installer did not observe a real incident. To validate delivery, correlate an authorized issue occurrence with the inbox receipt, successful delivery attempt and Hermes run.
+
+Cloud accepts only the matching project's new and regressed error issues for this source. The Hermes script reads the [issue occurrence](https://docs.sentry.io/api/events/retrieve-an-issue-event/) and checks the issue, project, occurrence time and environment. A confirmed non-production event starts no agent run. If evidence is unavailable, ambiguous or already superseded, the prompt asks the agent to record that problem and stop. For a confirmed production occurrence it asks for a local investigation, evidence and a proposed test. No edits or external publication are requested. These are agent instructions. Use a sandbox with appropriate read access and tool permissions.
+
+Run `python examples/inbox-hermes/test_production.py` for the offline filter tests.
+
 ## Observe and recover
 
 Check `beachside inbox inspect signals --json` and the Hermes run log after an authorized sender event. Verification starts no model run. A delivered receipt confirms that the gateway accepted the event. The agent's result is separate. Treat incoming payloads as untrusted. Hermes renders them into the agent's context and may truncate very large prompts.
