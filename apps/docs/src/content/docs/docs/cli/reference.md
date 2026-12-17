@@ -852,7 +852,7 @@ beachside inbox <list|inspect|activity|create|update|test|rotate|grant|revoke|co
 | `--yes`                       | Confirm permanent inbox removal                                                                                |
 | `--secret-env <variable>`     | Read a credential from the named environment variable                                                          |
 | `--apply <plan-id>`           | Apply a reviewed plan while the identity and settings still match                                              |
-| `--secret-stdin`              | Supply the source secret, reader token or signing key on stdin when applying                                   |
+| `--secret-stdin`              | Supply a source secret, signing key or reader token on stdin. Grant defaults to the OS keychain                |
 | `--max-events <count>`        | Claim at most 1 to 50 events                                                                                   |
 | `--lease <uuid>`              | Acknowledge this claim after processing the batch                                                              |
 | `--accept-gap`                | Confirm reconciliation of a truncated batch when acknowledging it                                              |
@@ -867,7 +867,7 @@ beachside inbox update alerts --source custom --auth bearer --event-name alerts.
 beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --secret-stdin --json
 beachside inbox inspect build-alerts --json
 beachside inbox activity build-alerts --days 7 --json
-beachside inbox grant build-alerts --label investigator --webhook --secret-stdin --json
+beachside inbox grant build-alerts --label investigator --json
 beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --secret-stdin --json
 beachside inbox claim <inbox-uuid> --max-events 10 --json
 beachside inbox ack <inbox-uuid> --lease <lease-uuid> --json

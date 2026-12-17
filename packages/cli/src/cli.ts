@@ -1046,7 +1046,7 @@ export const commands: readonly CommandSpec[] = [
       "beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --secret-stdin --json",
       "beachside inbox inspect build-alerts --json",
       "beachside inbox activity build-alerts --days 7 --json",
-      "beachside inbox grant build-alerts --label investigator --webhook --secret-stdin --json",
+      "beachside inbox grant build-alerts --label investigator --json",
       "beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --secret-stdin --json",
       "beachside inbox claim <inbox-uuid> --max-events 10 --json",
       "beachside inbox ack <inbox-uuid> --lease <lease-uuid> --json",

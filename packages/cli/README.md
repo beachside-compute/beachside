@@ -43,6 +43,8 @@ Directory copies (`cp -r` and `push`) transfer file contents, permission bits an
 | `cat <sandbox>:/path` | Print a file |
 | `init [<provider>] [--api-key] [--set k=v] [--network] [--store] [--default] [--try]` | Set up providers: guided in a terminal, flag-driven everywhere else |
 | `inbox list` · `inbox inspect <name>` | Check shared usage, [managed inboxes](https://beachside.run/docs/cli/cloud/#managed-inboxes), receipts and MCP Events subscriptions. Owners and scoped organization keys can configure an inbox in one command. |
+| `inbox create <name>` | Get the intake URL, MCP server and subscription arguments in the create receipt. |
+| `inbox grant <name> --label <reader>` | Generate a token in the OS keychain and return a reference for claim and ack. An installer can instead supply a reader token from the target's secret store. |
 | `inbox activity <name> --days 7` | View aggregate intake, repeat reads and webhook attempts for the last 1, 7 or 30 days. |
 | `inbox claim <uuid>` · `inbox ack <uuid> --lease <uuid>` | Process events using an inbox reader token and an independent durable checkpoint. |
 | `doctor` | Check config, credentials and the connection; creates nothing |

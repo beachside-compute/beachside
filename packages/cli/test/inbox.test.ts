@@ -183,6 +183,67 @@ let modifyReceipt:
 let postStatus: number | undefined;
 let lastSignatureValid: boolean;
 let lastSample: string | undefined;
+let granted: string;
+let keyring: Map<string, string>;
+let mismatch: boolean;
+
+// Exercise the real stdin-only keychain protocol against an in-memory test double.
+async function keychain() {
+  const tool = process.platform === "darwin" ? "security" : "secret-tool";
+  await writeFile(
+    join(dir, tool),
+    `#!${process.execPath}
+const args=process.argv.slice(2);
+if (args.some(arg=>arg.includes("bci_"))) process.exit(1);
+const input=["-i","store"].includes(args[0]) ? await Bun.stdin.text() : "";
+const response=await fetch(process.env.BEACHSIDE_CLOUD_URL+"/keyring",{
+  method:"POST",body:JSON.stringify({args,input}),
+});
+if (!response.ok) process.exit(1);
+process.stdout.write(await response.text());
+`,
+    { mode: 0o700 },
+  );
+
+  return { PATH: dir };
+}
+
+async function keyringRequest(req: Request) {
+  const { args, input } = z
+    .object({ args: z.array(z.string()), input: z.string() })
+    .parse(await req.json());
+
+  const action = args[0];
+  const mac = action === "-i";
+
+  const account = mac
+    ? /-a "([^"]+)"/.exec(input)?.[1]
+    : args[args.indexOf(process.platform === "darwin" ? "-a" : "account") + 1];
+
+  if (!account) return new Response(null, { status: 400 });
+
+  if (mac || action === "store") {
+    const token = mac ? /-w "([^"]+)"/.exec(input)?.[1] : input;
+
+    if (!token || !/^bci_[A-Za-z0-9_-]{43}$/.test(token))
+      return new Response(null, { status: 400 });
+    keyring.set("keychain://beachside/" + account, token);
+
+    return new Response(null);
+  }
+
+  const ref = "keychain://beachside/" + account;
+
+  if (action === "clear" || action === "delete-generic-password") {
+    keyring.delete(ref);
+
+    return new Response(null);
+  }
+
+  const value = keyring.get(ref);
+
+  return value ? new Response(mismatch ? "wrong" : value) : new Response(null, { status: 404 });
+}
 
 const response = <T>(data: T, status = 200) =>
   Response.json({ ...data, additional: hidden }, { status });
@@ -200,12 +261,17 @@ beforeEach(async () => {
   postStatus = undefined;
   lastSignatureValid = false;
   lastSample = undefined;
+  granted = reader;
+  keyring = new Map();
+  mismatch = false;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);
       const p = url.pathname;
+
+      if (p === "/keyring") return keyringRequest(req);
       calls.push(req.method + " " + p + url.search);
       const replace = override?.(req);
 
@@ -213,7 +279,7 @@ beforeEach(async () => {
       const auth = req.headers.get("authorization");
 
       if (p.startsWith("/api/inboxes/")) {
-        if (auth !== "Bearer " + reader) return new Response(null, { status: 401 });
+        if (auth !== "Bearer " + granted) return new Response(null, { status: 401 });
 
         const input = z
           .object({
@@ -352,6 +418,8 @@ beforeEach(async () => {
 
       submitted.push(post);
 
+      if (action === "grant" && post.secret && !postStatus) granted = post.secret;
+
       const created =
         action === "create"
           ? z
@@ -433,7 +501,17 @@ async function invoke(args: string[], options: Options = {}) {
     stdinTerminal: options.stdinTerminal,
   });
 
-  for (const secret of [hidden, user.email, token, key, reader, hookKey, inboxKey])
+  for (const secret of [
+    hidden,
+    user.email,
+    token,
+    key,
+    reader,
+    hookKey,
+    inboxKey,
+    granted,
+    ...keyring.values(),
+  ])
     expect(result.stdout + result.stderr).not.toContain(secret);
 
   return result;
@@ -1152,6 +1230,74 @@ test("untrusted or missing create details leave the result unconfirmed without a
   expect(submitted).toHaveLength(cases.length);
   expect(calls).not.toContain("GET " + path);
 });
+
+const localKeychain = test.skipIf(!["linux", "darwin", "freebsd"].includes(process.platform));
+const grant = ["grant", name, "--label", "automatic", "--webhook"];
+
+localKeychain(
+  "automatic grant verifies the keychain first and another process can claim and ack by reference",
+  async () => {
+    const env = await keychain();
+    const planned = await cli([...grant, "--dry-run"], { env });
+    expect(planned.data).toMatchObject({ readerStorage: "keychain", needsSecret: false });
+    expect(keyring.size).toBe(0);
+    const result = await cli(confirm(grant, planned.data.planId), { env });
+    const ref = z.string().parse(result.data.readerRef);
+    expect(ref).toStartWith("keychain://beachside/inbox.");
+    expect(keyring.size).toBe(1);
+    expect(keyring.get(ref) === submitted[0]?.secret).toBeTrue();
+    expect(submitted[0]?.input.webhook).toBeTrue();
+
+    const child = {
+      env: { ...env, BEACHSIDE_INBOX_TOKEN: ref, BEACHSIDE_CONFIG: join(dir, "absent.json") },
+    };
+
+    expect((await cli(["claim", inboxId, "--max-events", "1"], child)).data.lease).toBe(lease);
+    expect(
+      (await cli(["ack", inboxId, "--lease", lease, "--accept-gap"], child)).data.acknowledged,
+    ).toBeTrue();
+    const count = calls.length;
+    expect((await cli(["claim", crypto.randomUUID()], child)).error.code).toBe("USAGE");
+    expect(
+      (
+        await cli(["claim", inboxId], {
+          env: { ...child.env, BEACHSIDE_CLOUD_URL: "https://other.example.org" },
+        })
+      ).error.code,
+    ).toBe("USAGE");
+    expect(calls).toHaveLength(count);
+  },
+);
+
+localKeychain("a missing or unverified keychain cannot leave an unreachable grant", async () => {
+  expect((await cli(grant, { env: { PATH: dir } })).error.code).toBe("SECRET_TOOL_MISSING");
+  const env = await keychain();
+  mismatch = true;
+  expect((await cli(grant, { env })).error.code).toBe("SECRET_UNAVAILABLE");
+  expect(submitted).toHaveLength(0);
+  expect(keyring.size).toBe(0);
+});
+
+localKeychain(
+  "a definitive refusal discards only the new item, uncertain grants keep their recovery reference",
+  async () => {
+    const env = await keychain();
+    const saved = await invoke(grant, { env, human: true });
+    expect(saved.code).toBe(0);
+    const original = Array.from(keyring.keys())[0]!;
+    expect(saved.stdout).toContain("BEACHSIDE_INBOX_TOKEN=" + original);
+    postStatus = 409;
+    expect((await cli(grant, { env })).error.code).toBe("CONFLICT");
+    expect(Array.from(keyring.keys())).toEqual([original]);
+    postStatus = 503;
+    const result = await cli(grant, { env });
+    expect(result.error.code).toBe("OUTCOME_UNKNOWN");
+    expect(keyring.size).toBe(2);
+    expect(result.error.hint).toContain(Array.from(keyring.keys())[1]!);
+    expect(submitted).toHaveLength(3);
+    expect(new Set(submitted.map((p) => p.secret)).size).toBe(3);
+  },
+);
 
 test("reject a malformed grant before sending it and allow a saved token for the reviewed plan", async () => {
   const args = ["grant", name, "--label", "observer"];
