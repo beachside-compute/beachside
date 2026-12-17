@@ -10,7 +10,10 @@ export const destination = z.strictObject({
   revision: z.int().positive(),
   url: z
     .string()
-    .regex(/^https:\/\/beachside-3000\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.boxd\.sh\/events$/),
+    .regex(
+      /^https:\/\/beachside-3000\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.boxd\.sh(?::[1-9]\d{0,4})?\/events$/,
+    )
+    .refine((url) => URL.canParse(url)),
 });
 
 export type Destination = z.infer<typeof destination>;
@@ -34,7 +37,7 @@ export const initial: Destination = {
 export const replacement = {
   ...initial,
   revision: 2,
-  url: "https://beachside-3000.new.boxd.sh/events",
+  url: "https://beachside-3000.new.boxd.sh:8080/events",
 };
 
 type Caller = typeof owner;
