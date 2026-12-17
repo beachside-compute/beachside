@@ -695,6 +695,28 @@ test("scoped keys allow a fresh agent to operate without a session, including in
   expect(calls).not.toContain("GET /api/me");
 });
 
+test("an organization key cannot double as a source credential", async () => {
+  const env = { BEACHSIDE_TOKEN: inboxKey };
+  const result = await cli([...create, "--secret-env", "BEACHSIDE_TOKEN"], { env });
+  expect(result.error.code).toBe("USAGE");
+  expect(calls).toEqual(["GET /api/token"]);
+});
+
+test("a key revoked after discovery identifies the credential for reads and writes", async () => {
+  const env = { BEACHSIDE_TOKEN: inboxKey };
+  override = (req) =>
+    new URL(req.url).pathname === path ? new Response(null, { status: 401 }) : undefined;
+
+  for (const args of [
+    ["inspect", name],
+    [...create, "--secret-stdin"],
+  ]) {
+    const result = await cli(args, { env, stdin: key });
+    expect(result.error.code).toBe("UNAUTHENTICATED");
+    expect(result.error.message).toContain("BEACHSIDE_TOKEN");
+  }
+});
+
 test("unrelated credentials cannot manage inboxes", async () => {
   expect((await cli(["inspect", name], { env: { BEACHSIDE_TOKEN: "machine" } })).error.code).toBe(
     "FORBIDDEN",

@@ -12,7 +12,10 @@ export const conflict = (message: string) => new CliError("CONFLICT", message, r
 export const malformed = () =>
   new CliError("UNAVAILABLE", "Cloud did not confirm the requested organization, inbox or receipt");
 
-function failure(status: number, reader: boolean) {
+function failure(status: number, { token, reader }: Pick<Effect, "token" | "reader">) {
+  if (status === 401 && token?.startsWith("bst_"))
+    return new CliError("UNAUTHENTICATED", "Check BEACHSIDE_TOKEN for expiry or revocation");
+
   if (status === 401)
     return reader
       ? new CliError("UNAUTHENTICATED", "Check the inbox reader token and UUID")
@@ -56,10 +59,7 @@ export async function operator(session: Session, read: boolean) {
     const url = cloudUrl(session.ctx.env);
     const res = await callCloud(session, url, "/api/token", { token: key, timeoutMs: 15_000 });
 
-    if (res.status === 401)
-      throw new CliError("UNAUTHENTICATED", "Check BEACHSIDE_TOKEN for expiry or revocation");
-
-    if (res.status !== 200) throw failure(res.status, false);
+    if (res.status !== 200) throw failure(res.status, { token: key });
 
     const access = await parseBody(
       res,
@@ -133,7 +133,7 @@ export async function read<T>(
     body,
   });
 
-  if (res.status !== 200) throw failure(res.status, false);
+  if (res.status !== 200) throw failure(res.status, auth);
   const checked = await parseBody(res, schema);
 
   if (!checked.success) throw malformed();
@@ -213,7 +213,7 @@ export async function submit(session: Session, effect: Effect) {
   if (response.status >= 400 && response.status < 500 && response.status !== 408) {
     if (effect.action === "test" && response.status === 401)
       throw new CliError("UNAUTHENTICATED", "Check the source credential and clock");
-    throw failure(response.status, Boolean(effect.reader));
+    throw failure(response.status, effect);
   }
 
   if (!response.ok) throw unknown(effect);
