@@ -1,6 +1,7 @@
 """Hermes route script. Settings are supplied by the installer, never the webhook."""
 
 import json
+import os
 import re
 import sys
 from datetime import datetime
@@ -12,9 +13,12 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def read(path):
-    from hermes_cli.config import get_env_value
-    token = get_env_value(SETTINGS["credential"])
+def read(path, *, checking=False):
+    if checking:
+        token = os.environ.get(SETTINGS["credential"])
+    else:
+        from hermes_cli.config import get_env_value
+        token = get_env_value(SETTINGS["credential"])
     if not token:
         raise ValueError("missing credential")
     request = Request(f"https://{SETTINGS['host']}/api/0/organizations/{SETTINGS['org']}/{path}",
@@ -63,7 +67,7 @@ def process(message):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--check"]:
         try:
-            issues = read(f"issues/?project={SETTINGS['project']}&limit=1")
+            issues = read(f"issues/?project={SETTINGS['project']}&limit=1", checking=True)
             ok = isinstance(issues, list) and all(
                 i["project"]["id"] == SETTINGS["project"] for i in issues
             )

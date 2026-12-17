@@ -290,17 +290,25 @@ export async function verifyHook(endpoint: string, key: string, request: Request
   // Cloud authenticates before ignoring actions that cannot open an incident.
   const body = JSON.stringify({ action: "beachside-verification" });
 
-  const response = await request(new URL(endpoint), {
-    method: "POST",
-    body,
-    redirect: "error",
-    signal: AbortSignal.timeout(15000),
-    headers: {
-      "content-type": "application/json",
-      "sentry-hook-resource": "issue",
-      "sentry-hook-signature": createHmac("sha256", key).update(body).digest("hex"),
-    },
-  });
+  let response;
+
+  try {
+    response = await request(new URL(endpoint), {
+      method: "POST",
+      body,
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        "content-type": "application/json",
+        "sentry-hook-resource": "issue",
+        "sentry-hook-signature": createHmac("sha256", key).update(body).digest("hex"),
+      },
+    });
+  } catch {
+    throw new SetupError(
+      "Could not reach the Cloud intake URL to verify the source signature. Check connectivity and retry.",
+    );
+  }
 
   if (response.status !== 204)
     throw new SetupError(

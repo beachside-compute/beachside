@@ -16,6 +16,7 @@ class TestSetup(unittest.TestCase):
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         self.home = Path(home.name)
+        self.enterContext(patch("receiver.healthy", return_value=True))
         self.values = {}
         self.config = SimpleNamespace(get_env_value=self.values.get,
                                       save_env_value_secure=Mock(side_effect=self.values.__setitem__))
@@ -66,6 +67,27 @@ class TestSetup(unittest.TestCase):
         self.assertEqual(install.install(self.request), {"error": "changed"})
         self.assertEqual(path.read_text(), "local edit")
         self.assertEqual(self.values[self.token_key], "test-value")
+
+    def test_real_check_subprocess_validates_the_proposed_token_before_saving(self):
+        self.request["source"].update(host="sentry.invalid", org="team")
+        # Stand in for the network and a profile which always returns stale credentials.
+        self.request["program"] = """
+import io, sys, types, urllib.request
+sys.modules['hermes_cli.config'] = types.SimpleNamespace(get_env_value=lambda key: "stale")
+def respond(request, timeout):
+    if request.get_header("Authorization") != "Bearer candidate":
+        raise ValueError("denied")
+    return io.BytesIO(b"[]")
+urllib.request.build_opener = lambda *args: types.SimpleNamespace(open=respond)
+""" + Path(__file__).with_name("production.py").read_text()
+        for previous in (None, "stale"):
+            self.values[self.token_key] = previous
+            self.request["readToken"] = "rejected"
+            self.assertEqual(install.install(self.request), {"error": "denied"})
+            self.assertEqual(self.values[self.token_key], previous)
+            self.request["readToken"] = "candidate"
+            self.assertIn("script", install.install(self.request))
+            self.assertEqual(self.values[self.token_key], "candidate")
 
     @patch("install.subprocess.run")
     def test_failed_credential_write_or_readback_does_not_confirm_install(self, run):

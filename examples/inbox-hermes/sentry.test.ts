@@ -9,10 +9,13 @@ import { options, setup } from "./sentry";
 test.skipIf(!process.env.CI && !Bun.which("python3"))(
   "sandbox installer, route merge and production filter pass their offline tests",
   () => {
-    const result = Bun.spawnSync(["python3", "-B", "-m", "unittest", "discover"], {
-      cwd: import.meta.dir,
-      env: { PATH: process.env.PATH, PYTHONNOUSERSITE: "1" },
-    });
+    const result = Bun.spawnSync(
+      ["python3", "-B", "-m", "unittest", "test_setup", "test_production"],
+      {
+        cwd: import.meta.dir,
+        env: { PATH: process.env.PATH, PYTHONNOUSERSITE: "1" },
+      },
+    );
 
     expect(result.exitCode, result.stderr.toString()).toBe(0);
   },
@@ -110,6 +113,8 @@ function scenario() {
 
       expect(headers.get("sentry-hook-signature") === mac).toBeTrue();
       state.checks++;
+
+      if (state.effect === "offline") throw new Error("network error");
 
       return new Response(null, { status: state.effect === "key" ? 401 : 204 });
     }
@@ -249,6 +254,14 @@ test("each installer failure points to the Sentry setup step and stops before ac
     await expect(f.invoke()).rejects.toThrow(hint);
     expect(f.writes).toEqual(["inbox", "script"]);
   }
+});
+
+test("a transport failure verifying intake identifies the check and stops before setup", async () => {
+  const f = scenario();
+  f.state.effect = "offline";
+  await expect(f.invoke()).rejects.toThrow("Cloud intake URL to verify the source signature");
+  expect(f.state.checks).toBe(1);
+  expect(f.writes).toEqual(["inbox"]);
 });
 
 test("failures confirm neither agent setup nor Sentry routing and never repeat a mutation", async () => {

@@ -26,6 +26,12 @@ class TestProduction(unittest.TestCase):
                 self.assertEqual(result["data"]["evidence"]["exception"], {"type": "KeyError"})
                 self.assertEqual(result["data"]["evidence"]["status"], "production")
 
+    def test_regression_does_not_substitute_a_later_production_occurrence(self):
+        self.incident["kind"] = "regressed"
+        self.event["dateCreated"] = "2026-01-01T00:00:02Z"
+        with patch.object(production, "read", return_value=self.event):
+            self.assertEqual(production.evidence(self.incident), {"status": "occurrence-changed"})
+
     def test_staging_is_filtered_and_an_outage_is_visible(self):
         self.event["tags"][0]["value"] = "staging"
         with patch.object(production, "read", return_value=self.event):
