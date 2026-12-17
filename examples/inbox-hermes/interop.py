@@ -95,8 +95,23 @@ async def verify():
             assert (await deliver(event))[0] == 202
             assert len(admissions) == 1 and admissions[0].message_id == "mcp-event:e1"
             assert "Record the incident." in admissions[0].text and '"{eventId}"' in admissions[0].text
+            before = webhook._load_subscriptions()[key]
+            current = receiver.setup(request)
+            change = {**args, "action": "prepare", "reader": current["reader"],
+                      "revision": current["revision"], "taskOnly": {"id": grant["id"], "url": current["url"]},
+                      "instructions": "Propose a draft PR for a verified fix."}
+            with patch.object(receiver, "ensure_listener", side_effect=AssertionError):
+                updated = receiver.setup(change)
+            assert updated["reader"] == installed["reader"]
+            assert updated["revision"] != current["revision"]
+            after = webhook._load_subscriptions()[key]
+            assert after == {**before, "prompt": after["prompt"]}
+            assert receiver.setup(request)["id"] == grant["id"]
+            assert (await deliver({**event, "eventId": "e2"}))[0] == 202
+            assert len(admissions) == 2 and "Propose a draft PR" in admissions[1].text
+            assert "Record the incident." not in admissions[1].text
             assert (await deliver({"type": "terminated"}))[0] == 200
-            assert len(admissions) == 1 and key not in events._load_state()
+            assert len(admissions) == 2 and key not in events._load_state()
             assert key not in webhook._load_subscriptions()
             revised = receiver.setup({**request, "subscription": {
                 **request["subscription"], "name": "demo.created.v2"}})
@@ -113,4 +128,4 @@ if __name__ == "__main__":
         os.environ.update(PATH=path, HOME=home, HERMES_HOME=str(Path(home) / ".hermes"),
                           HERMES_TELEMETRY="false")
         asyncio.run(verify())
-    print("PASS signed challenge, no expiry, restart, forged signature, prompt, revocation and rediscovery")
+    print("PASS signed challenge, no expiry, restart, forged signature, hot task update, revocation and rediscovery")

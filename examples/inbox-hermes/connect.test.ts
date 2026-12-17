@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { connect } from "./connect";
+import { connect, taskInput } from "./connect";
 import { environment, inspect } from "./operator";
 import { fixture } from "./hermes.fixture";
 
@@ -28,6 +28,47 @@ test("a scoped grant and signed no-expiry delivery survive a second setup", asyn
   expect(JSON.stringify(first)).not.toContain("bci_");
   expect(await connect(f.cli, f.options, f.item)).toEqual(first);
   expect(f.calls.filter((x) => x === "grant" || x === "subscribe")).toEqual(["grant", "subscribe"]);
+});
+
+test("ambiguous or empty task inputs are rejected before touching a sandbox", async () => {
+  const f = fixture();
+  await expect(taskInput({ "instructions-stdin": true, instructions: "first" })).rejects.toThrow(
+    "one input",
+  );
+  await expect(connect(f.cli, { ...f.options, "task-only": true }, f.item)).rejects.toThrow(
+    "new task",
+  );
+  expect(f.calls).toHaveLength(0);
+});
+
+test("task-only edits reuse the exact live route without a new preview, reader or verification", async () => {
+  const f = fixture();
+  const task = { ...f.options, "task-only": true, instructions: "Record a proposed fix." };
+  await expect(connect(f.cli, task, f.item)).rejects.toThrow("No matching Hermes subscription");
+  expect(f.calls).not.toContain("grant");
+  const first = await connect(f.cli, f.options, f.item);
+  f.settings.protected = true;
+  f.calls.length = 0;
+  expect(await connect(f.cli, { ...task, "dry-run": true }, f.item)).toMatchObject({
+    grantReader: false,
+    subscribe: false,
+    setInstructions: true,
+    enableListener: false,
+  });
+  expect(f.settings.task).toBe("");
+  const update = await connect(f.cli, task, f.item);
+  expect(update).toMatchObject({ subscription: f.target, active: true });
+  expect(update.revision).not.toBe(first.revision);
+  expect(f.settings.task).toBe(task.instructions);
+  expect(JSON.stringify(update)).not.toContain(task.instructions);
+  expect(await connect(f.cli, task, f.item)).toEqual(update);
+  expect(f.calls).not.toContain("preview");
+  expect(f.calls).not.toContain("grant");
+  expect(f.calls).not.toContain("subscribe");
+  f.item.destinations = [];
+  f.calls.length = 0;
+  await expect(connect(f.cli, task, f.item)).rejects.toThrow("No active Cloud subscription");
+  expect(f.calls).not.toContain("prepare");
 });
 
 test("a new callback port needs a new subscription but keeps the inbox reader", async () => {

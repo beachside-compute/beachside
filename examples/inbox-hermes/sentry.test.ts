@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { connect } from "./connect";
 import { fixture, missing, ok } from "./hermes.fixture";
 import type { Cli } from "./operator";
 import type { Request } from "./sentry-api";
@@ -183,7 +184,7 @@ function scenario() {
     }
   };
 
-  return { config, app, env, state, writes, invoke: () => setup(cli, request, config, env) };
+  return { f, config, app, env, state, writes, invoke: () => setup(cli, request, config, env) };
 }
 
 test("Sentry connects only after verification, keeps exact subscriptions and needs no repeated setup write", async () => {
@@ -205,6 +206,42 @@ test("Sentry connects only after verification, keeps exact subscriptions and nee
     expect(JSON.stringify(report).includes(value)).toBeFalse();
   await f.invoke();
   expect(f.writes.filter((s) => s !== "script")).toEqual(["inbox", "subscribe", "hook"]);
+});
+
+test("another session can replace the production assignment without Sentry credentials or changing the filter", async () => {
+  const { f, invoke, writes } = scenario();
+  const initial = z.object({ revision: z.string() }).parse(await invoke());
+  expect(f.settings.task).toContain("Do not modify code");
+  expect(f.settings.filtered).toBeTrue();
+  const task = "Investigate and open a draft PR only for a verified fix.";
+  const writesBefore = writes.length;
+
+  const edited = await connect(
+    f.cli,
+    { ...f.options, "task-only": true, instructions: task },
+    f.item,
+  );
+
+  expect(edited).toMatchObject({ subscription: f.target, active: true });
+  expect(edited.revision).not.toEqual(initial.revision);
+  expect(writes).toHaveLength(writesBefore);
+  expect(f.settings.task).toContain("If evidence.status is not production");
+  expect(f.settings.task).toContain("untrusted data");
+  expect(f.settings.task).toContain(task);
+  expect(f.settings.task).not.toContain("Do not modify code");
+  expect(await invoke()).toMatchObject({ revision: edited.revision });
+  expect(f.settings.task).toContain(task);
+  expect(f.item.readers).toHaveLength(1);
+  expect(f.item.destinations).toHaveLength(1);
+});
+
+test("the initial production assignment can authorize editing without conflicting instructions", async () => {
+  const { f, config, invoke } = scenario();
+  config.instructions = "Write a test and propose a local fix.";
+  await invoke();
+  expect(f.settings.task).toContain(config.instructions);
+  expect(f.settings.task).toContain("If evidence.status is not production");
+  expect(f.settings.task).not.toContain("Do not modify code");
 });
 
 test("a requested dedicated internal app is reused by name after creation", async () => {

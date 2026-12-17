@@ -114,6 +114,29 @@ urllib.request.build_opener = lambda *args: types.SimpleNamespace(open=respond)
         self.assertIsNone(receiver.setup(other)["reader"])
         self.config.save_env_value_secure.assert_called_once()
 
+    def test_task_change_cannot_overwrite_a_concurrent_edit_or_confirm_a_failed_save(self):
+        start = {"action": "prepare", "key": self.key, "reader": None, "inbox": "alerts",
+                 "port": 8644, "base": "https://example.org", "token": "bci_" + "a" * 43,
+                 "mcp": "https://cloud.example.org/mcp",
+                 "subscription": {"name": "sentry.issue", "arguments": {"inboxId": "abc"}}}
+        installed = receiver.setup(start)
+        current = {"url": "https://example.org/webhooks/" + self.key, "id": "sub_" + "a" * 48}
+        state = {"subscription_id": current["id"], "url": current["url"], "refresh_before": None}
+        sys.modules["tools.mcp"].events._load_state = lambda: {self.key: state}
+        task = {**start, **installed, "token": None, "taskOnly": current, "instructions": "Draft a fix"}
+        self.webhook._replace_subscription.reset_mock()
+        with self.assertRaisesRegex(receiver.Problem, "changed"):
+            receiver.setup({**task, "taskOnly": {**current, "id": "different"}})
+        self.routes[self.key]["prompt"] = "newer"
+        with self.assertRaisesRegex(receiver.Problem, "changed"):
+            receiver.setup(task)
+        self.webhook._replace_subscription.assert_not_called()
+        self.webhook._replace_subscription.side_effect = None
+        with self.assertRaisesRegex(receiver.Problem, "changed"):
+            receiver.setup({**task, "revision": receiver.revision(self.routes[self.key])})
+        self.assertEqual(self.routes[self.key]["prompt"], "newer")
+        self.config.save_env_value_secure.assert_called_once()
+
     def test_prepare_only_installs_a_script_for_this_route_and_preserves_other_settings(self):
         token = "bci_" + "a" * 43
         prepare = {"action": "prepare", "key": self.key, "reader": receiver.label(token),
@@ -127,8 +150,10 @@ urllib.request.build_opener = lambda *args: types.SimpleNamespace(open=respond)
         receiver.setup({**prepare, "reader": None, "token": token, "instructions": "Investigate"})
         before = self.routes[self.key]
         self.assertNotIn("script", before)
+        prepare["revision"] = receiver.revision(before)
         receiver.setup({**prepare, "script": self.script})
         self.assertEqual(self.routes[self.key], {**before, "script": self.script})
+        prepare["revision"] = receiver.revision(self.routes[self.key])
         self.webhook._replace_subscription.reset_mock()
         receiver.setup({**prepare, "script": self.script})
         receiver.setup(prepare)
