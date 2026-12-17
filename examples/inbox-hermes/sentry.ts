@@ -32,13 +32,23 @@ function matches(item: Inbox, source: Source) {
   );
 }
 
+const installationErrors = {
+  missing: "Provide SENTRY_READ_TOKEN from the integration's credential store.",
+  denied: "Hermes could not confirm project issue access. Check SENTRY_READ_TOKEN and the project.",
+  credential: "Hermes could not save SENTRY_READ_TOKEN. Check the profile's credential store.",
+  changed:
+    "The existing Sentry script differs from the expected file. Inspect the sandbox scripts directory.",
+  unknown:
+    "Could not confirm Sentry script installation. Inspect the sandbox profile before retrying.",
+};
+
 const installed = z.union([
   z.object({ script: z.string().regex(/^beachside-mcp-[a-z0-9-]+\.py$/) }),
-  z.object({ error: z.enum(["missing", "denied"]) }).transform(() => {
-    throw new SetupError(
-      "Hermes could not confirm project issue access. Check the integration's SENTRY_READ_TOKEN.",
-    );
-  }),
+  z
+    .object({ error: z.enum(["missing", "denied", "credential", "changed", "unknown"]) })
+    .transform(({ error }) => {
+      throw new SetupError(installationErrors[error]);
+    }),
 ]);
 
 export async function setup(
@@ -142,7 +152,15 @@ export async function setup(
   const receipt = await connect(cli, config, item, async (sandbox, route) => {
     const program = await Bun.file(new URL("./production.py", import.meta.url)).text();
     const input = JSON.stringify({ source, program, route, readToken });
-    const { script } = await execute(cli, sandbox, "install.py", input, installed);
+
+    const { script } = await execute(
+      cli,
+      sandbox,
+      "install.py",
+      input,
+      installed,
+      installationErrors.unknown,
+    );
 
     const instructions = [
       "Investigate only confirmed production errors for Sentry " +

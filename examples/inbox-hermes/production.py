@@ -53,7 +53,7 @@ def process(message):
     try:
         result = evidence(message["data"])
     except Exception:
-        # A nonzero script exit tells Hermes to silently ignore an acknowledged event.
+        # Give the agent a reason to record the missing evidence and stop.
         result = {"status": "unavailable"}
     if result is None:
         return "[SILENT]"

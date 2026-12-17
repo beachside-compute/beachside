@@ -120,6 +120,7 @@ export async function execute<T>(
   file: "receiver.py" | "install.py",
   input: string,
   schema: z.ZodType<T>,
+  invalid: string,
 ) {
   const program = await Bun.file(new URL(file, import.meta.url)).text();
 
@@ -143,22 +144,23 @@ export async function execute<T>(
     input,
   );
 
-  const receipt = decode(
+  return decode(schema, output.stdout, invalid);
+}
+
+function remote<T>(cli: Cli, id: string, data: Request, schema: z.ZodType<T>) {
+  return execute(
+    cli,
+    id,
+    "receiver.py",
+    JSON.stringify(data),
     z.union([
       failure.transform(({ error }) => {
         throw new SetupError(failures[error]);
       }),
       schema,
     ]),
-    output.stdout,
     failures.unknown,
   );
-
-  return receipt;
-}
-
-function remote<T>(cli: Cli, id: string, data: Request, schema: z.ZodType<T>) {
-  return execute(cli, id, "receiver.py", JSON.stringify(data), schema);
 }
 
 function active(item: Inbox, id: string | null, host: string) {

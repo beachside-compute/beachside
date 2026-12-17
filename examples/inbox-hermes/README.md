@@ -46,7 +46,7 @@ If the request authorizes creating a new dedicated integration, replace `--app a
 
 Cloud accepts only the matching project's new and regressed error issues for this source. The Hermes script reads the [issue occurrence](https://docs.sentry.io/api/events/retrieve-an-issue-event/) and checks the issue, project, occurrence time and environment. A confirmed non-production event starts no agent run. If evidence is unavailable, ambiguous or already superseded, the prompt asks the agent to record that problem and stop. For a confirmed production occurrence it asks for a local investigation, evidence and a proposed test. No edits or external publication are requested. These are agent instructions. Use a sandbox with appropriate read access and tool permissions.
 
-Run `python examples/inbox-hermes/test_production.py` for the offline filter tests.
+Run `python3 -B -m unittest discover -s examples/inbox-hermes` for the offline installer, route and filter tests. Bun runs them in CI and locally when Python 3 is available.
 
 ## Observe and recover
 

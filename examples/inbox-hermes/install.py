@@ -30,10 +30,6 @@ def install(request):
                             stderr=subprocess.DEVNULL, timeout=15)
     if result.returncode:
         return {"error": "denied"}
-    if current != wanted:
-        config.save_env_value_secure(credential, wanted)
-        if config.get_env_value(credential) != wanted:
-            return {"error": "credential"}
     root.mkdir(mode=0o700, exist_ok=True)
     try:
         with path.open("xb") as out:
@@ -41,6 +37,13 @@ def install(request):
     except FileExistsError:
         if path.is_symlink() or path.read_bytes() != content:
             return {"error": "changed"}
+    if current != wanted:
+        try:
+            config.save_env_value_secure(credential, wanted)
+            if config.get_env_value(credential) != wanted:
+                return {"error": "credential"}
+        except Exception:
+            return {"error": "credential"}
     return {"script": path.name}
 
 

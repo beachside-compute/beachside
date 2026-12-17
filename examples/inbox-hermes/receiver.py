@@ -160,6 +160,9 @@ def setup(req):
         raise Problem("changed")
     base = req["base"]
     if req["action"] == "prepare":
+        script = req.get("script")
+        if script and not re.fullmatch(r"beachside-" + re.escape(key) + r"-[a-f0-9]{16}\.py", script):
+            raise Problem("changed")
         ensure_listener(config, port, enabled)
         if req.get("token"):
             candidate = req["token"]
@@ -175,9 +178,6 @@ def setup(req):
             server, event["name"],
             instructions or "Summarize this event and record your findings. Take no external actions."
         )
-        script = req.get("script")
-        if script and not re.fullmatch(r"beachside-" + re.escape(key) + r"-[a-f0-9]{16}\.py", script):
-            raise Problem("changed")
         changes = {"script": script} if script else {}
         if route is None:
             route = {**changes, "description": f"Beachside inbox {req['inbox']}", "mcp_event": event,

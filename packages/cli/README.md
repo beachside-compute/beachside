@@ -42,7 +42,7 @@ Directory copies (`cp -r` and `push`) transfer file contents, permission bits an
 | `push <sandbox>[:/dir] [path]` | Send a local folder's git-tracked and unignored files (default `.` to `~/work`); `run --push <path>` does the same before its command |
 | `cat <sandbox>:/path` | Print a file |
 | `init [<provider>] [--api-key] [--set k=v] [--network] [--store] [--default] [--try]` | Set up providers: guided in a terminal, flag-driven everywhere else |
-| `inbox list` · `inbox inspect <name>` | Check shared usage, [managed inboxes](https://beachside.run/docs/cli/cloud/#managed-inboxes), receipts and MCP Events subscriptions. Owners can preview and apply settings. |
+| `inbox list` · `inbox inspect <name>` | Check shared usage, [managed inboxes](https://beachside.run/docs/cli/cloud/#managed-inboxes), receipts and MCP Events subscriptions. Owners and scoped organization keys can configure an inbox in one command. |
 | `inbox activity <name> --days 7` | View aggregate intake, repeat reads and webhook attempts for the last 1, 7 or 30 days. |
 | `inbox claim <uuid>` · `inbox ack <uuid> --lease <uuid>` | Process events using an inbox reader token and an independent durable checkpoint. |
 | `doctor` | Check config, credentials and the connection; creates nothing |

@@ -6,6 +6,18 @@ import type { Cli } from "./operator";
 import type { Request } from "./sentry-api";
 import { options, setup } from "./sentry";
 
+test.skipIf(!process.env.CI && !Bun.which("python3"))(
+  "sandbox installer, route merge and production filter pass their offline tests",
+  () => {
+    const result = Bun.spawnSync(["python3", "-B", "-m", "unittest", "discover"], {
+      cwd: import.meta.dir,
+      env: { PATH: process.env.PATH, PYTHONNOUSERSITE: "1" },
+    });
+
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  },
+);
+
 function scenario() {
   const f = fixture();
   const source = { kind: "sentry", installation: randomUUID(), project: "17" };
@@ -33,7 +45,7 @@ function scenario() {
     isDisabled: false,
   };
 
-  const state = { inbox: false, app: true, effect: "", checks: 0 };
+  const state = { inbox: false, app: true, effect: "", installError: "", checks: 0 };
   const writes: string[] = [];
 
   const cli: Cli = async (args, stdin) => {
@@ -70,8 +82,8 @@ function scenario() {
           exitCode: 0,
           truncated: false,
           stdout: JSON.stringify(
-            state.effect === "read"
-              ? { error: "denied" }
+            state.installError
+              ? { error: state.installError }
               : { script: "beachside-mcp-beachside-123-a.py" },
           ),
         });
@@ -223,13 +235,27 @@ test("no writes for a mismatched integration, existing webhook or unrelated pagi
   }
 });
 
+test("each installer failure points to the Sentry setup step and stops before activation", async () => {
+  for (const [code, hint] of [
+    ["missing", "Provide SENTRY_READ_TOKEN"],
+    ["denied", "project issue access"],
+    ["credential", "save SENTRY_READ_TOKEN"],
+    ["changed", "existing Sentry script"],
+    ["unknown", "confirm Sentry script installation"],
+    ["unrecognized", "confirm Sentry script installation"],
+  ] as const) {
+    const f = scenario();
+    f.state.installError = code;
+    await expect(f.invoke()).rejects.toThrow(hint);
+    expect(f.writes).toEqual(["inbox", "script"]);
+  }
+});
+
 test("failures confirm neither agent setup nor Sentry routing and never repeat a mutation", async () => {
-  for (const reason of ["read", "key", "timeout", "drift"]) {
+  for (const reason of ["key", "timeout", "drift"]) {
     const f = scenario();
     f.state.effect = reason;
     await expect(f.invoke()).rejects.toThrow();
-    expect(f.writes.filter((s) => s === "hook")).toHaveLength(
-      ["key", "read"].includes(reason) ? 0 : 1,
-    );
+    expect(f.writes.filter((s) => s === "hook")).toHaveLength(reason === "key" ? 0 : 1);
   }
 });
