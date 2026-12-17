@@ -1,6 +1,6 @@
 ---
 name: beachside-recipes
-description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including GitHub PR reviews with OpenRouter, reviews on new commits, Sentry issue fixes on boxd and daily Code Gardener cleanup drafts.
+description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including durable webhook inboxes, MCP Events delivery to Hermes, GitHub PR reviews with OpenRouter, reviews on new commits, Sentry issue fixes on boxd and daily Code Gardener cleanup drafts.
 ---
 
 # Beachside recipes
@@ -45,6 +45,12 @@ Copy only the files listed in the consumer README to their specified locations. 
 Follow normal branch protections. Report the setup PR and wait for merge before enabling new trust. Do not merge it yourself. Once merged, verify the default-branch files and repeat the preview. Reuse `unchanged`. Only with the operator's authorization for this exact scope, repeat `create` with `--apply PLAN_ID`. Record the `created` receipt with the setup change for later removal. Recheck the rule. Don't rerun an unknown write.
 
 **Verify.** Follow the consumer README on an authorized test PR. Verify the GitHub review URL, author, ID, marker, state and SHA against the current head. A successful job alone is insufficient. For new commits check rapid pushes and redelivery. Record time to the first verified review, runner and VM minutes, model spend, interventions and cleanup. Explicitly identify any result that remains unverified.
+
+## Connect an inbox to Hermes
+
+Use the trusted Beachside checkout or fetch `examples/inbox-hermes/` from a reviewed Beachside revision. Check its README and use a matching CLI. Resolve the existing sandbox with `beachside inspect` and the inbox with `beachside inbox inspect`. Use authorized provider credentials and the organization's `inboxes:manage` key. Do not ask the user to sign in, paste a key or open a dashboard if those credentials are available.
+
+For any source run `bun examples/inbox-hermes/connect.ts --inbox NAME --sandbox SANDBOX` with the requested investigation instructions. This authorizes a standing trigger on that Hermes profile. Confirm the expected inbox, host, active subscription ID and null expiry in the receipt. Report provider wake support and any preview expiration separately. Reuse the existing grant on a confirmed rerun. If setup is interrupted, inspect the route and Cloud grant before another attempt. A successful challenge verifies the receiver. Only a real event and admission confirm the upstream and agent. Keep the setup independent of the person who launched it.
 
 ## Sentry fixes on boxd
 

@@ -1,6 +1,6 @@
 ---
 name: beachside-cli
-description: Create, use and clean up cloud sandboxes from the shell with the `beachside` CLI (boxd, Freestyle, Daytona, E2B, Boat, Archil, exe.dev (exe-dev), Render (render), Vercel, Modal, Upstash Box (upstash-box)) and work with Beachside Cloud (login, orgs, shared profiles/setups/env sets, hosted credential broker, agent boards). Use when you need an isolated machine to run untrusted or generated code, try a build or test in a clean environment, set up or use Beachside Cloud, or manage sandboxes created with beachside; prefer it over provider-specific CLIs.
+description: Create, use and clean up cloud sandboxes from the shell with the `beachside` CLI (boxd, Freestyle, Daytona, E2B, Boat, Archil, exe.dev (exe-dev), Render (render), Vercel, Modal, Upstash Box (upstash-box)) and work with Beachside Cloud (login, orgs, shared profiles/setups/env sets, hosted credential broker, managed inboxes, MCP Events, agent boards). Use when you need an isolated machine to run untrusted or generated code, try a build or test in a clean environment, set up or use Beachside Cloud, or manage sandboxes created with beachside; prefer it over provider-specific CLIs.
 ---
 
 # Use sandboxes with the beachside CLI
@@ -127,6 +127,15 @@ Once signed in with an active org (or using `BEACHSIDE_TOKEN` / GitHub Actions O
   - Inspect or fork locally: `beachside env ls|show <name>|fork <name>`, `profile fork <name>`, `setup fork <name>`.
   - Offline cache & upload: `beachside config pull` refreshes the offline cache used by `--offline`; `beachside config push --dry-run` previews uploading local profiles (references only, no literal keys or `keychain://`), setups (`--inline-files` inlines script files), and env sets (`--drop-local` removes local shadows after push).
 - **Zero-config hosted services:** The org's hosted `cloud` credential broker, shared setup caches, and hosted `board`s work automatically with no static keys saved on disk. Sign out with `beachside logout`.
+
+## Managed inboxes
+
+For a durable webhook or MCP Events request, use `beachside inbox`. The separate `beachside board inbox` reads board messages. Use the authorized organization's `BEACHSIDE_TOKEN` with the `inboxes:manage` role for configuration and full event inspection or `inboxes:read` for metadata. An existing scoped key selects its organization without login. Keep provider and receiver credentials separate. Check the installed version with `beachside inbox --help`.
+
+- Discover and verify with `beachside inbox list --json` and `beachside inbox inspect NAME --json`. Match the organization, source and receiver, then reuse the inbox and its intake endpoint. Keep raw receipts private.
+- For signed JSON, run `beachside inbox create NAME --source custom --secret-env SIGNING_SECRET --json`. Omit field selection for complete JSON. Use `update` with the full replacement source to keep the URL and history. Inspect `--dry-run` impact when a changed contract could retire subscriptions.
+- For a Hermes sandbox follow the inbox section of `beachside-recipes`. For another MCP client grant a dedicated reader with `--webhook` if needed. Use the discovered `mcp` and `subscription` fields. Request `ttlMs: null` for a standing webhook, check `refreshBefore: null` and verify the active destination. For direct HTTPS use `inbox connect` with the authorized receiver's signing secret. Never put tokens in argv, in chat or in checked-in files.
+- Confirm the expected signed delivery or poll receipt before reporting a live event. Check state after an unknown outcome. Revoke only the intended reader or disconnect the intended destination. Preserve unrelated sources, readers and history.
 
 ## Common requests
 

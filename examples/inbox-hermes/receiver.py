@@ -1,0 +1,181 @@
+"""Run with the existing Hermes interpreter via beachside exec. Only emit receipts."""
+
+import contextlib
+import hashlib
+import io
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from urllib.parse import urlsplit
+
+
+class Problem(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def rpc(endpoint, token, method, params):
+    version = "2026-07-28"
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token,
+        "Mcp-Protocol-Version": version,
+        "Mcp-Method": method,
+    }
+    if "name" in params:
+        headers["Mcp-Name"] = params["name"]
+    meta = {"io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {
+                "extensions": {"io.modelcontextprotocol/events": {}}}}
+    call = {"jsonrpc": "2.0", "id": 1, "method": method, "params": {**params, "_meta": meta}}
+    request = urllib.request.Request(endpoint, json.dumps(call).encode(), headers)
+    with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
+        body = json.load(response)
+    if body.get("jsonrpc") != "2.0" or body.get("id") != 1 or "error" in body:
+        if (body.get("error") or {}).get("code") == -32027:
+            raise Problem("challenge")
+        raise Problem("mcp")
+    return body["result"]
+
+
+def subscribe(events, endpoint, token, base, key, route):
+    event = route["mcp_event"]
+    items = rpc(endpoint, token, "events/list", {})["events"]
+    if not any(
+        e.get("name") == event["name"] and "webhook" in e.get("delivery", [])
+        and e["inputSchema"]["properties"]["inboxId"]["const"] == event["arguments"]["inboxId"]
+        for e in items
+    ):
+        raise Problem("discovery")
+    before = events._load_state().get(key, {})
+    params = events._subscribe_params(key, route, base, before)
+    if params["ttlMs"] is not None:
+        raise Problem("ttl")
+    result = rpc(endpoint, token, "events/subscribe", params)
+    if (result["refreshBefore"] is not None or not re.fullmatch(r"sub_[a-f0-9]{48}", result["id"])
+            or not isinstance(result["cursor"], str) or not result["cursor"]):
+        raise Problem("ttl")
+    from hermes_cli import webhook
+    if (webhook._load_subscriptions().get(key) != route
+            or not events._store_grant(key, result, params["delivery"]["url"])):
+        raise Problem("changed")
+    return result["id"]
+
+
+def healthy(port):
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
+            f"http://127.0.0.1:{port}/health", timeout=1
+        ) as response:
+            data = json.load(response)
+            return data.get("platform") == "webhook" and data.get("status") == "ok"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def enable(config, port):
+    config.save_config({"platforms": {"webhook": {"enabled": True}}}, merge_existing=True)
+    result = subprocess.run(["hermes", "gateway", "restart"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    if result.returncode:
+        raise Problem("gateway")
+    for _ in range(30):
+        if healthy(port):
+            return
+        time.sleep(1)
+    raise Problem("gateway")
+
+
+def label(token):
+    if not token:
+        return None
+    if not re.fullmatch(r"bci_[A-Za-z0-9_-]{43}", token):
+        raise Problem("credential")
+    return "hermes-" + hashlib.sha256(token.encode()).hexdigest()[:24]
+
+
+def setup(req):
+    from gateway.config import Platform, load_gateway_config
+    from hermes_cli import config, webhook
+    from tools.mcp import events
+
+    platform = load_gateway_config(strict=True).platforms.get(Platform.WEBHOOK)
+    extra = platform.extra if platform else {}
+    port = int(extra.get("port", 8644))
+    enabled = bool(platform and platform.enabled)
+    subscription = req["subscription"]
+    endpoint = req["mcp"]
+    if urlsplit(endpoint).scheme != "https":
+        raise Problem("mcp")
+    server = "beachside-" + hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+    event = {"server": server, "name": subscription["name"],
+             "arguments": subscription["arguments"], "ttl_ms": None}
+    key = events._route_name(server, event["name"], event["arguments"])
+    credential = "BEACHSIDE_INBOX_" + key.rsplit("-", 1)[1].upper() + "_TOKEN"
+    token = config.get_env_value(credential)
+    route = webhook._load_subscriptions().get(key)
+    state = events._load_state().get(key, {}) if route else {}
+    if route is not None and (route.get("mcp_event") != event or not route.get("enabled", True)
+                              or route.get("signature") != "generic" or not route.get("secret")):
+        raise Problem("changed")
+    if key in (extra.get("routes") or {}):
+        raise Problem("changed")
+    if req["action"] == "probe":
+        return {"port": port, "enabled": enabled, "base": events._callback_base(), "key": key,
+                "reader": label(token), "url": state.get("url"),
+                "id": state.get("subscription_id") if state.get("refresh_before", False) is None else None}
+
+    if key != req["key"] or port != req["port"] or label(token) != req["reader"]:
+        raise Problem("changed")
+    base = req["base"]
+    if req["action"] == "prepare":
+        if not enabled and not healthy(port):
+            enable(config, port)
+        if req.get("token"):
+            candidate = req["token"]
+            label(candidate)
+            config.save_env_value_secure(credential, candidate)
+            token = config.get_env_value(credential)
+            if token != candidate:
+                raise Problem("credential")
+        if not token:
+            raise Problem("credential")
+        instructions = req.get("instructions")
+        prompt = events._event_prompt(
+            server, event["name"],
+            instructions or "Summarize this event and record your findings. Take no external actions."
+        )
+        if route is None:
+            route = {"description": f"Beachside inbox {req['inbox']}", "mcp_event": event,
+                     "secret": events._new_secret(), "signature": "generic", "prompt": prompt,
+                     "deliver": "log", "profile": "default",
+                     "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            webhook._replace_subscription(key, route, webhook._MISSING_SUBSCRIPTION)
+        elif instructions and route.get("prompt") != prompt:
+            webhook._replace_subscription(key, {**route, "prompt": prompt}, route)
+        return {"reader": label(token)}
+    if req["action"] != "subscribe" or not token or not route:
+        raise Problem("changed")
+    sub_id = subscribe(events, endpoint, token, base, key, route)
+    return {"id": sub_id}
+
+
+if __name__ == "__main__":
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            receipt = setup(json.load(sys.stdin))
+    except Problem as exc:
+        receipt = {"error": str(exc)}
+    except ImportError:
+        receipt = {"error": "version"}
+    except Exception:
+        receipt = {"error": "unknown"}
+    print(json.dumps(receipt))
