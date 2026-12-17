@@ -816,6 +816,12 @@
       "futureTraceTokenField": "v2",
       "signingKeyId": "kid_1"
     },
+    "inboxTokenInfo": {
+      "id": "tok_inboxmanager",
+      "org": { "id": "org_0123456789abcdefghij", "slug": "acme", "name": "Acme Corp" },
+      "role": "inboxes:manage",
+      "name": "agent"
+    },
     "tokenInfo": {
       "org": {
         "id": "org_0123456789abcdefghij",

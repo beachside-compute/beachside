@@ -141,6 +141,17 @@ describe("cloud contract golden fixtures (SDK)", () => {
     });
   });
 
+  test("tokenInfo returns a scoped organization key's stable audit ID", async () => {
+    const client = new StateClient({
+      url: "https://cloud.example.com",
+      org: "org_0123456789abcdefghij",
+      token: () => "bst_test",
+      fetch: fakeFetch(() => Response.json(golden.tolerantReads.inboxTokenInfo)),
+    });
+
+    expect(await client.tokenInfo()).toEqual(golden.tolerantReads.inboxTokenInfo);
+  });
+
   test("StateClient read paths accept every Cloud response envelope with extra future fields", async () => {
     const client = new StateClient({
       url: "https://cloud.example.com",
@@ -221,6 +232,7 @@ describe("cloud contract golden fixtures (SDK)", () => {
 
     const tokenInfo = await client.tokenInfo();
 
+    expect(tokenInfo.id).toBeUndefined();
     expect(tokenInfo.role).toBe("future-role");
     expect(tokenInfo.org.slug).toBe("acme");
 

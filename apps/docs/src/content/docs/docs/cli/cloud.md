@@ -98,7 +98,7 @@ op read "$SOURCE_SECRET_REF" | beachside inbox create build-alerts --source cust
 beachside inbox inspect build-alerts --json
 ```
 
-Changes apply immediately. For a credential, use `--secret-stdin` or `--secret-env NAME`. Omit both for a dry run. To enforce a preview, replace `--dry-run` with `--apply "$PLAN_ID"` using `data.planId` within ten minutes. The plan covers the organization, caller, inbox version and settings. An uncertain write returns `OUTCOME_UNKNOWN`. Inspect the named inbox and audit history before deciding whether to try again.
+Changes apply immediately. For a credential, use `--secret-stdin` or `--secret-env NAME`. Use `--dry-run` to preview a change without supplying a credential. To apply that reviewed plan, replace `--dry-run` with `--apply "$PLAN_ID"` using `data.planId` within ten minutes and include the credential if the operation needs one. The plan covers the organization, caller, inbox version and settings. An uncertain write returns `OUTCOME_UNKNOWN`. Inspect the named inbox and audit history before deciding whether to try again.
 
 The intake URL becomes active on creation. Verified destinations start receiving events unless you explicitly pause managed delivery. Custom senders POST JSON to `data.endpoint` with a stable `Idempotency-Key` for each occurrence. HMAC is the default. Set `X-Beachside-Timestamp` to Unix seconds within five minutes. Compute HMAC-SHA256 over the timestamp, a dot, the idempotency key, a dot and the original body bytes. Send `X-Beachside-Signature` with `sha256=` followed by lowercase hex. With `--auth bearer`, use the source credential as a bearer token instead. Each selected field is required. Types are `integer`, `number`, `string` or `boolean`. Other fields are discarded.
 
