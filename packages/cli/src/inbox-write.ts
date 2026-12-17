@@ -5,6 +5,8 @@ import { parseBody } from "./cloud-http";
 import {
   applied,
   needsSecret,
+  eventType,
+  valueType,
   preview,
   readerKey,
   receiptId,
@@ -38,6 +40,8 @@ function snapshot(item?: Inbox) {
     version: item.version,
     state: item.state,
     source: item.source,
+    eventName: item.eventName,
+    eventAfter: item.eventAfter,
     endpoint: item.endpoint,
     readers: item.readers,
     destinations: item.destinations?.map(({ id, label, host, mode }) => ({
@@ -58,10 +62,19 @@ function approval(auth: Operator, cmd: Write, plan: string, item?: Inbox) {
 function testData(item?: Inbox) {
   if (item?.source?.kind !== "custom")
     throw conflict("Use the provider's test delivery for a GitHub or Sentry inbox");
-  const values = { string: "test", boolean: true, number: 1.25, integer: 1 };
+
+  if (!item.source.fields) return { message: "Test event", data: { items: [1, null] } };
+
+  const values = {
+    json: { items: [1, null] },
+    string: "test",
+    boolean: true,
+    number: 1.25,
+    integer: 1,
+  };
 
   return Object.fromEntries(
-    Object.entries(item.source.fields).map(([key, type]) => [key, values[type]]),
+    Object.entries(item.source.fields).map(([key, type]) => [key, values[valueType(type)]]),
   );
 }
 
@@ -90,6 +103,8 @@ function purpose(input: Write["input"], item?: Inbox) {
   switch (input.action) {
     case "create":
       return "Intake starts immediately. Verified destinations start receiving events unless paused.";
+    case "update":
+      return "Replace the source configuration. The inbox URL, history, grants and direct receivers stay in place.";
     case "test":
       return "Send a real sample to connected readers. This uses one monthly credit.";
     case "rotate":
@@ -139,6 +154,33 @@ function keyHint(input: Write["input"]) {
   return "Supply the source credential on stdin.";
 }
 
+function credentialChange(input: Write["input"], item?: Inbox) {
+  if (input.action !== "update") return input.action === "test" || needsSecret(input.action);
+  const before = item?.source;
+  const next = input.source;
+
+  return (
+    before?.kind !== next.kind ||
+    (before.kind === "custom" && next.kind === "custom" && before.auth !== next.auth)
+  );
+}
+
+function describeImpact(result: z.infer<typeof applied>["impact"]) {
+  if (!result) return "";
+
+  if (result.retained) return "MCP subscriptions continue on " + result.name + ".";
+
+  return (
+    "MCP event " +
+    result.previous +
+    " retires. Rediscover " +
+    result.name +
+    ". " +
+    result.ending.length +
+    " Webhook subscriptions will end."
+  );
+}
+
 async function review(auth: Operator, cmd: Write, item?: Inbox) {
   const { name, input } = cmd;
   const { action } = input;
@@ -155,7 +197,12 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
       result.version !== (item?.version ?? 0) ||
       !result.plan.startsWith(result.operationId + "." + result.expiresAt + ".") ||
       result.expiresAt <= Date.now() ||
-      result.needsSecret !== needsSecret(result.input.action) ||
+      result.needsSecret !== credentialChange(input, item) ||
+      (action === "update" &&
+        (!item?.source ||
+          !result.impact ||
+          result.impact.previous !== (item.eventName ?? eventType(item.source).name) ||
+          result.impact.newCredential !== result.needsSecret)) ||
       !isDeepStrictEqual(result.input, input))
   )
     throw malformed();
@@ -184,6 +231,7 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
     planName: result?.planName,
     limits: result?.limits,
     settings,
+    impact: result?.impact,
     current: snapshot(item),
     note,
   };
@@ -198,6 +246,8 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
     JSON.stringify(settings),
     note,
   ];
+
+  if (result?.impact) lines.push(describeImpact(result.impact));
 
   for (const d of item?.destinations ?? []) lines.push([d.id, d.label ?? "MCP", d.host].join("  "));
 
@@ -273,6 +323,11 @@ export async function write(auth: Operator, cmd: Write) {
       approval(auth, cmd, plan, item) !== apply)
   )
     throw conflict("The plan expired or the origin, caller, inbox, receiver or settings changed");
+
+  if (action === "update" && credentialChange(input, item) && !cmd.secret)
+    throw usage(
+      "Use --secret-env NAME or --secret-stdin when changing the provider or authentication method.",
+    );
   const secret = cmd.secret ? await secretInput(auth.session, cmd.secretEnv) : undefined;
 
   if (secret === auth.token)
@@ -329,12 +384,21 @@ export async function write(auth: Operator, cmd: Write) {
     (op && ack.data.operationId !== op) ||
     (item && ack.data.inboxId !== item.inboxId) ||
     ack.data.version !== (item?.version ?? 0) + 1 ||
+    (action === "update" &&
+      (!ack.data.impact ||
+        !item?.source ||
+        ack.data.impact.previous !== (item.eventName ?? eventType(item.source).name))) ||
     (action === "connect" && !ack.data.target)
   )
     throw unknown(effect);
   auth.session.ctx.out.success(
     { org: auth.org, ...ack.data },
-    "Confirmed " + action + " for " + reference + (ack.data.target ? " · " + ack.data.target : ""),
+    "Confirmed " +
+      action +
+      " for " +
+      reference +
+      (ack.data.target ? " · " + ack.data.target : "") +
+      (ack.data.impact ? "\n" + describeImpact(ack.data.impact) : ""),
   );
 
   return 0;

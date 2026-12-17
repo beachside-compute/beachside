@@ -75,7 +75,7 @@ For the first self-hosted workflow, supply a unique public `--audience` if none 
 
 ## Managed inboxes
 
-A named inbox stores selected fields from incoming webhooks. Use a custom JSON source, GitHub or Sentry. Ordinary scripts can claim work, MCP Events clients can subscribe and Cloud can deliver directly to a verified HTTPS receiver. No sandbox provider is required.
+A named inbox stores authenticated webhook payloads. Use a custom JSON source, GitHub or Sentry. Ordinary scripts can claim work, MCP Events clients can subscribe and Cloud can deliver directly to a verified HTTPS receiver. No sandbox provider is required.
 
 Use a Cloud deployment with managed inboxes enabled. An agent can use an existing organization key in `BEACHSIDE_TOKEN` without a personal session or local configuration. Cloud selects the organization from the key. Use `inboxes:manage` for configuration and retained data, or `inboxes:read` for redacted history and usage. Existing fleet keys and GitHub Actions OIDC do not grant inbox access. A job can supply a scoped organization key.
 
@@ -100,7 +100,19 @@ beachside inbox inspect build-alerts --json
 
 Changes apply immediately. For a credential, use `--secret-stdin` or `--secret-env NAME`. Use `--dry-run` to preview a change without supplying a credential. To apply that reviewed plan, replace `--dry-run` with `--apply "$PLAN_ID"` using `data.planId` within ten minutes and include the credential if the operation needs one. The plan covers the organization, caller, inbox version and settings. An uncertain write returns `OUTCOME_UNKNOWN`. Inspect the named inbox and audit history before deciding whether to try again.
 
-The intake URL becomes active on creation. Verified destinations start receiving events unless you explicitly pause managed delivery. Custom senders POST JSON to `data.endpoint` with a stable `Idempotency-Key` for each occurrence. HMAC is the default. Set `X-Beachside-Timestamp` to Unix seconds within five minutes. Compute HMAC-SHA256 over the timestamp, a dot, the idempotency key, a dot and the original body bytes. Send `X-Beachside-Signature` with `sha256=` followed by lowercase hex. With `--auth bearer`, use the source credential as a bearer token instead. Each selected field is required. Types are `integer`, `number`, `string` or `boolean`. Other fields are discarded.
+The intake URL becomes active on creation. Verified destinations start receiving events unless you explicitly pause managed delivery. Custom senders POST JSON to `data.endpoint`. An optional stable `Idempotency-Key` deduplicates retries for the same occurrence. HMAC is the default. Set `X-Beachside-Timestamp` to Unix seconds within five minutes. Compute HMAC-SHA256 over the timestamp, a dot, the idempotency key, a dot and the original body bytes. Send `X-Beachside-Signature` with `sha256=` followed by lowercase hex. With `--auth bearer`, use the source credential as a bearer token instead. Each selected field is required. Types are `integer`, `number`, `string` or `boolean`. Other fields are discarded.
+
+To keep complete JSON payloads, omit `--field`. Cloud accepts nested objects, arrays, primitives and nulls up to 256 KiB. The event name defaults to `webhook.received`. For example, using a credential already in the agent’s environment.
+
+```sh
+beachside inbox create orders --source custom --auth bearer --secret-env SOURCE_SECRET --json
+beachside inbox update orders --source custom --auth bearer --event-name order.placed \
+  --field id:string --field order:json --field 'note:string?' --json
+```
+
+Selecting fields discards all other properties. Use `json` to keep a nested value or null. Use `string`, `integer`, `number` or `boolean` for scalar validation. Append `?` for properties that may be absent.
+
+`update` replaces the complete source configuration in place. Repeat the authentication method and fields to keep them. Include a new credential when switching providers or methods. The URL, inbox ID, retained events and reader keys survive. Managed HTTPS destinations and the claim feed continue across changes. Optional field additions leave MCP subscriptions active. A renamed or incompatible event ends the previous MCP type. Use `--dry-run` to see `data.impact` with the previous name, new name and affected Webhook IDs. After a breaking change, use `inspect` or `events/list` to discover the new name and resubscribe. Historical events retain their original data and names.
 
 Use these source options for provider webhooks. Each command previews a different inbox.
 

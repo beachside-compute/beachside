@@ -158,6 +158,7 @@ export async function inspect(auth: Operator, name: string, before?: number) {
       ? !(endpoint && source && readers && destinations)
       : [endpoint, source, readers, destinations].some((v) => v !== undefined)) ||
     (source && view.kind !== source.kind) ||
+    (view.eventAfter ?? 0) > view.stats.head ||
     (view.nextBefore !== undefined &&
       (events.length !== 25 || view.nextBefore !== events.at(-1)?.seq)) ||
     new Set(events.map((item) => item.eventId)).size !== events.length ||
@@ -165,7 +166,9 @@ export async function inspect(auth: Operator, name: string, before?: number) {
       (row, i) =>
         row.seq > view.stats.head ||
         row.seq >= (events[i - 1]?.seq ?? before ?? Number.MAX_SAFE_INTEGER) ||
-        (source && row.name !== eventType(source).name),
+        (source &&
+          row.seq > (view.eventAfter ?? 0) &&
+          row.name !== (view.eventName ?? eventType(source).name)),
     ) ||
     (readers &&
       (new Set(readers.map((r) => r.label)).size !== readers.length ||

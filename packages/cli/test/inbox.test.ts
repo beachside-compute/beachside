@@ -301,6 +301,18 @@ beforeEach(async () => {
       const action = post.input.action;
       const version = action === "create" ? 0 : view.version;
 
+      const impact =
+        action === "update"
+          ? {
+              previous: "build.failed",
+              name: "build.failed.v4",
+              retained: false,
+              newSender: false,
+              newCredential: false,
+              ending: [],
+            }
+          : undefined;
+
       if (post.dryRun) {
         previews.push(post);
         const operationId = crypto.randomUUID();
@@ -316,6 +328,7 @@ beforeEach(async () => {
           expiresAt,
           plan: [operationId, expiresAt, "s".repeat(43)].join("."),
           planName: "free",
+          impact,
           input: post.input,
           limits,
           needsSecret: ["create", "rotate", "connect", "grant"].includes(action),
@@ -333,6 +346,7 @@ beforeEach(async () => {
         inboxId,
         name,
         action,
+        impact,
         version: version + 1,
         operationId: post.plan?.split(".")[0] ?? crypto.randomUUID(),
         target: action === "connect" ? subscription : undefined,
@@ -844,6 +858,103 @@ test("a preview can reorder custom fields but cannot change their types", async 
   fields.passed = "string";
   expect((await cli([...args, "--dry-run"])).error.code).toBe("UNAVAILABLE");
   expect(submitted).toHaveLength(0);
+});
+
+test("schema-free creation and source edits work with an organization key and no personal session", async () => {
+  const env = {
+    BEACHSIDE_TOKEN: inboxKey,
+    BEACHSIDE_CONFIG: join(dir, "absent.json"),
+    SOURCE_KEY: key,
+  };
+
+  const source = ["--source", "custom"];
+
+  const created = await cli(
+    ["create", name, ...source, "--auth", "bearer", "--secret-env", "SOURCE_KEY"],
+    { env },
+  );
+
+  expect(created.ok).toBe(true);
+  expect(submitted[0]?.input).toEqual({
+    action: "create",
+    source: { kind: "custom", name: "webhook.received", auth: "bearer" },
+  });
+
+  const update = [
+    "update",
+    name,
+    ...source,
+    "--event-name",
+    "build.failed",
+    "--field",
+    "payload:json",
+    "--field",
+    "ref:string?",
+  ];
+
+  const result = await cli(update, { env });
+  expect(result.data.impact).toMatchObject({
+    retained: false,
+    previous: "build.failed",
+    name: "build.failed.v4",
+  });
+  expect(submitted[1]).toMatchObject({
+    input: { action: "update", source: { fields: { payload: "json", ref: "string?" } } },
+    expected: { inboxId, version: view.version },
+  });
+  expect(submitted[1]).not.toHaveProperty("secret");
+  const dry = await cli([...update, "--dry-run"], { env });
+  expect(dry.data.impact).toEqual(result.data.impact);
+  expect((await cli(confirm(update, dry.data.planId), { env })).ok).toBe(true);
+  const authChange = [...update, "--auth", "bearer"];
+  expect((await cli(authChange, { env })).error.code).toBe("USAGE");
+  expect((await cli([...authChange, "--secret-env", "SOURCE_KEY"], { env })).ok).toBe(true);
+  expect(submitted.at(-1)?.secret).toBe(key);
+  expect(calls).not.toContain("GET /api/me");
+});
+
+test("arbitrary receipt data is opt-in and can include null, nested arrays and previous event types", async () => {
+  const args = ["inspect", name, "--event", eventId];
+
+  for (const data of [null, 0, false, "", [{ tags: [true, null] }], { nested: { keep: null } }]) {
+    override = (req) => {
+      const url = new URL(req.url);
+
+      if (url.pathname !== path) return;
+
+      if (url.searchParams.has("event")) return response({ ...event, data });
+
+      return response({ ...view, source: { ...view.source, fields: undefined } });
+    };
+
+    expect((await cli(args)).data).not.toHaveProperty("data");
+    expect((await cli([...args, "--data"])).data.data).toEqual(data);
+    override = () => response({ ...batch, events: [{ ...batch.events[0], data }] });
+
+    const result = await cli(["claim", inboxId, "--max-events", "1"], {
+      env: { BEACHSIDE_INBOX_TOKEN: reader },
+    });
+
+    expect(result.data.events[0].data).toEqual(data);
+  }
+
+  override = (req) => {
+    const url = new URL(req.url);
+
+    if (url.pathname !== path) return;
+
+    if (url.searchParams.has("event")) return response({ ...event, data: [null] });
+
+    return response({
+      ...view,
+      eventName: "build.failed.v4",
+      eventAfter: receipt.seq,
+      source: { ...view.source, fields: { items: "json" } },
+    });
+  };
+
+  expect((await cli(["inspect", name])).data.subscription.name).toBe("build.failed.v4");
+  expect((await cli([...args, "--data"])).data.data).toEqual([null]);
 });
 
 test("creation previews preserve selected fields and accept one piped credential on apply", async () => {
