@@ -97,7 +97,7 @@ op read "$SOURCE_SECRET_REF" | beachside inbox create build-alerts --source cust
   --secret-stdin --json
 ```
 
-The create response includes `data.inboxId`, the intake URL in `data.endpoint`, the MCP server in `data.mcp` and the event name and arguments in `data.subscription`. A later session can recover the current settings with `beachside inbox inspect build-alerts --json`.
+The create response includes `data.inboxId`, the intake URL in `data.endpoint`, the MCP server in `data.mcp` and the event name and arguments in `data.subscription`. Use the returned subscription name, which can differ from the requested source name. Older Cloud versions may confirm creation without connection details. Run `beachside inbox inspect build-alerts --json` to recover the current settings in that case or in a later session.
 
 Changes apply immediately. For a credential, use `--secret-stdin` or `--secret-env NAME`. Use `--dry-run` to preview a change without supplying a credential. To apply that reviewed plan, replace `--dry-run` with `--apply "$PLAN_ID"` using `data.planId` within ten minutes and include the credential if the operation needs one. The plan covers the organization, caller, inbox version and settings. An uncertain write returns `OUTCOME_UNKNOWN`. Inspect the named inbox and audit history before deciding whether to try again.
 

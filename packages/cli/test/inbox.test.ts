@@ -172,6 +172,7 @@ let modifyReceipt:
       version: number;
       operationId: string;
       impact: { newCredential: boolean };
+      eventName: string;
       endpoint: string;
       mcp: string;
       subscription: unknown;
@@ -186,6 +187,7 @@ let lastSample: string | undefined;
 let granted: string;
 let keyring: Map<string, string>;
 let mismatch: boolean;
+let locked: boolean;
 
 // Exercise the real stdin-only keychain protocol against an in-memory test double.
 async function keychain() {
@@ -213,6 +215,7 @@ async function keyringRequest(req: Request) {
     .object({ args: z.array(z.string()), input: z.string() })
     .parse(await req.json());
 
+  if (locked) return new Response(null, { status: 403 });
   const action = args[0];
   const mac = action === "-i";
 
@@ -264,6 +267,7 @@ beforeEach(async () => {
   granted = reader;
   keyring = new Map();
   mismatch = false;
+  locked = false;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -1211,8 +1215,31 @@ test("human create includes the intake URL and the MCP subscription without insp
   expect(calls).not.toContain("GET " + path);
 });
 
-test("untrusted or missing create details leave the result unconfirmed without a retry", async () => {
+test("a legacy create receipt confirms the inbox without inventing connection details", async () => {
+  modifyReceipt = { endpoint: undefined, mcp: undefined, subscription: undefined };
+  const result = await cli([...create, "--secret-stdin"], { stdin: key });
+  expect(result.data).toMatchObject({ action: "create", inboxId });
+  expect(result.data).not.toHaveProperty("endpoint");
+  expect(result.data).not.toHaveProperty("mcp");
+  expect(result.data).not.toHaveProperty("subscription");
+  expect(submitted).toHaveLength(1);
+  expect(calls).not.toContain("GET " + path);
+});
+
+test("a create receipt can name the effective event independently of the requested source", async () => {
+  const eventName = "build.failed.v4";
+  const subscription = { name: eventName, arguments: { inboxId } };
+  modifyReceipt = { eventName, subscription };
+  const result = await cli([...create, "--secret-stdin"], { stdin: key });
+  expect(result.data).toMatchObject({ eventName, subscription });
+  expect(submitted).toHaveLength(1);
+});
+
+test("untrusted or partial create details leave the result unconfirmed without a retry", async () => {
   const cases = [
+    { eventName: "build.failed.v4" },
+    { endpoint: undefined },
+    { mcp: undefined },
     { endpoint: "https://other.example.test" + route },
     { endpoint: view.endpoint + "?private=" + hidden },
     { mcp: view.mcp.replace(inboxId, crypto.randomUUID()) },
@@ -1266,6 +1293,19 @@ localKeychain(
       ).error.code,
     ).toBe("USAGE");
     expect(calls).toHaveLength(count);
+  },
+);
+
+localKeychain(
+  "a locked keychain does not suggest inspecting an item that was never saved",
+  async () => {
+    const env = await keychain();
+    locked = true;
+    const result = await cli(grant, { env });
+    expect(result.error.code).toBe("SECRET_UNAVAILABLE");
+    expect(result.error.hint ?? "").not.toContain("unused keychain item");
+    expect(submitted).toHaveLength(0);
+    expect(keyring.size).toBe(0);
   },
 );
 

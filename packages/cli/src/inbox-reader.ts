@@ -60,10 +60,11 @@ export async function grantLocalReader(
   const readerRef = keychainReference("inbox", scope(url, inboxId), randomUUID());
   const token = "bci_" + randomBytes(32).toString("base64url");
   registerSecret(token);
-  let submitting = false;
+  let stage: "storing" | "stored" | "submitting" = "storing";
 
   try {
     await storeInKeychain(readerRef, token, env, signal);
+    stage = "stored";
 
     if ((await session.secret(readerRef, "inbox reader")) !== token) {
       throw new CliError(
@@ -72,18 +73,19 @@ export async function grantLocalReader(
       );
     }
 
-    submitting = true;
+    stage = "submitting";
 
     return await grant(token, readerRef);
   } catch (error) {
     // Preserve the token if a lost response could have left the grant active.
-    if (submitting && !(error instanceof CliError && error.outcome === "rejected")) throw error;
+    if (stage === "submitting" && !(error instanceof CliError && error.outcome === "rejected"))
+      throw error;
 
     const removed = await removeFromKeychain(readerRef, env, AbortSignal.timeout(5000)).catch(
       () => false,
     );
 
-    if (!removed && error instanceof CliError)
+    if (stage !== "storing" && !removed && error instanceof CliError)
       throw new CliError(
         error.code,
         error.message,

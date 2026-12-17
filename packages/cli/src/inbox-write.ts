@@ -435,16 +435,17 @@ async function applyChange(
         ack.data.impact.newCredential !== credentialChange(input, item) ||
         ack.data.impact.previous !== (item.eventName ?? eventType(item.source).name))) ||
     (action === "create" &&
-      (!("endpoint" in ack.data) ||
-        !validConnection(auth.url, ack.data) ||
+      "subscription" in ack.data &&
+      ack.data.subscription &&
+      (!validConnection(auth.url, ack.data) ||
         ack.data.subscription.arguments.inboxId !== ack.data.inboxId ||
-        ack.data.subscription.name !== eventType(input.source).name)) ||
+        ack.data.subscription.name !== (ack.data.eventName ?? eventType(input.source).name))) ||
     (action === "connect" && !ack.data.target)
   )
     throw unknown(effect);
 
   const connection =
-    "endpoint" in ack.data
+    "subscription" in ack.data && ack.data.subscription
       ? [
           "Intake " + ack.data.endpoint,
           "MCP " + ack.data.mcp,
