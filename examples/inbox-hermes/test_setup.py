@@ -150,15 +150,25 @@ urllib.request.build_opener = lambda *args: types.SimpleNamespace(open=respond)
         receiver.setup({**prepare, "reader": None, "token": token, "instructions": "Investigate"})
         before = self.routes[self.key]
         self.assertNotIn("script", before)
-        prepare["revision"] = receiver.revision(before)
-        receiver.setup({**prepare, "script": self.script})
+        probe = {**prepare, "action": "probe"}
+        plain = receiver.setup(probe)
+        self.assertFalse(plain["filtered"])
+        self.assertEqual(plain["revision"], receiver.revision(before))
+        prepare["revision"] = plain["revision"]
+        installed = receiver.setup({**prepare, "script": self.script})
         self.assertEqual(self.routes[self.key], {**before, "script": self.script})
-        prepare["revision"] = receiver.revision(self.routes[self.key])
+        filtered = receiver.setup(probe)
+        self.assertTrue(filtered["filtered"])
+        self.assertEqual(filtered["revision"], installed["revision"])
+        self.assertNotEqual(filtered["revision"], plain["revision"])
+        prepare["revision"] = filtered["revision"]
         self.webhook._replace_subscription.reset_mock()
         receiver.setup({**prepare, "script": self.script})
         receiver.setup(prepare)
         self.webhook._replace_subscription.assert_not_called()
         self.assertEqual(self.routes[self.key]["script"], self.script)
+        self.routes[self.key]["script"] = f"beachside-{self.key}-a.py"
+        self.assertFalse(receiver.setup(probe)["filtered"])
 
 
 if __name__ == "__main__":

@@ -43,8 +43,20 @@ export function fixture() {
   };
 
   const target = "sub_" + "a".repeat(48);
-  const settings = { fail: "", protected: false, base: "", task: "", filtered: false };
   const key = "mcp-beachside-123";
+  const scriptPattern = new RegExp("^beachside-" + key + "-[a-f0-9]{16}\\.py$");
+
+  const settings = {
+    fail: "",
+    protected: false,
+    base: "",
+    task: "",
+    script: "",
+    get filtered() {
+      return scriptPattern.test(this.script);
+    },
+  };
+
   const calls: string[] = [];
 
   let reader: string | null = null,
@@ -129,10 +141,14 @@ export function fixture() {
       )
         return replied({ error: "changed" });
 
+      if (req.script && !scriptPattern.test(req.script)) return replied({ error: "changed" });
+
       if (req.instructions) settings.task = req.instructions;
 
-      if (req.script) settings.filtered = true;
-      revision = createHash("sha256").update(settings.task).digest("hex");
+      if (req.script) settings.script = req.script;
+      revision = createHash("sha256")
+        .update(JSON.stringify([settings.task, settings.script]))
+        .digest("hex");
 
       if (req.token) {
         secret = req.token;

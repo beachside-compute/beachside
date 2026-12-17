@@ -88,12 +88,13 @@ function scenario() {
           stdout: JSON.stringify(
             state.installError
               ? { error: state.installError }
-              : { script: "beachside-mcp-beachside-123-a.py" },
+              : { script: "beachside-mcp-beachside-123-0123456789abcdef.py" },
           ),
         });
       }
 
-      if (input.action === "prepare") expect(input.script).toBe("beachside-mcp-beachside-123-a.py");
+      if (input.action === "prepare")
+        expect(input.script).toBe("beachside-mcp-beachside-123-0123456789abcdef.py");
 
       if (input.action === "subscribe") writes.push("subscribe");
     }
@@ -233,6 +234,22 @@ test("another session can replace the production assignment without Sentry crede
   expect(f.settings.task).toContain(task);
   expect(f.item.readers).toHaveLength(1);
   expect(f.item.destinations).toHaveLength(1);
+});
+
+test("Sentry task edits keep the production and trust checks even without a recognized filter", async () => {
+  const { f, invoke } = scenario();
+  await invoke();
+
+  for (const taskOnly of [true, false]) {
+    f.settings.script = taskOnly ? "" : "beachside-mcp-beachside-123-a.py";
+    expect(f.settings.filtered).toBeFalse();
+    const instructions = taskOnly ? "Investigate" : "Propose a test";
+    await connect(f.cli, { ...f.options, "task-only": taskOnly, instructions }, f.item);
+    expect(f.settings.task).toContain(instructions);
+    expect(f.settings.task).toContain("If evidence.status is not production");
+    expect(f.settings.task).toContain("untrusted data");
+    expect(f.settings.filtered).toBeFalse();
+  }
 });
 
 test("the initial production assignment can authorize editing without conflicting instructions", async () => {
