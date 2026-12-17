@@ -89,7 +89,7 @@ function checkTarget(input: Write["input"], item?: Inbox) {
 function purpose(input: Write["input"], item?: Inbox) {
   switch (input.action) {
     case "create":
-      return "Intake starts immediately. Managed delivery starts paused.";
+      return "Intake starts immediately. Verified destinations start receiving events unless paused.";
     case "test":
       return "Send a real sample to connected readers. This uses one monthly credit.";
     case "rotate":
@@ -142,7 +142,9 @@ function keyHint(input: Write["input"]) {
 async function review(auth: Operator, cmd: Write, item?: Inbox) {
   const { name, input } = cmd;
   const { action } = input;
-  const result = action === "test" ? undefined : await read(auth, "/" + name, preview, { input });
+
+  const result =
+    action === "test" ? undefined : await read(auth, "/" + name, preview, { input, dryRun: true });
 
   if (
     result &&
@@ -201,7 +203,7 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
 
   if (requiresKey) lines.push(keyHint(input));
   lines.push(
-    "Repeat the same command before " +
+    "To apply this exact preview, replace --dry-run before " +
       new Date(expiresAt).toISOString() +
       " with --apply " +
       planId +
@@ -260,18 +262,21 @@ export async function write(auth: Operator, cmd: Write) {
   const item = state && "version" in state ? state : undefined;
   checkTarget(input, item);
 
-  if (apply === undefined) return review(auth, cmd, item);
-  const plan = apply.slice(0, apply.lastIndexOf("."));
-  const [op, deadline] = plan.split(".");
-  const operationId = uuid.safeParse(op);
+  if (cmd.dryRun) return review(auth, cmd, item);
+  const plan = apply?.slice(0, apply.lastIndexOf("."));
+  const [op, deadline] = plan?.split(".") ?? [];
 
   if (
-    !operationId.success ||
-    Number(deadline) <= Date.now() ||
-    approval(auth, cmd, plan, item) !== apply
+    plan &&
+    (!uuid.safeParse(op).success ||
+      Number(deadline) <= Date.now() ||
+      approval(auth, cmd, plan, item) !== apply)
   )
-    throw conflict("The plan expired or its origin, owner, inbox, receiver or settings changed");
-  const secret = cmd.secret ? await secretInput(auth.session) : undefined;
+    throw conflict("The plan expired or the origin, caller, inbox, receiver or settings changed");
+  const secret = cmd.secret ? await secretInput(auth.session, cmd.secretEnv) : undefined;
+
+  if (secret === auth.token)
+    throw usage("Use an inbox credential separate from your Cloud API key");
 
   if (action === "grant" && !readerKey.safeParse(secret).success)
     throw usage(
@@ -281,22 +286,28 @@ export async function write(auth: Operator, cmd: Write) {
   if (action === "connect" && !signingKey.safeParse(secret).success)
     throw usage("Use a Standard Webhooks key with whsec_ and 24–64 base64-encoded random bytes");
 
-  if (Number(deadline) <= Date.now())
+  if (plan && Number(deadline) <= Date.now())
     throw conflict("The plan expired while waiting for the credential");
 
   if (action === "test") {
     if (!item || !secret) throw malformed();
 
-    return sendSample(auth, item, secret, operationId.data);
+    return sendSample(auth, item, secret, op ?? randomUUID());
   }
 
-  const reference = auth.org + "/" + name + " · " + operationId.data;
+  const reference = auth.org + "/" + name + (op ? " · " + op : "");
 
   const effect: Effect = {
     url: auth.url,
     path: auth.root + "/" + name,
     token: auth.token,
-    body: { input, plan, secret },
+    body: {
+      input,
+      plan,
+      secret,
+      expected: item ? { inboxId: item.inboxId, version: item.version } : undefined,
+      confirm: action === "remove" && !plan ? name : undefined,
+    },
     action,
     reference,
     hint:
@@ -315,7 +326,7 @@ export async function write(auth: Operator, cmd: Write) {
     ack.data.action !== action ||
     ack.data.name !== name ||
     ack.data.orgId !== auth.orgId ||
-    ack.data.operationId !== operationId.data ||
+    (op && ack.data.operationId !== op) ||
     (item && ack.data.inboxId !== item.inboxId) ||
     ack.data.version !== (item?.version ?? 0) + 1 ||
     (action === "connect" && !ack.data.target)

@@ -1,12 +1,12 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { fetchMe, signedIn, signInHint } from "./cloud-auth";
-import { callCloud, parseBody, transientCloudError } from "./cloud-http";
+import { callCloud, cloudUrl, parseBody, transientCloudError } from "./cloud-http";
 import type { Change } from "./inbox-contract";
 import { detail, eventType, uuid } from "./inbox-contract";
 import { CliError, registerSecret } from "./output";
 import type { Session } from "./session";
 
-export const refresh = "Inspect the inbox and review a new plan before making further changes.";
+export const refresh = "Inspect the current inbox settings before trying again.";
 export const conflict = (message: string) => new CliError("CONFLICT", message, refresh);
 
 export const malformed = () =>
@@ -46,16 +46,62 @@ function failure(status: number, reader: boolean) {
 }
 
 export async function operator(session: Session, read: boolean) {
-  if (session.ctx.env.BEACHSIDE_TOKEN?.trim() || session.ctx.env.GITHUB_ACTIONS === "true")
-    throw new CliError(
-      "FORBIDDEN",
-      "Use a personal Cloud session for inbox management",
-      "Run on the operator machine without BEACHSIDE_TOKEN",
+  const key = session.ctx.env.BEACHSIDE_TOKEN?.trim();
+
+  if (key) {
+    registerSecret(key);
+
+    if (!key.startsWith("bst_"))
+      throw new CliError("FORBIDDEN", "Use an inbox-scoped organization key");
+    const url = cloudUrl(session.ctx.env);
+    const res = await callCloud(session, url, "/api/token", { token: key, timeoutMs: 15_000 });
+
+    if (res.status === 401)
+      throw new CliError("UNAUTHENTICATED", "Check BEACHSIDE_TOKEN for expiry or revocation");
+
+    if (res.status !== 200) throw failure(res.status, false);
+
+    const access = await parseBody(
+      res,
+      z.object({
+        role: z.string(),
+        id: z.string().min(1).optional(),
+        org: z.object({ id: z.string().min(1), slug: z.string().regex(/^[a-z0-9-]+$/) }),
+      }),
     );
+
+    if (!access.success) throw malformed();
+    const { role, id, org } = access.data;
+    const owner = role === "inboxes:manage";
+
+    if (!owner && !(read && role === "inboxes:read"))
+      throw new CliError(
+        "FORBIDDEN",
+        "Use an inboxes:manage key for changes or inboxes:read for metadata",
+      );
+
+    if (!id) throw malformed();
+    const root = "/api/orgs/" + encodeURIComponent(org.id) + "/inboxes";
+
+    return {
+      session,
+      url,
+      token: key,
+      root,
+      owner,
+      orgId: org.id,
+      org: org.slug,
+      actorId: "key:" + id,
+    };
+  }
+
   const { url, config, token } = await signedIn(session);
 
   if (/^(bst|bsw|bsi|bci)_/.test(token))
-    throw new CliError("FORBIDDEN", "Machine and reader tokens cannot manage inboxes");
+    throw new CliError(
+      "FORBIDDEN",
+      "Set BEACHSIDE_TOKEN to an inbox-scoped key or use your Cloud session",
+    );
   const me = await fetchMe(session, url, token);
   const org = me.orgs.find((item) => item.id === config.org);
 
@@ -78,7 +124,7 @@ export async function read<T>(
   auth: Operator,
   path: string,
   schema: z.ZodType<T>,
-  body?: { input: Change },
+  body?: { input: Change; dryRun: true },
 ) {
   const res = await callCloud(auth.session, auth.url, auth.root + path, {
     token: auth.token,
@@ -175,7 +221,17 @@ export async function submit(session: Session, effect: Effect) {
   return response;
 }
 
-export async function secretInput(session: Session) {
+export async function secretInput(session: Session, variable?: string) {
+  if (variable) {
+    const value = session.ctx.env[variable];
+
+    if (!value || !/^[!-~]{16,512}$/.test(value))
+      throw new CliError("USAGE", "Provide a credential in the selected environment variable");
+    registerSecret(value);
+
+    return value;
+  }
+
   if (session.ctx.stdinTerminal)
     throw new CliError(
       "USAGE",

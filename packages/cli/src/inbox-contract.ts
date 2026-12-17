@@ -3,7 +3,11 @@ import { z } from "zod";
 const destinationHost = z
   .string()
   .max(259)
-  .regex(/^[a-zA-Z0-9_.-]{1,253}(?::[1-9][0-9]{0,4})?$/);
+  .refine((value) => {
+    const uri = "https://" + value;
+
+    return URL.canParse(uri) && new URL(uri).host === value && publicHost(new URL(uri).hostname);
+  });
 
 const attemptError = z.enum([
   "connection_refused",
@@ -107,6 +111,58 @@ export function eventType(source: InboxSource): Descriptor {
 
 const publicName = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/;
 
+// URL normalizes integer and abbreviated IPv4, IPv6 compression and IDNs before these checks.
+function publicHost(host: string): boolean {
+  if (host.startsWith("[")) {
+    const address = host.slice(1, -1);
+    const [first, second = ""] = address.split(":");
+
+    if (!first || !/^[23][0-9a-f]{3}$/.test(first)) {
+      return false;
+    }
+
+    const prefix = Number.parseInt(second || "0", 16);
+
+    if (first === "2001" && prefix < 0x2_00) {
+      // Routable exceptions inside the IETF block are PCP, TURN, DNS-SD, AMT and AS112.
+      return /^2001:(?:1::[123]$|3:|4:112:)/.test(address);
+    }
+
+    return (
+      first !== "2002" &&
+      !(first === "2001" && prefix === 0xd_b8) &&
+      !(first === "3fff" && prefix < 0x10_00)
+    );
+  }
+
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    const [a = 0, b = 0, c = 0, d = 0] = host.split(".").map(Number);
+
+    return !(
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 &&
+        (b === 168 ||
+          // Only the PCP and TURN anycast addresses are public in 192.0.0.0/24.
+          (b === 0 && (c === 2 || (c === 0 && d !== 9 && d !== 10))) ||
+          (b === 88 && c === 99))) ||
+      (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113)
+    );
+  }
+
+  return (
+    publicName.test(host) &&
+    !/(?:^|\.)(?:local|internal|localhost|home\.arpa|onion|invalid)$/.test(host) &&
+    !/(?:^|\.)(?:beachsidecompute\.com|beachside\.run|beachside\.sh)$/.test(host)
+  );
+}
+
 const callbackUrl = z
   .string()
   .max(2048)
@@ -117,14 +173,7 @@ const callbackUrl = z
 
     const url = new URL(value);
 
-    return (
-      !url.username &&
-      !url.password &&
-      url.port !== "0" &&
-      publicName.test(url.hostname) &&
-      !/(?:^|\.)(?:local|internal|localhost|home\.arpa|onion|invalid)$/.test(url.hostname) &&
-      !/(?:^|\.)(?:beachsidecompute\.com|beachside\.run|beachside\.sh)$/.test(url.hostname)
-    );
+    return !url.username && !url.password && url.port !== "0" && publicHost(url.hostname);
   })
   .transform((value) => new URL(value).href);
 

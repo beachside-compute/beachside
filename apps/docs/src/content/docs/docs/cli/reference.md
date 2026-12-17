@@ -824,7 +824,7 @@ beachside org use sandcastle
 Manage Cloud inboxes and MCP Events readers, inspect receipts and process leased events.
 
 ```sh
-beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]
+beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--dry-run | --apply <plan-id>]
 ```
 
 | Flag                          | Description                                                                                 |
@@ -848,6 +848,9 @@ beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|d
 | `--before <sequence>`         | List older receipts using nextBefore from inspection                                        |
 | `--event <id>`                | Receipt ID to inspect or replay                                                             |
 | `--data`                      | Include retained fields in an owner’s JSON receipt inspection                               |
+| `--dry-run`                   | Preview without submitting credentials or applying the change                               |
+| `--yes`                       | Confirm permanent inbox removal                                                             |
+| `--secret-env <variable>`     | Read a credential from the named environment variable                                       |
 | `--apply <plan-id>`           | Apply a reviewed plan while the identity and settings still match                           |
 | `--secret-stdin`              | Supply the source secret, reader token or signing key on stdin when applying                |
 | `--max-events <count>`        | Claim at most 1 to 50 events                                                                |
@@ -859,11 +862,11 @@ Examples:
 ```sh
 beachside inbox list --json
 beachside inbox list --storage --json
-beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json
+beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --secret-stdin --json
 beachside inbox inspect build-alerts --json
 beachside inbox activity build-alerts --days 7 --json
-beachside inbox grant build-alerts --label investigator --webhook --json
-beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --json
+beachside inbox grant build-alerts --label investigator --webhook --secret-stdin --json
+beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --secret-stdin --json
 beachside inbox claim <inbox-uuid> --max-events 10 --json
 beachside inbox ack <inbox-uuid> --lease <lease-uuid> --json
 ```
@@ -897,13 +900,13 @@ beachside workflow trust acme/web pr-review.yml --event pull_request_target --in
 Create, list or revoke your Beachside Cloud org's API tokens (BEACHSIDE_TOKEN for the SDK and CI).
 
 ```sh
-beachside token create <name> [--role developer|viewer] [--expires 30|90|365|never] | ls | revoke <id>
+beachside token create <name> [--role developer|viewer|inboxes:read|inboxes:manage] [--expires 30|90|365|never] | ls | revoke <id>
 ```
 
-| Flag                             | Description                                                        |
-| -------------------------------- | ------------------------------------------------------------------ |
-| `--role <developer\|viewer>`     | create: what the token may do (default: developer)                 |
-| `--expires <30\|90\|365\|never>` | create: days until the token stops working, or never (default: 90) |
+| Flag                                                       | Description                                                        |
+| ---------------------------------------------------------- | ------------------------------------------------------------------ |
+| `--role <developer\|viewer\|inboxes:read\|inboxes:manage>` | create: what the token may do (default: developer)                 |
+| `--expires <30\|90\|365\|never>`                           | create: days until the token stops working, or never (default: 90) |
 
 Examples:
 

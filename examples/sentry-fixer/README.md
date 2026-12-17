@@ -100,7 +100,7 @@ Save the machine reference, listener PID and reviewed revision. The process runs
 
 ## Receive through a managed inbox
 
-Use a Cloud deployment with managed inboxes and a matching Beachside CLI. An organization owner operates the inbox. The receiver runs without Cloud credentials. Keep the provider key, operator session, Sentry client secret and application credentials separate. A customer who grants Cloud access to a Sentry client secret should use a dedicated integration.
+Use a Cloud deployment with managed inboxes and a matching Beachside CLI. An agent with an `inboxes:manage` key in `BEACHSIDE_TOKEN` or an owner can operate the inbox. The receiver runs without Cloud credentials. Keep the provider key, operator session, Sentry client secret and application credentials separate. A customer who grants Cloud access to a Sentry client secret should use a dedicated integration.
 
 ### 1. Create a paused inbox
 
@@ -109,15 +109,16 @@ In Cloud select **New inbox** and choose Sentry, or preview this command in the 
 ```sh
 beachside inbox create production-errors --source sentry \
   --installation "$SENTRY_INSTALLATION" --project "$SENTRY_PROJECT_ID" \
-  --repository-id "$GITHUB_REPOSITORY_ID" --json
+  --repository-id "$GITHUB_REPOSITORY_ID" --dry-run --json
 
 op read "$SENTRY_SECRET_REF" | beachside inbox create production-errors --source sentry \
   --installation "$SENTRY_INSTALLATION" --project "$SENTRY_PROJECT_ID" \
-  --repository-id "$GITHUB_REPOSITORY_ID" --apply "$CREATE_PLAN" --secret-stdin --json
+  --repository-id "$GITHUB_REPOSITORY_ID" --secret-stdin --json
+beachside inbox pause production-errors --json
 beachside inbox inspect production-errors --json
 ```
 
-Use the reviewed `data.planId` as `CREATE_PLAN` within ten minutes. Repeat this preview and apply sequence for each change. A timeout calls for inspection of the operation ID, audit trail and current configuration before any retry. Intake is active immediately. A new managed destination starts at the current head, so wait to enable Sentry until after connecting it.
+This example pauses delivery because the fixer uses a separate verification listener for initial setup. Other receivers can handle events immediately. Dry runs are optional. A timeout calls for inspection of the operation ID, audit trail and current configuration before any retry. Intake is active immediately. A new managed destination starts at the current head, so wait to enable Sentry until after connecting it.
 
 ### 2. Prove the receiver address
 
@@ -131,9 +132,9 @@ beachside exec "$name" --cwd "$work" --no-trace \
   --env BEACHSIDE_VERIFY_ONLY --env BEACHSIDE_WEBHOOK_SECRET -- sh start.sh
 unset BEACHSIDE_VERIFY_ONLY
 
-beachside inbox connect production-errors --label fixer --url-env CALLBACK_URL --json
+beachside inbox connect production-errors --label fixer --url-env CALLBACK_URL --dry-run --json
 op read "$WEBHOOK_SECRET_REF" | beachside inbox connect production-errors \
-  --label fixer --url-env CALLBACK_URL --apply "$CONNECT_PLAN" --secret-stdin --json
+  --label fixer --url-env CALLBACK_URL --secret-stdin --json
 ```
 
 This example starts a verification-only listener because its job worker requires the subscription ID that Cloud returns after verification. Other receivers can answer the challenge and process events in one process. Check the host, port and address fingerprint on the preview before applying. Save `data.target` from the confirmed connection as `BEACHSIDE_SUBSCRIPTION_ID`. Keep delivery paused, confirm the recorded verifier PID and stop that process with TERM. Wait for it to exit.
@@ -144,7 +145,6 @@ Run the normal launch command above, replacing `--env SENTRY_CLIENT_SECRET` with
 
 ```sh
 beachside inbox resume production-errors --json
-beachside inbox resume production-errors --apply "$RESUME_PLAN" --json
 beachside inbox inspect production-errors --json
 ```
 
@@ -152,12 +152,12 @@ Check the listener's health and a rejected unsigned request before resuming. Con
 
 ### 4. Handle a receiver outage
 
-Keep Sentry pointed at Cloud. Preview and apply `beachside inbox pause production-errors`, reconcile the former process and any GitHub work, then repeat steps 2 and 3 with a new receiver and signing key under the **same** `fixer` label. Intake, retention and independent MCP readers continue during a pause. The replacement receives unresolved work. Review pending and failed attempts before requesting any manual replay.
+Keep Sentry pointed at Cloud. Run `beachside inbox pause production-errors`, reconcile the former process and any GitHub work, then repeat steps 2 and 3 with a new receiver and signing key under the **same** `fixer` label. Intake, retention and independent MCP readers continue during a pause. The replacement receives unresolved work. Review pending and failed attempts before requesting any manual replay.
 
 ```sh
 beachside inbox inspect production-errors --event "$EVENT_ID" --json
 beachside exec "$name" --cwd "$work" --no-trace -- ./bun --no-env-file main.ts --notices
-beachside inbox replay production-errors --event "$EVENT_ID" --target "$BEACHSIDE_SUBSCRIPTION_ID" --json
+beachside inbox replay production-errors --event "$EVENT_ID" --target "$BEACHSIDE_SUBSCRIPTION_ID" --dry-run --json
 ```
 
 The last command previews a replay. Apply only after [diagnosing the failure](RECOVERY.md#diagnose-before-replay). The most recent signed gap and termination are stored separately from jobs. Terminations retain their numeric error code. Remote error text and data stay out of the ledger. Older ledgers without notices return an empty list. Reconcile a gap against Sentry and the local ledger. Verify permissions and renew access after termination. Both can require operator action. Cloud rechecks managed receiver ownership daily. The application still owns rotation of its Sentry, GitHub and model credentials. For removal, disconnect the destination and retire the sender before removing the inbox.

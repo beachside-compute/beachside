@@ -77,36 +77,38 @@ For the first self-hosted workflow, supply a unique public `--audience` if none 
 
 A named inbox stores selected fields from incoming webhooks. Use a custom JSON source, GitHub or Sentry. Ordinary scripts can claim work, MCP Events clients can subscribe and Cloud can deliver directly to a verified HTTPS receiver. No sandbox provider is required.
 
-These commands require a Cloud deployment with managed inboxes enabled. Sign in on your own machine and select the organization with `beachside org use <slug>`. An owner manages the inbox. A developer can list inboxes and see redacted history. Management rejects organization tokens and GitHub Actions credentials. The previous Sentry pilot configuration and receiver aliases do not carry over. The standalone Sentry fixer still accepts direct deliveries.
+Use a Cloud deployment with managed inboxes enabled. An agent can use an existing organization key in `BEACHSIDE_TOKEN` without a personal session or local configuration. Cloud selects the organization from the key. Use `inboxes:manage` for configuration and retained data, or `inboxes:read` for redacted history and usage. Existing fleet keys and GitHub Actions OIDC do not grant inbox access. A job can supply a scoped organization key.
+
+An owner can issue a key with `beachside token create inbox-operator --role inboxes:manage --expires never --json` and store the returned credential in the agent’s secret store. Expiring keys are also supported. People signed in to Cloud can select an organization with `beachside org use <slug>`. Owners can manage and developers can inspect metadata. Removing the original creator leaves keys, readers and deliveries in place. Revoking a management key prevents further use of that key. Revoke readers or disconnect destinations separately.
 
 ### Create an inbox
 
 ```sh
 beachside inbox list --json
 beachside inbox create build-alerts --source custom \
-  --event-name build.failed --field build:integer --field passed:boolean --json
+  --event-name build.failed --field build:integer --field passed:boolean --dry-run --json
 ```
 
-The second command previews the change. Check the organization, name, retention and selected fields. Use a fresh random source credential from a secret store. Save it there before applying. The following example uses 1Password CLI and a reference you supply.
+The optional second command previews the change. Check the organization, name, retention and selected fields. Use a fresh random source credential from a secret store. Save it there before applying. The following example uses 1Password CLI and a reference you supply.
 
 ```sh
 op read "$SOURCE_SECRET_REF" | beachside inbox create build-alerts --source custom \
   --event-name build.failed --field build:integer --field passed:boolean \
-  --apply "$PLAN_ID" --secret-stdin --json
+  --secret-stdin --json
 beachside inbox inspect build-alerts --json
 ```
 
-Use the `data.planId` from the preview before it expires. Management plans expire after ten minutes. Repeat the exact command with `--apply` and pipe a single credential only when `data.needsSecret` is true. A different organization, owner, inbox version or input invalidates approval. An uncertain write returns `OUTCOME_UNKNOWN`. Record the operation ID and inspect the inbox and audit history before deciding whether to try again.
+Changes apply immediately. For a credential, use `--secret-stdin` or `--secret-env NAME`. Omit both for a dry run. To enforce a preview, replace `--dry-run` with `--apply "$PLAN_ID"` using `data.planId` within ten minutes. The plan covers the organization, caller, inbox version and settings. An uncertain write returns `OUTCOME_UNKNOWN`. Inspect the named inbox and audit history before deciding whether to try again.
 
-The intake URL becomes active on creation. Managed delivery starts paused. Custom senders POST JSON to `data.endpoint` with a stable `Idempotency-Key` for each occurrence. HMAC is the default. Set `X-Beachside-Timestamp` to Unix seconds within five minutes. Compute HMAC-SHA256 over the timestamp, a dot, the idempotency key, a dot and the original body bytes. Send `X-Beachside-Signature` with `sha256=` followed by lowercase hex. With `--auth bearer`, use the source credential as a bearer token instead. Each selected field is required. Types are `integer`, `number`, `string` or `boolean`. Other fields are discarded.
+The intake URL becomes active on creation. Verified destinations start receiving events unless you explicitly pause managed delivery. Custom senders POST JSON to `data.endpoint` with a stable `Idempotency-Key` for each occurrence. HMAC is the default. Set `X-Beachside-Timestamp` to Unix seconds within five minutes. Compute HMAC-SHA256 over the timestamp, a dot, the idempotency key, a dot and the original body bytes. Send `X-Beachside-Signature` with `sha256=` followed by lowercase hex. With `--auth bearer`, use the source credential as a bearer token instead. Each selected field is required. Types are `integer`, `number`, `string` or `boolean`. Other fields are discarded.
 
 Use these source options for provider webhooks. Each command previews a different inbox.
 
 ```sh
 beachside inbox create repo-activity --source github \
-  --repository-id "$REPOSITORY_ID" --github-event issues --json
+  --repository-id "$REPOSITORY_ID" --github-event issues --dry-run --json
 beachside inbox create production-errors --source sentry \
-  --installation "$INSTALLATION_UUID" --project "$PROJECT_ID" --json
+  --installation "$INSTALLATION_UUID" --project "$PROJECT_ID" --dry-run --json
 ```
 
 GitHub also supports `pull_request` and `push`. Use the numeric repository ID and a separate webhook secret. For Sentry, supply the integration client secret and optionally bind a GitHub repository with `--repository-id`. The reader must look up the issue and verify the production environment before acting.
@@ -114,11 +116,11 @@ GitHub also supports `pull_request` and `push`. Use the numeric repository ID an
 ### Connect an agent or a script
 
 ```sh
-beachside inbox grant build-alerts --label investigator --json
+beachside inbox grant build-alerts --label investigator --secret-env BEACHSIDE_INBOX_TOKEN --json
 beachside inbox inspect build-alerts --json
 ```
 
-Apply the grant using a new reader token from your secret store, prefixed with `bci_` followed by 32 random bytes encoded as unpadded base64url. Use a different label and token for each consumer. Supply the token as the MCP bearer credential. Inspection returns `data.mcp` and `data.subscription` with the event name and immutable inbox ID. Start with Poll or open a Push stream. Add `--webhook` to the grant to allow reader-managed Webhooks.
+Use a new reader token from your secret store, prefixed with `bci_` followed by 32 random bytes encoded as unpadded base64url. Use a different label and token for each consumer. Supply the token as the MCP bearer credential. Inspection returns `data.mcp` and `data.subscription` with the event name and immutable inbox ID. Start with Poll or open a Push stream. Add `--webhook` to the grant to allow reader-managed Webhooks. A sleeping client can send `ttlMs: null` with `events/subscribe` to request no expiry. A grant of `refreshBefore: null` survives restarts without periodic renewal. Finite grants include the renewal deadline. Use `events/unsubscribe` to end a subscription.
 
 A new MCP subscription with a null cursor starts at the current head. Save the initial cursor and checkpoint each processed event durably. Supply the checkpoint when reconnecting. A client that starts fresh can miss events during downtime. Reconcile a truncated history with the sender. Deduplicate application actions by event ID.
 
@@ -135,25 +137,24 @@ Treat claim output as untrusted application data. Keep it out of logs and agent 
 ### Deliver to an HTTPS receiver
 
 ```sh
-beachside inbox connect build-alerts --label releases --url-env CALLBACK_URL --json
-beachside inbox resume build-alerts --json
+beachside inbox connect build-alerts --label releases --url-env CALLBACK_URL --secret-env WEBHOOK_SECRET --json
 ```
 
-Preview and apply each operation in order. Set `CALLBACK_URL` to a public HTTPS URL. Custom ports are supported. Use a DNS name outside `beachsidecompute.com`, `beachside.run`, `beachside.sh` and their subdomains. Cloud posts directly and never follows redirects. A public address without a query can also be given as `--url`. Check the hostname, port and address fingerprint on the preview. Configure the receiver with a dedicated Standard Webhooks key, `whsec_` plus 24–64 random bytes in standard base64. Pipe that key on apply. The receiver must verify the signed request and echo the verification challenge as JSON. A 2xx response confirms receipt. The application tracks the investigation or other work separately.
+Set `CALLBACK_URL` to a public HTTPS URL. Custom ports, IPv4, bracketed IPv6 and hostnames are supported. The certificate must cover the address. Use a destination outside `beachsidecompute.com`, `beachside.run`, `beachside.sh` and their subdomains. Cloud posts directly and never follows redirects. Delivery starts after verification unless paused. Cloud sends no daily verification requests. A public address without a query can also be given as `--url`. Use `--dry-run` to check the hostname, port and address fingerprint. Configure the receiver with a dedicated Standard Webhooks key, `whsec_` plus 24–64 random bytes in standard base64. The receiver must verify the signed request and echo the verification challenge as JSON. A 2xx response confirms receipt. The application tracks the investigation or other work separately.
 
 When switching URLs, reuse the label and supply a fresh signing key. Cloud verifies the replacement before transferring pending events, explicit replays and gap notifications. Transferred jobs get new message IDs. Use the event ID to deduplicate work that might already have reached the old URL. Use `pause` to hold managed delivery while intake, expiry and independent readers continue. Use `disconnect <name> --target <id>` to remove a destination.
 
 ### Verify and recover
 
 ```sh
-beachside inbox test build-alerts --json
+beachside inbox test build-alerts --secret-env SOURCE_KEY --json
 beachside inbox inspect build-alerts --event "$EVENT_ID" --json
 beachside inbox activity build-alerts --days 7 --json
 beachside inbox list --storage --json
 beachside inbox replay build-alerts --target "$TARGET_ID" --event "$EVENT_ID" --json
 ```
 
-For a custom source, review the generated sample and apply with the source credential. This sends a real event, can trigger readers and consumes one event credit. Use the provider's controls for GitHub or Sentry. The latest 25 receipts are shown by default. Page back with `--before` and the returned `nextBefore`. Each receipt includes its latest 25 delivery attempts. For older attempts, use `--event <id> --attempt-before <nextAttemptBefore>`. Repeated message IDs show retries. An interrupted dispatch can have an unconfirmed outcome. An owner can explicitly request retained fields with `--event <id> --data --json`. Replay preserves the event ID and original expiry and spends a separate replay allowance.
+For a custom source, send the generated sample with the source credential. This sends a real event, can trigger readers and consumes one event credit. Use the provider's controls for GitHub or Sentry. The latest 25 receipts are shown by default. Page back with `--before` and the returned `nextBefore`. Each receipt includes its latest 25 delivery attempts. For older attempts, use `--event <id> --attempt-before <nextAttemptBefore>`. Repeated message IDs show retries. An interrupted dispatch can have an unconfirmed outcome. An owner can explicitly request retained fields with `--event <id> --data --json`. Replay preserves the event ID and original expiry and spends a separate replay allowance.
 
 Owners and developers can use `activity` for the last day (default), seven days or 30 days. Check `data.status` before using the counters. A `ready` response lists completed five-minute windows grouped by UTC hour for one day or by UTC day for longer ranges. The first and last groups can be partial. Missing windows can mean a quiet inbox or delayed reporting. Poll, Push and claim counts include repeat reads. Webhook results include replays and retries. `disabled` and `unavailable` indicate that reporting is off or the data could not be retrieved. Use `inspect` for individual receipts.
 
@@ -161,7 +162,7 @@ Use `list --storage` for a one-time storage check. It can wake idle inboxes. Ord
 
 Check `list` for shared usage, reserved credits, reset date and projected exhaustion including reserve. Reporting can lag by five minutes. When an inbox needs unused credits from another inbox, an incomplete check can return a temporary 503. Retry with the same event identity. Check `inspect` for retained count, bytes, pending jobs and gaps. On deployments that report intake limits, `stats.pending` counts queued deliveries. Entries in `refusals` count authenticated attempts declined by the inbox, including retries. A five-minute group expires 24 hours after its last refusal. The earliest group can include attempts up to five minutes before the cutoff. Each reason has first and last times in Unix milliseconds. Check the original sender's delivery log and resend missing events with their original identities. Only stored events can be replayed. Edge throttles and invalid signatures are outside these counts.
 
-Use `rotate` to replace a source secret, `revoke <name> --label <reader>` to end access, and `remove` to close intake and delete history. An inbox marked `removing` releases its slot after cleanup.
+Use `rotate` to replace a source secret, `revoke <name> --label <reader>` to end access, and `remove <name> --yes` to close intake and delete history. An inbox marked `removing` releases its slot after cleanup.
 
 ## In CI
 
@@ -180,7 +181,7 @@ Set `BEACHSIDE_TOKEN` to an org API token, and the CLI uses it instead of a `bea
 
 ## Org API tokens
 
-The SDK in your app, a Worker or CI signs in with an org API token (`bst_…`) in `BEACHSIDE_TOKEN`. Create one from the CLI while signed in; it is made in your current org and acts as you there:
+The SDK in your app, a Worker or CI signs in with an org API token (`bst_…`) in `BEACHSIDE_TOKEN`. Create one from the CLI while signed in to the intended organization.
 
 ```sh
 beachside token create my-worker                       # developer, expires in 90 days
@@ -189,7 +190,7 @@ beachside token ls                                     # the org's tokens, never
 beachside token revoke <id>
 ```
 
-`token create` prints `export BEACHSIDE_TOKEN=bst_…` once; it cannot be shown again, so copy it into your secret store (for a Cloudflare Worker, `wrangler secret put BEACHSIDE_TOKEN`). With `--json` the token is in `data.token`. Owners and developers can create and revoke tokens, a few a minute; each change is in the org's audit log. A `developer` token reports sandboxes and uses the org's broker; a `viewer` token only reads the fleet. You can also create and revoke tokens in the API tokens card on the Credentials page. An org API token cannot create other tokens, so unset `BEACHSIDE_TOKEN` when you run these commands.
+`token create` prints `export BEACHSIDE_TOKEN=bst_…` once; it cannot be shown again, so copy it into your secret store (for a Cloudflare Worker, `wrangler secret put BEACHSIDE_TOKEN`). With `--json` the token is in `data.token`. Owners and developers can create and revoke fleet tokens. Owners manage inbox-scoped keys. Each change appears in the audit log. A `developer` token reports sandboxes and uses the organization’s broker. A `viewer` token only reads the fleet. You can also create and revoke tokens in the API tokens card on the Credentials page. An org API token cannot create other tokens, so unset `BEACHSIDE_TOKEN` when you run these commands.
 
 ## Who you are and which org
 
