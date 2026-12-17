@@ -81,6 +81,8 @@ async def verify():
             grant = await asyncio.to_thread(receiver.setup, {**args, **installed, "action": "subscribe"})
         assert receiver.setup(request)["id"] == grant["id"]
         assert events._refresh_due_at(events._load_state()[key]) == float("inf")
+        other = receiver.setup({**request, "mcp": "https://cloud.example.org/other/mcp"})
+        assert other["reader"] is None
     finally:
         await adapter.disconnect()
 
@@ -96,6 +98,10 @@ async def verify():
             assert (await deliver({"type": "terminated"}))[0] == 200
             assert len(admissions) == 1 and key not in events._load_state()
             assert key not in webhook._load_subscriptions()
+            revised = receiver.setup({**request, "subscription": {
+                **request["subscription"], "name": "demo.created.v2"}})
+            assert revised["key"] != key and revised["id"] is None
+            assert revised["reader"] == installed["reader"]
     finally:
         await adapter.disconnect()
 
@@ -107,4 +113,4 @@ if __name__ == "__main__":
         os.environ.update(PATH=path, HOME=home, HERMES_HOME=str(Path(home) / ".hermes"),
                           HERMES_TELEMETRY="false")
         asyncio.run(verify())
-    print("PASS signed challenge, no expiry, restart, forged signature, prompt and revocation")
+    print("PASS signed challenge, no expiry, restart, forged signature, prompt, revocation and rediscovery")

@@ -115,11 +115,13 @@ def setup(req):
     endpoint = req["mcp"]
     if urlsplit(endpoint).scheme != "https":
         raise Problem("mcp")
-    server = "beachside-" + hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+    inbox = hashlib.sha256(endpoint.encode()).hexdigest()
+    server = "beachside-" + inbox[:16]
     event = {"server": server, "name": subscription["name"],
              "arguments": subscription["arguments"], "ttl_ms": None}
     key = events._route_name(server, event["name"], event["arguments"])
-    credential = "BEACHSIDE_INBOX_" + key.rsplit("-", 1)[1].upper() + "_TOKEN"
+    # Reader grants belong to the inbox even when a schema change replaces this event route.
+    credential = "BEACHSIDE_INBOX_" + inbox[:24].upper() + "_TOKEN"
     token = config.get_env_value(credential)
     route = webhook._load_subscriptions().get(key)
     state = events._load_state().get(key, {}) if route else {}
