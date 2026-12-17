@@ -953,6 +953,7 @@ test("a conflicting credential decision blocks a preview and leaves an applied c
     "--event-name",
     "build.failed",
   ];
+
   modifyPreview = { needsSecret: false };
   expect((await cli([...args, "--dry-run"])).error.code).toBe("UNAVAILABLE");
   expect(submitted).toHaveLength(0);
