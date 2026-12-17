@@ -30,7 +30,7 @@ class TestSetup(unittest.TestCase):
         gateway = SimpleNamespace(platforms={"webhook": SimpleNamespace(enabled=True, extra={})})
         events = SimpleNamespace(_route_name=lambda *args: self.key, _load_state=dict,
                                  _event_prompt=lambda server, name, prompt: prompt,
-                                 _new_secret=lambda: "generated")
+                                 _new_secret=lambda: "generated", _callback_base=lambda: None)
         modules = patch.dict(sys.modules, {
             "hermes_cli": SimpleNamespace(config=self.config, webhook=self.webhook),
             "hermes_constants": SimpleNamespace(get_hermes_home=lambda: self.home),
@@ -75,9 +75,25 @@ class TestSetup(unittest.TestCase):
             self.config.save_env_value_secure.side_effect = effect
             self.assertEqual(install.install(self.request), {"error": "credential"})
 
+    def test_reader_follows_the_inbox_across_routes_without_crossing_inboxes(self):
+        current = {"mcp": "https://cloud.example.org/api/inboxes/abc/mcp", "inbox": "alerts",
+                   "subscription": {"name": "demo.issue", "arguments": {"inboxId": "abc"}}}
+        installed = receiver.setup({**current, "action": "prepare", "reader": None, "key": self.key,
+                                    "port": 8644, "base": "https://example.org",
+                                    "token": "bci_" + "a" * 43})
+        self.key = "mcp-beachside-456"
+        revised = {**current, "action": "probe",
+                   "subscription": {"name": "demo.issue.v2", "arguments": {"inboxId": "abc"}}}
+        probe = receiver.setup(revised)
+        self.assertIsNone(probe["id"])
+        self.assertEqual(probe["reader"], installed["reader"])
+        other = {**current, "action": "probe", "mcp": "https://cloud.example.org/api/inboxes/def/mcp",
+                 "subscription": {"name": "demo.issue", "arguments": {"inboxId": "def"}}}
+        self.assertIsNone(receiver.setup(other)["reader"])
+        self.config.save_env_value_secure.assert_called_once()
+
     def test_prepare_only_installs_a_script_for_this_route_and_preserves_other_settings(self):
         token = "bci_" + "a" * 43
-        self.values["BEACHSIDE_INBOX_123_TOKEN"] = token
         prepare = {"action": "prepare", "key": self.key, "reader": receiver.label(token),
                    "port": 8644, "inbox": "alerts", "base": "https://example.org",
                    "mcp": "https://cloud.example.org/mcp",
@@ -86,7 +102,7 @@ class TestSetup(unittest.TestCase):
             with self.assertRaisesRegex(receiver.Problem, "changed"):
                 receiver.setup({**prepare, "script": invalid})
         self.assertEqual(self.routes, {})
-        receiver.setup({**prepare, "instructions": "Investigate"})
+        receiver.setup({**prepare, "reader": None, "token": token, "instructions": "Investigate"})
         before = self.routes[self.key]
         self.assertNotIn("script", before)
         receiver.setup({**prepare, "script": self.script})
