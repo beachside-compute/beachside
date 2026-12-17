@@ -4,11 +4,13 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 import urllib.request
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -39,29 +41,40 @@ def rpc(endpoint, token, method, params):
     request = urllib.request.Request(endpoint, json.dumps(call).encode(), headers)
     with urllib.request.build_opener(NoRedirect).open(request, timeout=30) as response:
         body = json.load(response)
+    if not isinstance(body, dict):
+        raise Problem("mcp")
     if body.get("jsonrpc") != "2.0" or body.get("id") != 1 or "error" in body:
-        if (body.get("error") or {}).get("code") == -32027:
+        if isinstance(body.get("error"), dict) and body["error"].get("code") == -32027:
             raise Problem("challenge")
         raise Problem("mcp")
-    return body["result"]
+    return body.get("result")
+
+
+def supports(item, event):
+    if not isinstance(item, dict) or item.get("name") != event["name"]:
+        return False
+    delivery = item.get("delivery")
+    schema = item.get("inputSchema")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    inbox = properties.get("inboxId") if isinstance(properties, dict) else None
+    return (isinstance(delivery, list) and "webhook" in delivery
+            and isinstance(inbox, dict) and inbox.get("const") == event["arguments"]["inboxId"])
 
 
 def subscribe(events, endpoint, token, base, key, route):
     event = route["mcp_event"]
-    items = rpc(endpoint, token, "events/list", {})["events"]
-    if not any(
-        e.get("name") == event["name"] and "webhook" in e.get("delivery", [])
-        and e["inputSchema"]["properties"]["inboxId"]["const"] == event["arguments"]["inboxId"]
-        for e in items
-    ):
+    result = rpc(endpoint, token, "events/list", {})
+    items = result.get("events") if isinstance(result, dict) else None
+    if not isinstance(items, list) or not any(supports(item, event) for item in items):
         raise Problem("discovery")
     before = events._load_state().get(key, {})
     params = events._subscribe_params(key, route, base, before)
     if params["ttlMs"] is not None:
         raise Problem("ttl")
     result = rpc(endpoint, token, "events/subscribe", params)
-    if (result["refreshBefore"] is not None or not re.fullmatch(r"sub_[a-f0-9]{48}", result["id"])
-            or not isinstance(result["cursor"], str) or not result["cursor"]):
+    if (not isinstance(result, dict) or result.get("refreshBefore", False) is not None
+            or not isinstance(result.get("id"), str) or not re.fullmatch(r"sub_[a-f0-9]{48}", result["id"])
+            or not isinstance(result.get("cursor"), str) or not result["cursor"]):
         raise Problem("ttl")
     from hermes_cli import webhook
     if (webhook._load_subscriptions().get(key) != route
@@ -81,10 +94,18 @@ def healthy(port):
         return False
 
 
-def enable(config, port):
-    config.save_config({"platforms": {"webhook": {"enabled": True}}}, merge_existing=True)
-    result = subprocess.run(["hermes", "gateway", "restart"], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+def ensure_listener(config, port, enabled):
+    try:
+        if not enabled:
+            config.save_config({"platforms": {"webhook": {"enabled": True}}}, merge_existing=True)
+        if healthy(port):
+            return
+        local = Path(sys.executable).with_name("hermes")
+        command = str(local) if local.is_file() and os.access(local, os.X_OK) else "hermes"
+        result = subprocess.run([command, "gateway", "restart"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Problem("gateway") from exc
     if result.returncode:
         raise Problem("gateway")
     for _ in range(30):
@@ -139,8 +160,7 @@ def setup(req):
         raise Problem("changed")
     base = req["base"]
     if req["action"] == "prepare":
-        if not enabled and not healthy(port):
-            enable(config, port)
+        ensure_listener(config, port, enabled)
         if req.get("token"):
             candidate = req["token"]
             label(candidate)

@@ -3,6 +3,18 @@ import { connect } from "./connect";
 import { environment, inspect } from "./operator";
 import { fixture } from "./hermes.fixture";
 
+test.skipIf(!process.env.CI && !Bun.which("python3"))(
+  "Hermes listener and MCP boundary tests",
+  () => {
+    const result = Bun.spawnSync(["python3", "-B", "-m", "unittest", "test_receiver"], {
+      cwd: import.meta.dir,
+      env: { PATH: process.env.PATH, PYTHONNOUSERSITE: "1" },
+    });
+
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  },
+);
+
 test("a scoped grant and signed no-expiry delivery survive a second setup", async () => {
   const f = fixture();
   const first = await connect(f.cli, f.options, f.item);
@@ -64,6 +76,16 @@ test("dry run observes the sandbox only, protected previews never leak headers",
   expect(
     await connect(f.cli, { ...f.options, url: "https://receiver.example.org" }, f.item),
   ).toMatchObject({ active: true });
+});
+
+test("an explicit URL overrides a malformed Hermes public URL", async () => {
+  const f = fixture();
+  f.settings.base = "http://internal.invalid";
+  await expect(connect(f.cli, f.options, f.item)).rejects.toThrow("public HTTPS");
+  expect(f.calls).not.toContain("prepare");
+  expect(
+    await connect(f.cli, { ...f.options, url: "https://public.example.org:9443" }, f.item),
+  ).toMatchObject({ active: true, host: "public.example.org:9443" });
 });
 
 test("reject mismatched inbox, grant or expiry confirmations", async () => {

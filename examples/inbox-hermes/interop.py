@@ -75,7 +75,7 @@ async def verify():
     adapter = WebhookAdapter(settings)
     assert await adapter.connect()
     try:
-        installed = receiver.setup({**args, "action": "prepare", "token": token,
+        installed = await asyncio.to_thread(receiver.setup, {**args, "action": "prepare", "token": token,
                                     "instructions": "Record the incident."})
         with patch.object(receiver, "rpc", rpc):
             grant = await asyncio.to_thread(receiver.setup, {**args, **installed, "action": "subscribe"})

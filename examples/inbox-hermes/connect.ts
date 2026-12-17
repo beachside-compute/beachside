@@ -54,7 +54,7 @@ const probe = z.object({
   url: publicBase.nullable(),
   port: z.int().min(1).max(65535),
   enabled: z.boolean(),
-  base: publicBase.nullable(),
+  base: z.string().nullable(),
 });
 
 const executed = z.object({
@@ -170,20 +170,27 @@ export async function connect(cli: Cli, options: Options, item: Inbox) {
   const id = options.sandbox.startsWith("@") ? options.sandbox : target.id;
   const shared = { mcp: item.mcp, subscription: item.subscription, inbox: item.name };
   const state = await remote(cli, id, { ...shared, action: "probe" }, probe);
-  let base = options.url ?? state.base;
+  let candidate = options.url ?? state.base;
   let expiresAt;
 
-  if (!base) {
+  if (!candidate) {
     const found = await command(cli, ["preview", id, String(state.port), "--no-trace"], preview);
 
     if (found.access === "protected")
       throw new SetupError(
         "This preview requires provider headers. Use the sandbox's public HTTPS endpoint with --url.",
       );
-    base = publicBase.parse(found.url);
+    candidate = found.url;
     expiresAt = found.expiresAt;
   }
 
+  const parsed = publicBase.safeParse(candidate);
+
+  if (!parsed.success)
+    throw new SetupError(
+      "The selected callback base is invalid. Supply a public HTTPS address with --url.",
+    );
+  const base = parsed.data;
   const url = base + "/webhooks/" + state.key;
   const host = new URL(url).host;
 

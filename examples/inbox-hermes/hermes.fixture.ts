@@ -39,7 +39,7 @@ export function fixture() {
   };
 
   const target = "sub_" + "a".repeat(48);
-  const settings = { fail: "", protected: false };
+  const settings = { fail: "", protected: false, base: "" };
   const key = "mcp-beachside-123";
   const calls: string[] = [];
 
@@ -103,7 +103,7 @@ export function fixture() {
     calls.push(req.action);
 
     if (req.action === "probe")
-      return replied({ key, reader, url, port: 8644, base: null, enabled: true, id });
+      return replied({ key, reader, url, port: 8644, base: settings.base, enabled: true, id });
 
     if (req.action === "prepare") {
       if (req.token) {
