@@ -18,6 +18,28 @@ test("a scoped grant and signed no-expiry delivery survive a second setup", asyn
   expect(f.calls.filter((x) => x === "grant" || x === "subscribe")).toEqual(["grant", "subscribe"]);
 });
 
+test("a new callback port needs a new subscription but keeps the inbox reader", async () => {
+  const f = fixture();
+  const first = await connect(f.cli, f.options, f.item);
+  const next = { ...f.options, url: "https://[2606:4700::1111]:9444" };
+
+  f.calls.length = 0;
+  await expect(connect(f.cli, next, f.item)).rejects.toThrow("different URL");
+  expect(f.calls).not.toContain("prepare");
+
+  f.item.destinations = [];
+  expect(await connect(f.cli, { ...next, "dry-run": true }, f.item)).toMatchObject({
+    grantReader: false,
+    subscribe: true,
+  });
+  expect(await connect(f.cli, next, f.item)).toMatchObject({
+    host: "[2606:4700::1111]:9444",
+    reader: first.reader,
+    active: true,
+  });
+  expect(f.calls.filter((x) => x === "grant" || x === "subscribe")).toEqual(["subscribe"]);
+});
+
 test("an interrupted subscription reuses the installed grant, without retrying the mutation", async () => {
   const f = fixture();
   f.settings.fail = "challenge";
