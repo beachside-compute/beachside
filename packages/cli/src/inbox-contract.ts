@@ -1,10 +1,9 @@
 import { z } from "zod";
 
-const hostname = z
+const destinationHost = z
   .string()
-  .min(1)
-  .max(253)
-  .regex(/^[a-zA-Z0-9_.-]+$/);
+  .max(259)
+  .regex(/^[a-zA-Z0-9_.-]{1,253}(?::[1-9][0-9]{0,4})?$/);
 
 const attemptError = z.enum([
   "connection_refused",
@@ -121,9 +120,10 @@ const callbackUrl = z
     return (
       !url.username &&
       !url.password &&
-      !url.port &&
+      url.port !== "0" &&
       publicName.test(url.hostname) &&
-      !/(?:^|\.)(?:local|internal|localhost|home\.arpa|onion|invalid)$/.test(url.hostname)
+      !/(?:^|\.)(?:local|internal|localhost|home\.arpa|onion|invalid)$/.test(url.hostname) &&
+      !/(?:^|\.)(?:beachsidecompute\.com|beachside\.run|beachside\.sh)$/.test(url.hostname)
     );
   })
   .transform((value) => new URL(value).href);
@@ -245,13 +245,12 @@ const config = z.object({
   endpoint: z.url().optional(),
   mcp: z.url(),
   readers: z.array(z.object({ label: inboxName, id, webhook: z.boolean() })).optional(),
-  callbacksEnabled: z.boolean(),
   destinations: z
     .array(
       z.object({
         id: target,
         label: inboxName.nullable(),
-        host: hostname,
+        host: destinationHost,
         mode: z.enum(["mcp", "managed"]),
         expiresAt: num.nullable(),
         pending: num,

@@ -118,7 +118,7 @@ beachside inbox grant build-alerts --label investigator --json
 beachside inbox inspect build-alerts --json
 ```
 
-Apply the grant using a new reader token from your secret store, prefixed with `bci_` followed by 32 random bytes encoded as unpadded base64url. Use a different label and token for each consumer. Supply the token as the MCP bearer credential. Inspection returns `data.mcp` and `data.subscription` with the event name and immutable inbox ID. Start with Poll or open a Push stream. Add `--webhook` to the grant to allow reader-managed Webhooks on deployments with a delivery relay.
+Apply the grant using a new reader token from your secret store, prefixed with `bci_` followed by 32 random bytes encoded as unpadded base64url. Use a different label and token for each consumer. Supply the token as the MCP bearer credential. Inspection returns `data.mcp` and `data.subscription` with the event name and immutable inbox ID. Start with Poll or open a Push stream. Add `--webhook` to the grant to allow reader-managed Webhooks.
 
 A new MCP subscription with a null cursor starts at the current head. Save the initial cursor and checkpoint each processed event durably. Supply the checkpoint when reconnecting. A client that starts fresh can miss events during downtime. Reconcile a truncated history with the sender. Deduplicate application actions by event ID.
 
@@ -139,7 +139,7 @@ beachside inbox connect build-alerts --label releases --url-env CALLBACK_URL --j
 beachside inbox resume build-alerts --json
 ```
 
-Preview and apply each operation in order. Set `CALLBACK_URL` to a public HTTPS URL on port 443. A public address without a query can also be given as `--url`. Check the hostname and address fingerprint on the preview. Configure the receiver with a dedicated Standard Webhooks key, `whsec_` plus 24–64 random bytes in standard base64. Pipe that key on apply. The receiver must verify the signed request and echo the verification challenge as JSON. A 2xx response confirms receipt. The application tracks the investigation or other work separately.
+Preview and apply each operation in order. Set `CALLBACK_URL` to a public HTTPS URL. Custom ports are supported. Use a DNS name outside `beachsidecompute.com`, `beachside.run`, `beachside.sh` and their subdomains. Cloud posts directly and never follows redirects. A public address without a query can also be given as `--url`. Check the hostname, port and address fingerprint on the preview. Configure the receiver with a dedicated Standard Webhooks key, `whsec_` plus 24–64 random bytes in standard base64. Pipe that key on apply. The receiver must verify the signed request and echo the verification challenge as JSON. A 2xx response confirms receipt. The application tracks the investigation or other work separately.
 
 When switching URLs, reuse the label and supply a fresh signing key. Cloud verifies the replacement before transferring pending events, explicit replays and gap notifications. Transferred jobs get new message IDs. Use the event ID to deduplicate work that might already have reached the old URL. Use `pause` to hold managed delivery while intake, expiry and independent readers continue. Use `disconnect <name> --target <id>` to remove a destination.
 

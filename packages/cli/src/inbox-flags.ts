@@ -321,7 +321,7 @@ export function parseInbox(
 
     if (op === "connect")
       throw usage(
-        "Connect requires --label and a public HTTPS address on port 443 without user information or a fragment",
+        "Connect requires --label and a public HTTPS hostname outside Beachside domains, without user information or a fragment",
       );
 
     if (op === "replay" || op === "disconnect")

@@ -195,8 +195,6 @@ function description(view: Inbox) {
 
   if (source) lines.push("MCP " + mcp, eventType(source).name + " " + JSON.stringify({ inboxId }));
 
-  if (!view.callbacksEnabled) lines.push("Webhook delivery requires a private relay.");
-
   for (const reader of view.readers ?? [])
     lines.push("Reader " + reader.label + " · Poll, Push" + (reader.webhook ? ", Webhook" : ""));
 

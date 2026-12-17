@@ -103,7 +103,7 @@ const initial = {
     {
       id: subscription,
       label: "dispatch",
-      host: "agent.example.com",
+      host: "agent.example.com:9443",
       mode: "managed",
       expiresAt: null,
       pending: 0,
@@ -121,7 +121,6 @@ const initial = {
     accepted: 1,
     credits: 31,
   },
-  callbacksEnabled: true,
   events: [receipt],
   raw: hidden,
 };
@@ -694,6 +693,34 @@ test("invalid commands refuse before contact, including secrets on the preview p
   expect(calls).toHaveLength(0);
 });
 
+test("connect keeps custom ports and refuses local and Beachside destinations before preview", async () => {
+  for (const host of [
+    "localhost:8443",
+    "127.0.0.1",
+    "[::1]",
+    "example.org:0",
+    "example.org:65536",
+    "beachsidecompute.com",
+    "Cloud.BeachsideCompute.com:9443",
+    "beachside.run",
+    "v.beachside.run",
+    "tenant.beachside.sh",
+  ]) {
+    const result = await cli(connect, { env: { CALLBACK: "https://" + host + "/events" } });
+    expect(result.error.code).toBe("USAGE");
+  }
+
+  expect(calls).toHaveLength(0);
+  const url = "https://beachside-3000.new.boxd.sh:8080/events?code=" + hidden;
+  const env = { CALLBACK: url };
+  const result = await cli(connect, { env });
+  expect(result.data.settings.host).toBe("beachside-3000.new.boxd.sh:8080");
+  expect((await cli(confirm(connect, result.data.planId, true), { env, stdin: hookKey })).ok).toBe(
+    true,
+  );
+  expect(submitted[0]?.input).toMatchObject({ url });
+});
+
 test("callback URLs from the environment are redacted before and after URL normalization", async () => {
   const supplied = "https://Agent.Example.com:443/events?key=" + crypto.randomUUID();
   await preview(connect, { env: { CALLBACK: supplied } });
@@ -813,7 +840,7 @@ test("reject a different actor, version, address or destination before attaching
   view.version--;
   view.destinations[0]!.host = "renamed.example.com";
   expect((await cli(args, options)).error.code).toBe("CONFLICT");
-  view.destinations[0]!.host = "agent.example.com";
+  view.destinations[0]!.host = "agent.example.com:9443";
   expect((await cli(args, { ...callback, stdin: key })).error.code).toBe("USAGE");
   expect(submitted).toHaveLength(0);
   expect((await cli(args, options)).data.target).toBe(subscription);

@@ -76,12 +76,6 @@ function checkTarget(input: Write["input"], item?: Inbox) {
     return;
   }
 
-  if (
-    (input.action === "connect" || (input.action === "grant" && input.webhook)) &&
-    !item.callbacksEnabled
-  )
-    throw conflict("This Cloud instance has no private callback relay");
-
   if (input.action === "grant" && item.readers?.some((r) => r.label === input.label))
     throw conflict("That reader label is already in use");
 
@@ -128,7 +122,7 @@ function describeChange(input: Write["input"], item?: Inbox) {
     return {
       action: input.action,
       label: input.label,
-      host: new URL(input.url).hostname,
+      host: new URL(input.url).host,
       urlSHA256: hash(input.url),
     };
 
