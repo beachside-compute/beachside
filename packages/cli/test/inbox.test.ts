@@ -171,6 +171,7 @@ let modifyReceipt:
       orgId: string;
       version: number;
       operationId: string;
+      impact: { newCredential: boolean };
       action: string;
       inboxId: string;
     }>
@@ -178,6 +179,7 @@ let modifyReceipt:
 
 let postStatus: number | undefined;
 let lastSignatureValid: boolean;
+let lastSample: string | undefined;
 
 const response = <T>(data: T, status = 200) =>
   Response.json({ ...data, additional: hidden }, { status });
@@ -194,6 +196,7 @@ beforeEach(async () => {
   modifyReceipt = undefined;
   postStatus = undefined;
   lastSignatureValid = false;
+  lastSample = undefined;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -233,9 +236,9 @@ beforeEach(async () => {
         const t = req.headers.get("x-beachside-timestamp");
         const id = req.headers.get("idempotency-key");
         const body = await req.text();
+        lastSample = body;
         lastSignatureValid =
           auth === null &&
-          body === '{"build":1}' &&
           req.headers.get("x-beachside-signature") ===
             "sha256=" +
               createHmac("sha256", key)
@@ -301,17 +304,21 @@ beforeEach(async () => {
       const action = post.input.action;
       const version = action === "create" ? 0 : view.version;
 
-      const impact =
+      const source =
         action === "update"
-          ? {
-              previous: "build.failed",
-              name: "build.failed.v4",
-              retained: false,
-              newSender: false,
-              newCredential: false,
-              ending: [],
-            }
+          ? z.object({ kind: z.string(), auth: z.string().optional() }).parse(post.input.source)
           : undefined;
+
+      const impact = source
+        ? {
+            previous: "build.failed",
+            name: source.kind === "github" ? "github.push" : "build.failed.v4",
+            retained: false,
+            newSender: source.kind !== view.source.kind,
+            newCredential: source.kind !== view.source.kind || source.auth !== view.source.auth,
+            ending: view.destinations.filter((d) => d.mode === "mcp").map((d) => d.id),
+          }
+        : undefined;
 
       if (post.dryRun) {
         previews.push(post);
@@ -331,7 +338,8 @@ beforeEach(async () => {
           impact,
           input: post.input,
           limits,
-          needsSecret: ["create", "rotate", "connect", "grant"].includes(action),
+          needsSecret:
+            impact?.newCredential ?? ["create", "rotate", "connect", "grant"].includes(action),
         };
 
         Object.assign(result, modifyPreview);
@@ -352,7 +360,10 @@ beforeEach(async () => {
         target: action === "connect" ? subscription : undefined,
       };
 
-      Object.assign(ack, modifyReceipt);
+      const { impact: changedImpact, ...receiptOverrides } = modifyReceipt ?? {};
+      Object.assign(ack, receiptOverrides);
+
+      if (ack.impact && changedImpact) Object.assign(ack.impact, changedImpact);
 
       return response(ack, postStatus ?? (action === "create" ? 201 : 200));
     },
@@ -913,6 +924,105 @@ test("schema-free creation and source edits work with an organization key and no
   expect(calls).not.toContain("GET /api/me");
 });
 
+test("preview and apply require a credential when the provider or authentication changes", async () => {
+  for (const source of [
+    ["custom", "--auth", "bearer", "--event-name", "build.failed"],
+    ["github", "--github-event", "push", "--repository-id", "19"],
+  ]) {
+    const args = ["update", name, "--source", ...source];
+    const dry = await cli([...args, "--dry-run"]);
+    expect(dry.data).toMatchObject({ needsSecret: true, impact: { newCredential: true } });
+    expect(previews.at(-1)).not.toHaveProperty("secret");
+    const before = submitted.length;
+    expect((await cli(confirm(args, dry.data.planId))).error.code).toBe("USAGE");
+    expect(submitted).toHaveLength(before);
+    const saved = await cli(confirm(args, dry.data.planId, true), { stdin: key });
+    expect(saved.data.impact).toEqual(dry.data.impact);
+    expect(submitted.at(-1)?.secret === key).toBe(true);
+  }
+});
+
+test("a conflicting credential decision blocks a preview and leaves an applied change unconfirmed", async () => {
+  const args = [
+    "update",
+    name,
+    "--source",
+    "custom",
+    "--auth",
+    "bearer",
+    "--event-name",
+    "build.failed",
+  ];
+  modifyPreview = { needsSecret: false };
+  expect((await cli([...args, "--dry-run"])).error.code).toBe("UNAVAILABLE");
+  expect(submitted).toHaveLength(0);
+  modifyReceipt = { impact: { newCredential: false } };
+  const applied = await cli([...args, "--secret-stdin"], { stdin: key });
+  expect(applied.error.code).toBe("OUTCOME_UNKNOWN");
+  expect(submitted).toHaveLength(1);
+});
+
+test("human source summaries distinguish preview from applied changes and identify affected webhooks", async () => {
+  const d = view.destinations[0]!;
+  override = (req) =>
+    req.method === "GET" && new URL(req.url).pathname === path
+      ? response({ ...view, destinations: [{ ...d, label: null, mode: "mcp" }] })
+      : undefined;
+  d.mode = "mcp";
+  const args = ["update", name, "--source", "custom", "--event-name", "build.failed"];
+  const dry = await invoke([...args, "--dry-run"], { human: true });
+  expect(dry.stdout).toContain("1 MCP Webhook subscription will end");
+  expect(dry.stdout).toContain(subscription + "  MCP  agent.example.com:9443  (ends)");
+  const saved = await invoke(args, { human: true });
+  expect(saved.stdout).toContain("1 MCP Webhook subscription ended");
+  expect(saved.stdout).toContain("build.failed.v4");
+  expect(saved.stdout).toContain(subscription);
+  expect(saved.stdout).not.toContain("will end");
+});
+
+test("selected JSON accepts explicit null but still enforces required and typed fields", async () => {
+  for (const { data, valid } of [
+    { data: { payload: null }, valid: true },
+    { data: { payload: [{ nested: null }], tags: null }, valid: true },
+    { data: { tags: null }, valid: false },
+    { data: { payload: null, ref: null }, valid: false },
+  ]) {
+    override = (req) => {
+      const url = new URL(req.url);
+
+      if (url.pathname !== path) return;
+
+      if (url.searchParams.has("event")) return response({ ...event, data });
+
+      return response({
+        ...view,
+        source: { ...view.source, fields: { payload: "json", tags: "json?", ref: "string?" } },
+      });
+    };
+
+    const result = await cli(["inspect", name, "--event", eventId, "--data"]);
+
+    if (valid) expect(result.data.data).toEqual(data);
+    else expect(result.error.code).toBe("UNAVAILABLE");
+  }
+});
+
+test("a schema-free test signs and sends exactly the nested JSON shown in its preview", async () => {
+  override = (req) =>
+    new URL(req.url).pathname === path
+      ? response({ ...view, source: { ...view.source, fields: undefined } })
+      : undefined;
+  const args = ["test", name];
+  const dry = await cli([...args, "--dry-run"]);
+  expect(dry.data.settings.data).toEqual({ message: "Test event", data: { items: [1, null] } });
+  expect(lastSample).toBeUndefined();
+  expect((await cli(confirm(args, dry.data.planId, true), { stdin: key })).data.eventId).toBe(
+    eventId,
+  );
+  expect(lastSample).toBe(JSON.stringify(dry.data.settings.data));
+  expect(lastSignatureValid).toBe(true);
+});
+
 test("arbitrary receipt data is opt-in and can include null, nested arrays and previous event types", async () => {
   const args = ["inspect", name, "--event", eventId];
 
@@ -1098,6 +1208,7 @@ test("a signed sample uses only the source secret and reuses the preview identit
   const plan = await preview(args);
   expect(previews).toHaveLength(0);
   expect((await cli(confirm(args, plan, true), { stdin: key })).data.eventId).toBe(eventId);
+  expect(lastSample).toBe('{"build":1}');
   expect(lastSignatureValid).toBe(true);
   expect(calls.filter((c) => c.includes(route))).toHaveLength(1);
 });

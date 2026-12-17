@@ -159,26 +159,37 @@ function credentialChange(input: Write["input"], item?: Inbox) {
   const before = item?.source;
   const next = input.source;
 
+  if (!before) throw malformed();
+
   return (
-    before?.kind !== next.kind ||
+    before.kind !== next.kind ||
     (before.kind === "custom" && next.kind === "custom" && before.auth !== next.auth)
   );
 }
 
-function describeImpact(result: z.infer<typeof applied>["impact"]) {
-  if (!result) return "";
+function describeImpact(
+  result: NonNullable<z.infer<typeof applied>["impact"]>,
+  phase: "preview" | "applied",
+) {
+  const { previous, name, retained, ending } = result;
 
-  if (result.retained) return "MCP subscriptions continue on " + result.name + ".";
+  if (retained) return "MCP subscriptions continue on " + name + ".";
 
-  return (
-    "MCP event " +
-    result.previous +
-    " retires. Rediscover " +
-    result.name +
-    ". " +
-    result.ending.length +
-    " Webhook subscriptions will end."
-  );
+  const previewing = phase === "preview";
+
+  const lines = [
+    `MCP event ${previous} ${previewing ? "will retire" : "retired"}. Rediscover ${name} and resubscribe.`,
+  ];
+
+  if (ending.length) {
+    const noun = ending.length === 1 ? "subscription" : "subscriptions";
+    lines.push(
+      `${ending.length} MCP Webhook ${noun} ${previewing ? "will end" : "ended"}.`,
+      ...(previewing ? [] : ending),
+    );
+  }
+
+  return lines.join("\n");
 }
 
 async function review(auth: Operator, cmd: Write, item?: Inbox) {
@@ -247,9 +258,12 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
     note,
   ];
 
-  if (result?.impact) lines.push(describeImpact(result.impact));
+  if (result?.impact) lines.push(describeImpact(result.impact, "preview"));
 
-  for (const d of item?.destinations ?? []) lines.push([d.id, d.label ?? "MCP", d.host].join("  "));
+  for (const d of item?.destinations ?? []) {
+    const ending = result?.impact?.ending.includes(d.id);
+    lines.push([d.id, d.label ?? "MCP", d.host].join("  ") + (ending ? "  (ends)" : ""));
+  }
 
   if (requiresKey) lines.push(keyHint(input));
   lines.push(
@@ -387,6 +401,7 @@ export async function write(auth: Operator, cmd: Write) {
     (action === "update" &&
       (!ack.data.impact ||
         !item?.source ||
+        ack.data.impact.newCredential !== credentialChange(input, item) ||
         ack.data.impact.previous !== (item.eventName ?? eventType(item.source).name))) ||
     (action === "connect" && !ack.data.target)
   )
@@ -398,7 +413,7 @@ export async function write(auth: Operator, cmd: Write) {
       " for " +
       reference +
       (ack.data.target ? " · " + ack.data.target : "") +
-      (ack.data.impact ? "\n" + describeImpact(ack.data.impact) : ""),
+      (ack.data.impact ? "\n" + describeImpact(ack.data.impact, "applied") : ""),
   );
 
   return 0;
