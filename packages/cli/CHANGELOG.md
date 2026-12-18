@@ -1,5 +1,23 @@
 # @beachside/cli
 
+## 0.35.0
+
+### Minor Changes
+
+- [#483](https://github.com/beachside-compute/beachside/pull/483) [`5351204`](https://github.com/beachside-compute/beachside/commit/535120472991ec8212b37b3bafe5a89a469edc1c) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Return intake and MCP connection details on inbox creation. Generate reader tokens in the OS keychain and let scripts claim and acknowledge events using the saved reference.
+
+- [#480](https://github.com/beachside-compute/beachside/pull/480) [`f449e5b`](https://github.com/beachside-compute/beachside/commit/f449e5b8f489685929a4eb8da09e097045fc926c) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Accept complete JSON webhooks or select optional and nested fields. Edit an inbox source with `beachside inbox update` while keeping the URL and event history.
+
+- [#464](https://github.com/beachside-compute/beachside/pull/464) [`33d1493`](https://github.com/beachside-compute/beachside/commit/33d14935a01c4f675a1a2b95b84e67bfea404a94) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Use `beachside inbox` on a Cloud deployment with managed inboxes to collect custom JSON, GitHub or Sentry events. Owners and developers can inspect activity by delivery mode. Owners can preview changes, connect MCP readers and HTTPS receivers, and replay deliveries. Scripts can claim and acknowledge work with a reader token.
+
+- [#479](https://github.com/beachside-compute/beachside/pull/479) [`62d8e09`](https://github.com/beachside-compute/beachside/commit/62d8e09d9eb2768c50239aa365ccd9f9f775d1f0) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Manage Cloud inboxes from agents and CI with scoped organization keys. Apply changes in a single command or use `--dry-run` to preview them. Connect public HTTPS receivers by hostname, IPv4 or IPv6 with custom ports. The SDK now returns the key ID when available from `tokenInfo()`.
+
+### Patch Changes
+
+- [#482](https://github.com/beachside-compute/beachside/pull/482) [`256301d`](https://github.com/beachside-compute/beachside/commit/256301d7194ecd78dd7cfcbdce501c5ef94be28b) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Allow Sentry inbox previews without an optional GitHub repository mapping.
+- Updated dependencies [[`62d8e09`](https://github.com/beachside-compute/beachside/commit/62d8e09d9eb2768c50239aa365ccd9f9f775d1f0)]:
+  - beachside@0.33.1
+
 ## 0.34.0
 
 ### Minor Changes
