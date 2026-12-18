@@ -55,6 +55,6 @@
     "dd-trace": "6.27.0",
     "oxfmt": "0.70.0",
     "oxlint": "1.97.0",
-    "typescript": "5.9.3"
+    "typescript": "7.0.2"
   }
 }
