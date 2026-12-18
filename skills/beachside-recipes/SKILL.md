@@ -18,7 +18,9 @@ Start here for a new PR reviewer or daily gardener. Check existing workflows fir
 | Review PRs with Pi          | `pi-review.yml`                                       | `FREESTYLE_API_KEY`, `OPENROUTER_API_KEY` |
 | Daily Code Gardener with fx | `code-gardener.yml`                                   | `FREESTYLE_API_KEY`, `AI_GATEWAY_API_KEY` |
 
-Fetch just that file from a reviewed commit of `beachside-compute/beachside`. Check Actions secret names with `gh secret list` without reading values. No Beachside login, CLI install on the user's machine, broker, Bun project or workflow trust is needed. The job uses GitHub's own token. Explain that the sandbox receives this token and the model key, and that Actions, Freestyle and the model can all incur charges. Keep Pi limited to trusted same-repository PRs. For fx check that Actions can create PRs and that the default branch is protected.
+Fetch just that file from a reviewed commit of `beachside-compute/beachside`. Check Actions secret names with `gh secret list` without reading values. No Beachside login, CLI install on the user's machine, broker, Bun project or workflow trust is needed. The job uses GitHub's own token. Explain that the sandbox receives this token and the model key, and that Actions, Freestyle and the model can all incur charges.
+
+Keep Pi limited to trusted same-repository PRs against the default branch. Only check out PR code in the sandbox. On public repositories, check that GitHub allows `pull_request_target` for this workflow. For fx check that Actions can create PRs and that the default branch is protected.
 
 Edit `TASK` to customize the prompt. For new commits add `synchronize` once to the existing review trigger. Preserve the other triggers and checks. Review the diff and follow the target repository's normal PR process. After merge, verify a review on an authorized team PR or run the gardener manually on the default branch with authorization. A gardener run can legitimately produce no changes. To stop either job, disable its workflow. Leave shared secrets alone.
 

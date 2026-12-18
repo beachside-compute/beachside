@@ -11,8 +11,8 @@ When a teammate opens a pull request, [Pi](https://pi.dev/) reads the diff, chec
 ## Set it up
 
 1. In **Settings → Secrets and variables → Actions**, add `FREESTYLE_API_KEY` and `OPENROUTER_API_KEY` as repository secrets.
-2. Copy [pi-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pi-review.yml) to `.github/workflows/pi-review.yml` in your repository and merge it.
-3. Open a PR from a branch in the same repository, or mark a draft ready. Look for a review from **github-actions[bot]**.
+2. Copy [pi-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pi-review.yml) to `.github/workflows/pi-review.yml` and merge it into your default branch. For public repositories, [allow `pull_request_target` for this workflow](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+3. Open a PR against the default branch from the same repository, or mark a draft ready. Look for a review from **github-actions[bot]**.
 
 <details>
   <summary>View and copy pi-review.yml</summary>
@@ -28,13 +28,13 @@ To review new commits too, add `synchronize` to the trigger.
 
 ```yaml
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, ready_for_review, synchronize]
 ```
 
 ## What runs where
 
-GitHub Actions runs `beachside run`. Inside a [Freestyle](/docs/providers/freestyle/) sandbox, the job clones the repository and checks out the PR commit. Pi uses OpenRouter for the model and runs `gh pr review --comment` to post its findings. Beachside removes the sandbox on success or failure. Freestyle expires it after 15 minutes if the runner disappears.
+GitHub Actions uses the workflow from the default branch. Only the [Freestyle](/docs/providers/freestyle/) sandbox checks out the PR commit. Pi uses OpenRouter for the model and runs `gh pr review --comment` to post its findings. Beachside removes the sandbox on success or failure. Freestyle expires it after 15 minutes if the runner disappears.
 
 Use this workflow for trusted teammates. It skips drafts and forks. Pi can run shell commands with the job's GitHub token and your OpenRouter key. The token can read code and write pull requests. Set a spending limit on the model key. Each run uses Actions minutes, sandbox time and model tokens.
 

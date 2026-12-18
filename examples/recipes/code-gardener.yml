@@ -29,9 +29,12 @@ jobs:
           TASK: |
             Remove one stale comment or duplicate test. If you are unsure,
             or an open PR already covers the cleanup, stop without making changes.
-            Run the relevant tests, commit the change and push this branch.
-            Use gh pr create --draft with a title and body explaining why the
-            deletion is safe and what you tested. Never merge or push to the default branch.
+            Install the project's runtime and dependencies as needed. Run the
+            relevant tests. If you can't verify the change, stop.
+            Commit on this branch and run git push -u origin HEAD.
+            Run gh pr create --draft --title "..." --body "..." with a short
+            title and an explanation of why the deletion is safe and what passed.
+            Never merge or push to the default branch.
         run: |
           : "${FREESTYLE_API_KEY:?Add the FREESTYLE_API_KEY secret}" "${AI_GATEWAY_API_KEY:?Add the AI_GATEWAY_API_KEY secret}"
           beachside run --prepared freestyle/ubuntu-sm --ttl 15m --timeout 10m \

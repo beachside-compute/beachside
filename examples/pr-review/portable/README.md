@@ -1,6 +1,6 @@
 # Review PRs with Pi and a credential broker
 
-**Just want Pi to review PRs?** Copy [pi-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pi-review.yml) and [add two GitHub Actions secrets](https://beachside.run/docs/recipes/pr-review/). That's all you need.
+**Just want Pi to review PRs?** [Set up the one-file workflow](https://beachside.run/docs/recipes/pr-review/). It uses two GitHub Actions secrets.
 
 Use this version if you want to keep your OpenRouter key out of the sandbox. It requires [Beachside Cloud](https://beachside.run/docs/cloud/workflows/) or a [self-hosted broker](https://beachside.run/docs/credential-broker/). GitHub Actions uses [OIDC](https://beachside.run/docs/cloud/workflows/) to request temporary access for each run. Pi reviews the code, then the runner posts the review and checks the commit.
 
