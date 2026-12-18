@@ -12,6 +12,8 @@ As an owner or developer, open **Credentials → Connections**.
 - Under **Models and gateways**, add Anthropic, OpenAI, OpenRouter or Google Gemini, or configure a custom HTTPS endpoint and headers. Save the integration ID. Open the connection to rotate secret values, review usage by other configurations or set per-grant request limits. To change a custom URL or header name, create a replacement connection.
 - Under **GitHub**, install the GitHub App or link an existing installation. Choose the repositories it can access. The installation's permissions limit what a grant can do. For CI, also [trust the workflow](/docs/cloud/workflows/).
 
+For credentials that let an application authenticate to Cloud itself, see the **API tokens** card under **Credentials → Connections** and the [API tokens guide](/docs/cloud/tokens/).
+
 ## Give a sandbox access
 
 With a [configured provider](/docs/cloud/) that supports the required network access, replace `reviews-router` with your model integration ID and choose an unused sandbox name.

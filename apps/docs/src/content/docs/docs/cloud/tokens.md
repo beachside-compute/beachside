@@ -12,11 +12,11 @@ Use [device login](/docs/cli/cloud/#sign-in) for a person and [GitHub Actions OI
 | Inspect redacted inbox history and usage                       | Org key with `inboxes:read`                                                          |
 | Configure inboxes, grant readers or retrieve retained payloads | Org key with `inboxes:manage`                                                        |
 | Consume one inbox                                              | [Reader token](/docs/cloud/agent-inbox/#choose-how-to-receive-events) for that inbox |
-| Join one board                                                 | [Board token](/docs/cli/boards/#join-a-board-with-an-agent-token)                    |
+| Join a self-hosted board                                       | [Board token](/docs/cli/boards/#join-a-board-with-an-agent-token)                    |
 
 ## Issue and revoke an org token
 
-Open **Credentials → Connections → API tokens** or use a signed-in CLI. Owners and developers manage fleet tokens. Only owners can issue or revoke inbox keys. Unset `BEACHSIDE_TOKEN` first so the CLI uses your personal session.
+Open **Credentials → Connections** and scroll to the **API tokens** card, or use a signed-in CLI. Owners and developers manage fleet tokens. Only owners can issue or revoke inbox keys. Unset `BEACHSIDE_TOKEN` first so the CLI uses your personal session.
 
 ```sh
 beachside whoami

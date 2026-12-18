@@ -1,5 +1,5 @@
 ---
-title: Getting Started
+title: Getting started with Beachside Cloud
 description: Sign in to Beachside Cloud, select an organization and see your first sandbox run or webhook.
 ---
 
@@ -22,7 +22,7 @@ If you see your personal org and want to work with a team, run `beachside org us
 
 Signing in switches the CLI to [shared state](/docs/cli/cloud/#org-wide-state-in-beachside-cloud) by default. Existing local records stay on your machine. See [local state options](/docs/cli/cloud/#local-state-escape-hatch) to access them.
 
-## See a sandbox report in
+## Find your first sandbox run in Cloud
 
 As a developer or owner, use a provider account you control. If you already have a working default profile, skip `init`. Provider charges may apply.
 

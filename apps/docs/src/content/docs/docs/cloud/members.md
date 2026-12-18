@@ -11,8 +11,8 @@ Owners can invite people from **Members**, choose a role and resend or revoke pe
 
 | Role      | Access                                                                                                                                       |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Viewer    | Read Fleet, operation summaries, usage and audit history, and observe boards.                                                                |
-| Developer | Also manage fleet records, boards, connections, grants and shared configuration, view traces and inspect redacted inbox history.             |
+| Viewer    | Read Fleet, operation summaries, usage and audit history.                                                                                    |
+| Developer | Also manage fleet records, connections, grants and shared configuration, view traces and inspect redacted inbox history.                     |
 | Owner     | Also manage members and invitations, configure inboxes, delegate inbox access, change brokered secret destinations and override usage rates. |
 
 A role grants Cloud access. Provider commands still require the appropriate provider credentials on the machine running them.
@@ -21,4 +21,4 @@ A role grants Cloud access. Provider commands still require the appropriate prov
 
 Owners can change roles or remove members. To leave, open your own row in **Members** and choose **Leave org**. If you're the last owner, make another member an owner first.
 
-When someone leaves, review [API tokens](/docs/cloud/tokens/), [board tokens](/docs/cloud/boards/) and [inbox readers and destinations](/docs/cloud/agent-inbox/). Org inbox keys and delivery settings can outlive their creator.
+When someone leaves, review [API tokens](/docs/cloud/tokens/) and [inbox readers and destinations](/docs/cloud/agent-inbox/). Org inbox keys and delivery settings can outlive their creator.

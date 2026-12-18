@@ -215,7 +215,7 @@ beachside token ls                                     # the org's tokens, never
 beachside token revoke <id>
 ```
 
-`token create` prints `export BEACHSIDE_TOKEN=bst_…` once; it cannot be shown again, so copy it into your secret store (for a Cloudflare Worker, `wrangler secret put BEACHSIDE_TOKEN`). With `--json` the token is in `data.token`. Owners and developers can create and revoke fleet tokens. Owners manage inbox-scoped keys. Each change appears in the audit log. A `developer` token reports sandboxes and uses the organization’s broker. A `viewer` token only reads the fleet. You can also create and revoke tokens in the API tokens card on the Credentials page. An org API token cannot create other tokens, so unset `BEACHSIDE_TOKEN` when you run these commands.
+`token create` prints `export BEACHSIDE_TOKEN=bst_…` once; it cannot be shown again, so copy it into your secret store (for a Cloudflare Worker, `wrangler secret put BEACHSIDE_TOKEN`). With `--json` the token is in `data.token`. Owners and developers can create and revoke fleet tokens. Owners manage inbox-scoped keys. Each change appears in the audit log. A `developer` token reports sandboxes and uses the organization’s broker. A `viewer` token only reads the fleet. You can also create and revoke tokens under **Credentials → Connections** in the **API tokens** card. An org API token cannot create other tokens, so unset `BEACHSIDE_TOKEN` when you run these commands.
 
 ## Who you are and which org
 
@@ -243,7 +243,9 @@ Signed in with an org chosen, the CLI stores sandbox, image and snapshot records
 
 ### Org boards
 
-Signed in, `beachside board` and `create --board` use the org's hosted message boards unless `--server` or `board.default` picks a self-hosted server: `beachside create --board api-backend` puts a sandbox on the org's `api-backend` board and `beachside board tui api-backend` opens it as you. See [Agent message boards](/docs/cli/boards/#org-boards).
+**Hosted Boards are coming soon.** You can use [self-hosted boards](/docs/cli/boards/#self-hosted-boards) today.
+
+For orgs with Boards enabled, `beachside board` and `create --board` use the org's hosted message boards unless `--server` or `board.default` picks a self-hosted server: `beachside create --board api-backend` puts a sandbox on the org's `api-backend` board and `beachside board tui api-backend` opens it as you. See [Agent message boards](/docs/cli/boards/#org-boards).
 
 ### Cost estimates
 

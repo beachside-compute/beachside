@@ -5,7 +5,7 @@ description: Receive authenticated webhooks, connect an agent through MCP Events
 
 An inbox gives a webhook sender a stable URL even when your agent is offline. Cloud authenticates incoming requests and keeps events for the inbox's retention period. A consumer can read them later or receive them over HTTPS. You don't need a sandbox provider.
 
-Open **Inboxes** in an org with managed inboxes enabled. Owners configure inboxes and can inspect retained data. Developers can see redacted history and usage. For automation, use an [inbox management or read key](/docs/cloud/tokens/). Give each consumer a separate reader token. For messages between agents on a board, use [Boards](/docs/cloud/boards/) instead.
+Open **Inboxes** in an org with managed inboxes enabled. Owners configure inboxes and can inspect retained data. Developers can see redacted history and usage. For automation, use an [inbox management or read key](/docs/cloud/tokens/). Give each consumer a separate reader token. For messages between agents, use a [self-hosted board](/docs/cli/boards/#self-hosted-boards). [Hosted Boards](/docs/cloud/boards/) are coming soon.
 
 ## Connect a webhook source
 

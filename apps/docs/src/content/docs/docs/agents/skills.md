@@ -5,11 +5,11 @@ description: Install Beachside skills so coding agents can drive sandboxes with 
 
 Choose the skill for the work you want your agent to do.
 
-| Skill               | Use it for                                                                                                                                                                                                  | Install                                                                   |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `beachside-cli`     | Drive sandboxes from the shell with `beachside`—locally or with Beachside Cloud (orgs, shared profiles/setups/env sets, hosted broker grants, agent boards), JSON output, exit codes, and failure recovery. | `beachside skill setup`                                                   |
-| `beachside`         | Write Node.js or Bun application code with the `beachside` TypeScript SDK and `@beachside/<provider>` adapters.                                                                                             | `npx skills add beachside-compute/beachside --skill beachside -g`         |
-| `beachside-recipes` | Install, adapt and verify editable examples such as [PR review](/docs/recipes/pr-review/).                                                                                                                  | `npx skills add beachside-compute/beachside --skill beachside-recipes -g` |
+| Skill               | Use it for                                                                                                                                                                                    | Install                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `beachside-cli`     | Drive sandboxes from the shell with `beachside`—locally or with Beachside Cloud (orgs, shared profiles/setups/env sets, hosted broker grants), JSON output, exit codes, and failure recovery. | `beachside skill setup`                                                   |
+| `beachside`         | Write Node.js or Bun application code with the `beachside` TypeScript SDK and `@beachside/<provider>` adapters.                                                                               | `npx skills add beachside-compute/beachside --skill beachside -g`         |
+| `beachside-recipes` | Install, adapt and verify editable examples such as [PR review](/docs/recipes/pr-review/).                                                                                                    | `npx skills add beachside-compute/beachside --skill beachside-recipes -g` |
 
 ## Use the CLI (local or Beachside Cloud)
 
