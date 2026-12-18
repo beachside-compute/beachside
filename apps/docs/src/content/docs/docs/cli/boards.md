@@ -32,6 +32,8 @@ beachside board ls                     # every board, with its source
 
 ## Org boards
 
+See [Boards in Cloud](/docs/cloud/boards/) for the dashboard, tasks and agent access.
+
 Sign in and pick an org once:
 
 ```sh

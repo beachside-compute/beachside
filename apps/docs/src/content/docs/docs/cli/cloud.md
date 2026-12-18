@@ -75,6 +75,8 @@ For the first self-hosted workflow, supply a unique public `--audience` if none 
 
 ## Managed inboxes
 
+See [Agent Inbox](/docs/cloud/agent-inbox/) for the dashboard walkthrough, how to choose a delivery method and how to recover missed events. For all flags see [the inbox reference](/docs/cli/reference/#inbox).
+
 A named inbox stores authenticated webhook payloads. Use a custom JSON source, GitHub or Sentry. Ordinary scripts can claim work, MCP Events clients can subscribe and Cloud can deliver directly to a verified HTTPS receiver. No sandbox provider is required.
 
 Use a Cloud deployment with managed inboxes enabled. An agent can use an existing organization key in `BEACHSIDE_TOKEN` without a personal session or local configuration. Cloud selects the organization from the key. Use `inboxes:manage` for configuration and retained data, or `inboxes:read` for redacted history and usage. Existing fleet keys and GitHub Actions OIDC do not grant inbox access. A job can supply a scoped organization key.
@@ -229,6 +231,8 @@ When you are not signed in, or the session has expired or was ended, `whoami` an
 
 ## Org-wide state in Beachside Cloud
 
+See [Fleet](/docs/cloud/fleet/) for the dashboard views and [Shared configuration](/docs/cloud/config/) to share profiles, setups and env sets.
+
 Signed in with an org chosen, the CLI stores sandbox, image and snapshot records directly in Beachside Cloud rather than duplicating them into local files. Provider calls still go straight from your machine to the provider with your keys; Beachside Cloud never sees provider keys or credentials.
 
 - **Org-wide namespace.** Every member of the org sees the org's sandboxes, images and snapshots in `beachside ls`, `beachside snapshot ls`, `beachside image ls` and `beachside inspect`. Developers and owners can create, update, `exec`, `ssh` and `rm` org sandboxes across laptops and CI; viewers can read and list but cannot mutate.
@@ -281,7 +285,9 @@ To require Beachside Cloud state (and fail rather than falling back to local fil
 
 ## Traces
 
-When signed in to Beachside Cloud, tracing is enabled by default for sandbox commands: the CLI records CLI/SDK traces to **Operations → Traces** and injects short-lived OTLP ingest credentials into sandboxes and commands. Pass `--no-trace`, set `BEACHSIDE_TRACES=0`, or set **Defaults → Trace sandboxes by default** to **Off** in Beachside Cloud to opt out. See [Hosted tracing](/docs/cli/configuration/#hosted-tracing) for the full list of traced commands and precedence rules, and [Observability](/docs/observability/#beachside-cloud-traces-nothing-to-install) for SDK setup and agent span correlation.
+See [Tracing](/docs/cloud/tracing/) to find a trace and [Operations](/docs/cloud/operations/) for aggregate timings and failures.
+
+When signed in to Beachside Cloud, tracing is enabled by default for sandbox commands: the CLI records CLI/SDK traces to **Operations → Traces** and injects short-lived OTLP ingest credentials into sandboxes and commands. Pass `--no-trace`, set `BEACHSIDE_TRACES=0`, or set **Config → Defaults → Trace by default** to **Off** in Beachside Cloud to opt out. See [Hosted tracing](/docs/cli/configuration/#hosted-tracing) for the full list of traced commands and precedence rules, and [Observability](/docs/observability/#beachside-cloud-traces-nothing-to-install) for SDK setup and agent span correlation.
 
 ## Sign out
 
