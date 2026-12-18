@@ -1,15 +1,17 @@
 ---
 title: Agent Inbox
-description: Receive authenticated webhooks, connect an agent through MCP Events and recover missed deliveries.
+description: Connect your agent to GitHub, Sentry or a custom webhook to review pull requests, investigate errors or respond to other events.
 ---
 
-An inbox gives a webhook sender a stable URL even when your agent is offline. Cloud authenticates incoming requests and keeps events for the inbox's retention period. A consumer can read them later or receive them over HTTPS. You don't need a sandbox provider.
+Agent Inboxes let your agents react to webhook events. For example, an agent can review a pull request when someone opens it on GitHub, investigate a new Sentry issue or check the logs when a build fails.
 
-Open **Inboxes** in an org with managed inboxes enabled. Owners configure inboxes and can inspect retained data. Developers can see redacted history and usage. For automation, use an [inbox management or read key](/docs/cloud/tokens/). Give each consumer a separate reader token. For messages between agents, use a [self-hosted board](/docs/cli/boards/#self-hosted-boards). [Hosted Boards](/docs/cloud/boards/) are coming soon.
+Point the webhook at your inbox and connect your agent. Beachside Cloud verifies incoming requests and saves events so your agent can catch up after it's been offline. You don't need a sandbox provider.
 
 ## Connect a webhook source
 
-Choose **New inbox**, give it a name and pick a source. Save the secret in a secret store. Copy the intake URL from **Source** to the sender.
+Open **Inboxes** in [Beachside Cloud](https://cloud.beachsidecompute.com/). The free plan includes two inboxes. Owners can create and manage inboxes and inspect saved event data. Developers can see redacted history and usage. Viewers don't see Inboxes.
+
+If you're an owner, choose **New inbox**, give it a name and pick a source. Save the secret in a secret store. Copy the intake URL from **Source** to the sender.
 
 | Source      | What to configure                                                                                                                     |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -17,7 +19,7 @@ Choose **New inbox**, give it a name and pick a source. Save the secret in a sec
 | GitHub      | Use the numeric repository ID, a dedicated webhook secret and one event type such as `issues`, `pull_request` or `push`.              |
 | Sentry      | Use the integration installation UUID, project ID and client secret. Verify the issue and environment in Sentry before acting.        |
 
-For a first test, use a dedicated custom inbox. The following commands expect a fresh random secret in `SOURCE_KEY`. The test sends a real event, consumes one event credit and can trigger connected consumers.
+To set up an inbox from the CLI, sign in as an owner or use an [inboxes:manage key](/docs/cloud/tokens/). For a first test, use a dedicated custom inbox. The following commands expect a fresh random secret in `SOURCE_KEY`. The test sends a real event, consumes one event credit and can trigger connected consumers.
 
 ```sh
 beachside inbox create build-alerts --source custom --event-name build.failed --secret-env SOURCE_KEY --json

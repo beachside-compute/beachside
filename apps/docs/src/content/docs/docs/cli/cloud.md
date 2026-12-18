@@ -79,7 +79,7 @@ See [Agent Inbox](/docs/cloud/agent-inbox/) for the dashboard walkthrough, how t
 
 A named inbox stores authenticated webhook payloads. Use a custom JSON source, GitHub or Sentry. Ordinary scripts can claim work, MCP Events clients can subscribe and Cloud can deliver directly to a verified HTTPS receiver. No sandbox provider is required.
 
-Use a Cloud deployment with managed inboxes enabled. An agent can use an existing organization key in `BEACHSIDE_TOKEN` without a personal session or local configuration. Cloud selects the organization from the key. Use `inboxes:manage` for configuration and retained data, or `inboxes:read` for redacted history and usage. Existing fleet keys and GitHub Actions OIDC do not grant inbox access. A job can supply a scoped organization key.
+The free plan includes two inboxes. An agent can use an existing organization key in `BEACHSIDE_TOKEN` without a personal session or local configuration. Cloud selects the organization from the key. Use `inboxes:manage` for configuration and retained data, or `inboxes:read` for redacted history and usage. Existing fleet keys and GitHub Actions OIDC do not grant inbox access. A job can supply a scoped organization key.
 
 An owner can issue a key with `beachside token create inbox-operator --role inboxes:manage --expires never --json` and store the returned credential in the agent’s secret store. Expiring keys are also supported. People signed in to Cloud can select an organization with `beachside org use <slug>`. Owners can manage and developers can inspect metadata. Removing the original creator leaves keys, readers and deliveries in place. Revoking a management key prevents further use of that key. Revoke readers or disconnect destinations separately.
 
