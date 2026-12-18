@@ -25,6 +25,8 @@ beachside whoami
 
 Your first login selects your personal org. To try this with your team, run `beachside org ls` and then `beachside org use <slug>` with your team's slug. If you're a viewer on the team, try your personal org or ask an owner for the developer role.
 
+Before you run a sandbox, use the org switcher in the dashboard to select the same org shown by `beachside whoami`.
+
 ## Say hello from a sandbox
 
 Run a command inside a sandbox and watch it show up in Cloud. If the CLI is already connected to your provider, [skip to the command](#run-the-command).
