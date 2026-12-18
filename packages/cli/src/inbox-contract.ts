@@ -37,9 +37,15 @@ export const signingKey = z
     return bytes.length >= 24 && bytes.length <= 64 && bytes.toString("base64") === key;
   });
 
-const fieldType = z.enum(["integer", "number", "string", "boolean"]);
+const fieldValue = z.enum(["integer", "number", "string", "boolean", "json"]);
+const fieldType = z.union([fieldValue, z.templateLiteral([fieldValue, "?"])]);
+export const defaultEventName = "webhook.received";
 
 type Field = z.infer<typeof fieldType>;
+
+export function valueType(type: Field) {
+  return fieldValue.parse(type.endsWith("?") ? type.slice(0, -1) : type);
+}
 
 const field = z
   .string()
@@ -61,7 +67,7 @@ const inboxSource = z.discriminatedUnion("kind", [
     kind: z.literal("custom"),
     auth: z.enum(["hmac", "bearer"]),
     name: eventName,
-    fields,
+    fields: fields.optional(),
   }),
   z.object({
     kind: z.literal("github"),
@@ -78,7 +84,7 @@ const inboxSource = z.discriminatedUnion("kind", [
 
 type InboxSource = z.infer<typeof inboxSource>;
 
-type Descriptor = { name: string; fields: Record<string, Field> };
+type Descriptor = { name: string; fields?: Record<string, Field> };
 
 export function eventType(source: InboxSource): Descriptor {
   switch (source.kind) {
@@ -181,6 +187,7 @@ const target = z.string().regex(/^sub_[a-f0-9]{48}$/);
 
 export const change = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("create"), source: inboxSource }),
+  z.strictObject({ action: z.literal("update"), source: inboxSource }),
   z.strictObject({ action: z.literal("pause") }),
   z.strictObject({ action: z.literal("resume") }),
   z.strictObject({ action: z.literal("rotate") }),
@@ -291,6 +298,8 @@ const config = z.object({
   state: z.enum(["paused", "running"]),
   kind: z.enum(["custom", "sentry", "github"]),
   source: inboxSource.optional(),
+  eventName: eventName.optional(),
+  eventAfter: num.optional(),
   endpoint: z.url().optional(),
   mcp: z.url(),
   readers: z.array(z.object({ label: inboxName, id, webhook: z.boolean() })).optional(),
@@ -412,7 +421,7 @@ export const event = z.object({
     )
     .max(25),
   nextAttemptBefore: z.int().positive().optional(),
-  data: z.record(field, z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
+  data: z.unknown().optional(),
   deliveries: z.array(
     z.object({
       target: target,
@@ -423,6 +432,15 @@ export const event = z.object({
     }),
   ),
   outcome: z.literal("unknown"),
+});
+
+const impact = z.object({
+  previous: eventName,
+  name: eventName,
+  retained: z.boolean(),
+  newCredential: z.boolean(),
+  newSender: z.boolean(),
+  ending: z.array(target),
 });
 
 export const preview = z.object({
@@ -438,6 +456,7 @@ export const preview = z.object({
   planName: plan,
   limits,
   needsSecret: z.boolean(),
+  impact: impact.optional(),
 });
 
 export const applied = z.object({
@@ -448,6 +467,7 @@ export const applied = z.object({
   version: num,
   action: z.string(),
   target: target.optional(),
+  impact: impact.optional(),
 });
 
 export type Inbox = z.infer<typeof config>;
@@ -462,7 +482,7 @@ export const claimResult = z.object({
         eventId: receiptId,
         name: eventName,
         timestamp: z.iso.datetime({ offset: true }),
-        data: z.record(field, z.union([z.string(), z.number(), z.boolean(), z.null()])),
+        data: z.unknown().nonoptional(),
       }),
     )
     .max(50),

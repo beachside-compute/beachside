@@ -824,44 +824,46 @@ beachside org use sandcastle
 Manage Cloud inboxes and MCP Events readers, inspect receipts and process leased events.
 
 ```sh
-beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--dry-run | --apply <plan-id>]
+beachside inbox <list|inspect|activity|create|update|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--dry-run | --apply <plan-id>]
 ```
 
-| Flag                          | Description                                                                                 |
-| ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `--storage`                   | Check storage across active inboxes when listing                                            |
-| `--days <count>`              | Activity over 1 (default), 7 or 30 days                                                     |
-| `--source <kind>`             | Create a custom, github or sentry source                                                    |
-| `--event-name <name>`         | Custom event name such as build.failed                                                      |
-| `--auth <scheme>`             | Custom source authentication, hmac (default) or bearer                                      |
-| `--field <key:type>`          | Required custom field to retain, repeat for each field (string, integer, number or boolean) |
-| `--repository-id <id>`        | GitHub repository ID, also optional with Sentry                                             |
-| `--github-event <event>`      | GitHub event, issues, pull_request or push                                                  |
-| `--project <id>`              | Sentry project ID                                                                           |
-| `--installation <uuid>`       | Sentry integration installation UUID                                                        |
-| `--label <name>`              | Reader or managed destination name                                                          |
-| `--webhook`                   | Allow this reader to register its own HTTPS callbacks                                       |
-| `--url <https-url>`           | Public callback address without credentials or a query                                      |
-| `--url-env <variable>`        | Read the full callback address from this environment variable                               |
-| `--target <id>`               | Destination ID from inspection to disconnect or replay to                                   |
-| `--attempt-before <sequence>` | Inspect older delivery attempts for --event using nextAttemptBefore                         |
-| `--before <sequence>`         | List older receipts using nextBefore from inspection                                        |
-| `--event <id>`                | Receipt ID to inspect or replay                                                             |
-| `--data`                      | Include retained fields in an owner’s JSON receipt inspection                               |
-| `--dry-run`                   | Preview without submitting credentials or applying the change                               |
-| `--yes`                       | Confirm permanent inbox removal                                                             |
-| `--secret-env <variable>`     | Read a credential from the named environment variable                                       |
-| `--apply <plan-id>`           | Apply a reviewed plan while the identity and settings still match                           |
-| `--secret-stdin`              | Supply the source secret, reader token or signing key on stdin when applying                |
-| `--max-events <count>`        | Claim at most 1 to 50 events                                                                |
-| `--lease <uuid>`              | Acknowledge this claim after processing the batch                                           |
-| `--accept-gap`                | Confirm reconciliation of a truncated batch when acknowledging it                           |
+| Flag                          | Description                                                                                                    |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--storage`                   | Check storage across active inboxes when listing                                                               |
+| `--days <count>`              | Activity over 1 (default), 7 or 30 days                                                                        |
+| `--source <kind>`             | Set a custom, github or sentry source                                                                          |
+| `--event-name <name>`         | Custom event name (default webhook.received)                                                                   |
+| `--auth <scheme>`             | Custom source authentication, hmac (default) or bearer                                                         |
+| `--field <key:type>`          | Select a custom field (json, string, integer, number or boolean). Append ? for optional. Omit to keep all JSON |
+| `--repository-id <id>`        | GitHub repository ID, also optional with Sentry                                                                |
+| `--github-event <event>`      | GitHub event, issues, pull_request or push                                                                     |
+| `--project <id>`              | Sentry project ID                                                                                              |
+| `--installation <uuid>`       | Sentry integration installation UUID                                                                           |
+| `--label <name>`              | Reader or managed destination name                                                                             |
+| `--webhook`                   | Allow this reader to register its own HTTPS callbacks                                                          |
+| `--url <https-url>`           | Public callback address without credentials or a query                                                         |
+| `--url-env <variable>`        | Read the full callback address from this environment variable                                                  |
+| `--target <id>`               | Destination ID from inspection to disconnect or replay to                                                      |
+| `--attempt-before <sequence>` | Inspect older delivery attempts for --event using nextAttemptBefore                                            |
+| `--before <sequence>`         | List older receipts using nextBefore from inspection                                                           |
+| `--event <id>`                | Receipt ID to inspect or replay                                                                                |
+| `--data`                      | Include the full payload for an owner or inboxes:manage key in JSON receipt inspection                         |
+| `--dry-run`                   | Preview without submitting credentials or applying the change                                                  |
+| `--yes`                       | Confirm permanent inbox removal                                                                                |
+| `--secret-env <variable>`     | Read a credential from the named environment variable                                                          |
+| `--apply <plan-id>`           | Apply a reviewed plan while the identity and settings still match                                              |
+| `--secret-stdin`              | Supply the source secret, reader token or signing key on stdin when applying                                   |
+| `--max-events <count>`        | Claim at most 1 to 50 events                                                                                   |
+| `--lease <uuid>`              | Acknowledge this claim after processing the batch                                                              |
+| `--accept-gap`                | Confirm reconciliation of a truncated batch when acknowledging it                                              |
 
 Examples:
 
 ```sh
 beachside inbox list --json
 beachside inbox list --storage --json
+beachside inbox create alerts --source custom --auth bearer --secret-env SOURCE_SECRET --json
+beachside inbox update alerts --source custom --auth bearer --event-name alerts.received --dry-run --json
 beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --secret-stdin --json
 beachside inbox inspect build-alerts --json
 beachside inbox activity build-alerts --days 7 --json

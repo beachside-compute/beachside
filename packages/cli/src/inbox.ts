@@ -1,7 +1,15 @@
 import { z } from "zod";
 import { parseBody, cloudUrl } from "./cloud-http";
 import type { Flags } from "./commands";
-import { activity, claimResult, event, eventType, list, readerKey } from "./inbox-contract";
+import {
+  activity,
+  claimResult,
+  event,
+  eventType,
+  list,
+  readerKey,
+  valueType,
+} from "./inbox-contract";
 import type { Inbox, Overview } from "./inbox-contract";
 import { parseInbox } from "./inbox-flags";
 import type { Command } from "./inbox-flags";
@@ -193,7 +201,11 @@ function description(view: Inbox) {
 
   if (view.endpoint) lines.push("Intake " + view.endpoint);
 
-  if (source) lines.push("MCP " + mcp, eventType(source).name + " " + JSON.stringify({ inboxId }));
+  if (source)
+    lines.push(
+      "MCP " + mcp,
+      (view.eventName ?? eventType(source).name) + " " + JSON.stringify({ inboxId }),
+    );
 
   for (const reader of view.readers ?? [])
     lines.push("Reader " + reader.label + " · Poll, Push" + (reader.webhook ? ", Webhook" : ""));
@@ -279,7 +291,10 @@ async function report(auth: Operator, cmd: Extract<Command, { action: "activity"
 
 async function show(auth: Operator, cmd: Extract<Command, { action: "inspect" }>) {
   if (cmd.data && !auth.owner)
-    throw new CliError("FORBIDDEN", "Only owners may inspect retained fields");
+    throw new CliError(
+      "FORBIDDEN",
+      "Use an inboxes:manage key or owner access to inspect retained data",
+    );
   const { name, before } = cmd;
   const view = await inspect(auth, name, before);
   const heading = auth.org + "/" + name + "  ";
@@ -287,7 +302,10 @@ async function show(auth: Operator, cmd: Extract<Command, { action: "inspect" }>
   if (!cmd.event) {
     const subscription =
       "source" in view && view.source
-        ? { name: eventType(view.source).name, arguments: { inboxId: view.inboxId } }
+        ? {
+            name: view.eventName ?? eventType(view.source).name,
+            arguments: { inboxId: view.inboxId },
+          }
         : undefined;
 
     auth.session.ctx.out.success(
@@ -321,24 +339,36 @@ async function show(auth: Operator, cmd: Extract<Command, { action: "inspect" }>
     ) ||
     (info.nextAttemptBefore !== undefined &&
       (info.attempts.length !== 25 || info.attempts.at(-1)?.id !== info.nextAttemptBefore)) ||
-    (view.source && info.event.name !== eventType(view.source).name) ||
-    (!auth.owner && data) ||
-    (cmd.data && !data)
+    (view.source &&
+      info.event.seq > (view.eventAfter ?? 0) &&
+      info.event.name !== (view.eventName ?? eventType(view.source).name)) ||
+    (!auth.owner && data !== undefined) ||
+    (cmd.data && data === undefined)
   )
     throw malformed();
 
-  if (cmd.data && data && view.source) {
-    const fields = eventType(view.source).fields;
+  const fields =
+    view.source && info.event.seq > (view.eventAfter ?? 0)
+      ? eventType(view.source).fields
+      : undefined;
 
+  if (cmd.data && fields) {
     const validators = {
       integer: z.int(),
       number: z.number(),
       boolean: z.boolean(),
       string: z.string(),
+      json: z.unknown().nonoptional(),
     };
 
     const schema = z.strictObject(
-      Object.fromEntries(Object.entries(fields).map(([name, type]) => [name, validators[type]])),
+      Object.fromEntries(
+        Object.entries(fields).map(([name, type]) => {
+          const validator = validators[valueType(type)];
+
+          return [name, type.endsWith("?") ? validator.optional() : validator];
+        }),
+      ),
     );
 
     if (!schema.safeParse(data).success) throw malformed();

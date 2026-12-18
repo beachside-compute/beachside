@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Flags } from "./commands";
 import { registerSecret, usage } from "./output";
-import { change, inboxName, receiptId, uuid } from "./inbox-contract";
+import { change, inboxName, receiptId, uuid, defaultEventName } from "./inbox-contract";
 import type { Change } from "./inbox-contract";
 
 export const inboxActions = [
@@ -9,6 +9,7 @@ export const inboxActions = [
   "inspect",
   "activity",
   "create",
+  "update",
   "test",
   "rotate",
   "grant",
@@ -36,13 +37,13 @@ const toggle = (description: string) => ({ type: "boolean" as const, description
 export const inboxFlags = {
   storage: toggle("Check storage across active inboxes when listing"),
   days: option("count", "Activity over 1 (default), 7 or 30 days"),
-  source: option("kind", "Create a custom, github or sentry source"),
-  "event-name": option("name", "Custom event name such as build.failed"),
+  source: option("kind", "Set a custom, github or sentry source"),
+  "event-name": option("name", "Custom event name (default webhook.received)"),
   auth: option("scheme", "Custom source authentication, hmac (default) or bearer"),
   field: {
     ...option(
       "key:type",
-      "Required custom field to retain, repeat for each field (string, integer, number or boolean)",
+      "Select a custom field (json, string, integer, number or boolean). Append ? for optional. Omit to keep all JSON",
     ),
     multiple: true,
   },
@@ -61,7 +62,9 @@ export const inboxFlags = {
   ),
   before: option("sequence", "List older receipts using nextBefore from inspection"),
   event: option("id", "Receipt ID to inspect or replay"),
-  data: toggle("Include retained fields in an owner’s JSON receipt inspection"),
+  data: toggle(
+    "Include the full payload for an owner or inboxes:manage key in JSON receipt inspection",
+  ),
   "dry-run": toggle("Preview without submitting credentials or applying the change"),
   yes: toggle("Confirm permanent inbox removal"),
   "secret-env": option("variable", "Read a credential from the named environment variable"),
@@ -217,7 +220,7 @@ export function parseInbox(
       "Permanent removal deletes this inbox and its history. Confirm with --yes or preview with --dry-run.",
     );
 
-  if (secret !== Boolean(!dryRun && key))
+  if (op !== "update" && secret !== Boolean(!dryRun && key))
     throw usage(
       key
         ? "Use --secret-stdin or --secret-env NAME, or preview with --dry-run."
@@ -237,7 +240,8 @@ export function parseInbox(
 
   function input() {
     switch (op) {
-      case "create": {
+      case "create":
+      case "update": {
         const kind = text("source");
         const repositoryId = text("repository-id");
 
@@ -249,7 +253,7 @@ export function parseInbox(
             const [field, type, ...tail] = pair.split(":");
 
             if (!field || !type || tail.length || fields.has(field))
-              throw usage("Use --field <name>:<type> once for each required field");
+              throw usage("Use --field <name>:<type> once per selected field");
             fields.set(field, type);
           }
 
@@ -257,9 +261,9 @@ export function parseInbox(
             action: op,
             source: {
               kind,
-              name: text("event-name"),
+              name: text("event-name") ?? defaultEventName,
               auth: text("auth") ?? "hmac",
-              fields: Object.fromEntries(fields),
+              ...(fields.size > 0 && { fields: Object.fromEntries(fields) }),
             },
           };
         }
@@ -284,7 +288,7 @@ export function parseInbox(
           };
         }
 
-        throw usage("Create requires --source custom, github or sentry");
+        throw usage("Choose --source custom, github or sentry");
       }
 
       case "grant":
@@ -340,9 +344,9 @@ export function parseInbox(
     .safeParse(input());
 
   if (!result.success) {
-    if (op === "create")
+    if (op === "create" || op === "update")
       throw usage(
-        "Check the source settings. Custom sources need --event-name and at least one typed --field. GitHub requires --repository-id and --github-event. Sentry requires --installation and --project.",
+        "Check the source settings. Use --field key:type for optional selection, or omit it to retain all JSON. GitHub requires --repository-id and --github-event. Sentry requires --installation and --project.",
       );
 
     if (op === "connect")
