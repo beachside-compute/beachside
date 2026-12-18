@@ -1034,18 +1034,18 @@ export const commands: readonly CommandSpec[] = [
     summary:
       "Manage Cloud inboxes and MCP Events readers, inspect receipts and process leased events",
     usage:
-      "beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]",
+      "beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--dry-run | --apply <plan-id>]",
     flags: inboxFlags,
     passthrough: false,
     remoteExit: false,
     examples: [
       "beachside inbox list --json",
       "beachside inbox list --storage --json",
-      "beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json",
+      "beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --secret-stdin --json",
       "beachside inbox inspect build-alerts --json",
       "beachside inbox activity build-alerts --days 7 --json",
-      "beachside inbox grant build-alerts --label investigator --webhook --json",
-      "beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --json",
+      "beachside inbox grant build-alerts --label investigator --webhook --secret-stdin --json",
+      "beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --secret-stdin --json",
       "beachside inbox claim <inbox-uuid> --max-events 10 --json",
       "beachside inbox ack <inbox-uuid> --lease <lease-uuid> --json",
     ],
@@ -1103,11 +1103,11 @@ export const commands: readonly CommandSpec[] = [
     summary:
       "Create, list or revoke your Beachside Cloud org's API tokens (BEACHSIDE_TOKEN for the SDK and CI)",
     usage:
-      "beachside token create <name> [--role developer|viewer] [--expires 30|90|365|never] | ls | revoke <id>",
+      "beachside token create <name> [--role developer|viewer|inboxes:read|inboxes:manage] [--expires 30|90|365|never] | ls | revoke <id>",
     flags: {
       role: {
         type: "string",
-        value: "developer|viewer",
+        value: "developer|viewer|inboxes:read|inboxes:manage",
         description: "create: what the token may do (default: developer)",
       },
       expires: {

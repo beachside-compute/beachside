@@ -469,6 +469,7 @@ const WorkflowTokenInfo = z.object({
 });
 
 export type TokenInfo = {
+  id?: string;
   org: { id: string; slug: string; name: string };
   role: string;
   name: string;
@@ -477,6 +478,7 @@ export type TokenInfo = {
 };
 
 const TokenInfo = z.object({
+  id: z.string().min(1).optional(),
   org: z.object({ id: z.string().min(1), slug: z.string(), name: z.string() }),
   role: z.string(),
   name: z.string(),

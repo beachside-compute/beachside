@@ -8,7 +8,7 @@ import type { Session } from "./session";
 
 export const tokenActions = ["create", "ls", "revoke"] as const;
 
-const roles = ["developer", "viewer"] as const;
+const roles = ["developer", "viewer", "inboxes:read", "inboxes:manage"] as const;
 const lifetimes = ["30", "90", "365", "never"] as const;
 const timeoutMs = 15_000;
 
@@ -131,8 +131,7 @@ async function createToken(session: Session, flags: Flags, args: string[]): Prom
   if (!name || name.length > 64) throw usage("A token name has 1 to 64 characters");
   const role = flags.string("role") ?? "developer";
 
-  if (!z.enum(roles).safeParse(role).success)
-    throw usage(`--role must be developer or viewer, not ${role}`);
+  if (!z.enum(roles).safeParse(role).success) throw usage(`Choose --role from ${roles.join(", ")}`);
   const expires = flags.string("expires") ?? "90";
 
   if (!z.enum(lifetimes).safeParse(expires).success)

@@ -62,6 +62,9 @@ export const inboxFlags = {
   before: option("sequence", "List older receipts using nextBefore from inspection"),
   event: option("id", "Receipt ID to inspect or replay"),
   data: toggle("Include retained fields in an owner’s JSON receipt inspection"),
+  "dry-run": toggle("Preview without submitting credentials or applying the change"),
+  yes: toggle("Confirm permanent inbox removal"),
+  "secret-env": option("variable", "Read a credential from the named environment variable"),
   apply: option("plan-id", "Apply a reviewed plan while the identity and settings still match"),
   "secret-stdin": toggle(
     "Supply the source secret, reader token or signing key on stdin when applying",
@@ -71,7 +74,7 @@ export const inboxFlags = {
   "accept-gap": toggle("Confirm reconciliation of a truncated batch when acknowledging it"),
 };
 
-type Authorization = { apply?: string; secret: boolean };
+type Authorization = { apply?: string; dryRun: boolean; secret: boolean; secretEnv?: string };
 
 export type Command =
   | { action: "list"; storage: boolean }
@@ -198,15 +201,38 @@ export function parseInbox(
   )
     throw usage("Supply the complete plan ID returned by preview with --apply");
   const key = ["create", "rotate", "test", "grant", "connect"].includes(op);
-  const secret = flags.bool("secret-stdin");
+  const dryRun = flags.bool("dry-run");
+  const secretEnv = text("secret-env");
+  const stdin = flags.bool("secret-stdin");
 
-  if (secret !== Boolean(apply && key))
+  if (secretEnv !== undefined && (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(secretEnv) || stdin))
+    throw usage("Select one credential with --secret-env NAME or --secret-stdin");
+  const secret = stdin || secretEnv !== undefined;
+
+  if (dryRun && (apply || secret || flags.bool("yes")))
+    throw usage("Use --dry-run without --apply, --yes or a credential");
+
+  if (op === "remove" && !dryRun && !apply && !flags.bool("yes"))
     throw usage(
-      "Use --secret-stdin only when applying create, rotate, test, grant or connect. Pipe one credential from a secret store.",
+      "Permanent removal deletes this inbox and its history. Confirm with --yes or preview with --dry-run.",
+    );
+
+  if (secret !== Boolean(!dryRun && key))
+    throw usage(
+      key
+        ? "Use --secret-stdin or --secret-env NAME, or preview with --dry-run."
+        : "This action does not use a secret.",
     );
 
   function accepts(...args: string[]) {
-    only("apply", "secret-stdin", ...args);
+    only(
+      "apply",
+      "dry-run",
+      "secret-stdin",
+      "secret-env",
+      ...(op === "remove" ? ["yes"] : []),
+      ...args,
+    );
   }
 
   function input() {
@@ -321,7 +347,7 @@ export function parseInbox(
 
     if (op === "connect")
       throw usage(
-        "Connect requires --label and a public HTTPS hostname outside Beachside domains, without user information or a fragment",
+        "Connect requires --label and a public HTTPS hostname or IP address outside Beachside domains, without user information or a fragment",
       );
 
     if (op === "replay" || op === "disconnect")
@@ -331,5 +357,5 @@ export function parseInbox(
     throw usage("Use --label with a valid reader name");
   }
 
-  return { action: "write", input: result.data, name: name.data, apply, secret };
+  return { action: "write", input: result.data, name: name.data, apply, dryRun, secret, secretEnv };
 }

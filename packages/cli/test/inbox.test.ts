@@ -8,6 +8,7 @@ import { redact } from "../src/output";
 import { runCli } from "./run-cli";
 
 const token = "personal-cloud-login-fixture";
+const inboxKey = "bst_" + "a".repeat(40);
 const hidden = "private-raw-webhook-value";
 const org = { id: "org_sandcastle", slug: "sandcastle", name: "Sandcastle", personal: false };
 const user = { id: "owner-1", email: "owner@example.test", name: "Riley" };
@@ -144,6 +145,9 @@ let calls: string[];
 const envelope = z.object({
   input: z.looseObject({ action: z.string() }),
   plan: z.string().optional(),
+  dryRun: z.boolean().optional(),
+  expected: z.object({ inboxId: z.uuid(), version: z.int() }).optional(),
+  confirm: z.string().optional(),
   secret: z.string().optional(),
 });
 
@@ -241,7 +245,19 @@ beforeEach(async () => {
         return response({ eventId, duplicate: false, expiresAt: 123456 }, 202);
       }
 
-      if (auth !== "Bearer " + token) return new Response(null, { status: 401 });
+      if (auth === "Bearer " + inboxKey && p === "/api/token")
+        return response({
+          org,
+          id: "agent",
+          role:
+            new Map([
+              ["owner", "inboxes:manage"],
+              ["developer", "inboxes:read"],
+            ]).get(role) ?? "viewer",
+        });
+
+      if (auth !== "Bearer " + token && auth !== "Bearer " + inboxKey)
+        return new Response(null, { status: 401 });
 
       if (p === "/api/me")
         return response({ user: { ...user, id: actor }, orgs: [{ ...org, role }] });
@@ -285,14 +301,14 @@ beforeEach(async () => {
       const action = post.input.action;
       const version = action === "create" ? 0 : view.version;
 
-      if (!post.plan) {
+      if (post.dryRun) {
         previews.push(post);
         const operationId = crypto.randomUUID();
         const expiresAt = Date.now() + 600000;
 
         const result = {
           orgId: org.id,
-          actorId: actor,
+          actorId: auth === "Bearer " + inboxKey ? "key:agent" : actor,
           inboxId: action === "create" ? null : inboxId,
           name,
           version,
@@ -318,7 +334,7 @@ beforeEach(async () => {
         name,
         action,
         version: version + 1,
-        operationId: post.plan.split(".")[0],
+        operationId: post.plan?.split(".")[0] ?? crypto.randomUUID(),
         target: action === "connect" ? subscription : undefined,
       };
 
@@ -365,7 +381,7 @@ async function invoke(args: string[], options: Options = {}) {
     stdinTerminal: options.stdinTerminal,
   });
 
-  for (const secret of [hidden, user.email, token, key, reader, hookKey])
+  for (const secret of [hidden, user.email, token, key, reader, hookKey, inboxKey])
     expect(result.stdout + result.stderr).not.toContain(secret);
 
   return result;
@@ -378,7 +394,7 @@ async function cli(args: string[], options?: Options) {
 }
 
 async function preview(args: string[], options?: Options) {
-  const result = await cli(args, options);
+  const result = await cli([...args, "--dry-run"], options);
   expect(result.exit).toBe(0);
 
   return z.string().parse(result.data.planId);
@@ -495,7 +511,7 @@ test("list and inspect expose scoped usage, MCP subscription details and redacte
   expect((await cli(args)).data).not.toHaveProperty("data");
   expect((await cli([...args, "--data"])).error.code).toBe("FORBIDDEN");
   expect((await cli(["inspect", name])).data).not.toHaveProperty("endpoint");
-  expect((await cli(create)).error.code).toBe("FORBIDDEN");
+  expect((await cli([...create, "--dry-run"])).error.code).toBe("FORBIDDEN");
   role = "viewer";
   expect((await cli(["list"])).error.code).toBe("FORBIDDEN");
   expect(previews).toHaveLength(0);
@@ -652,9 +668,59 @@ test("inspection never echoes upstream diagnostics and still returns the receive
   ]);
 });
 
-test("personal credentials alone can manage inboxes", async () => {
-  for (const env of [{ BEACHSIDE_TOKEN: "machine" }, { GITHUB_ACTIONS: "true" }])
-    expect((await cli(["inspect", name], { env })).error.code).toBe("FORBIDDEN");
+test("scoped keys allow a fresh agent to operate without a session, including in CI", async () => {
+  const env = {
+    BEACHSIDE_TOKEN: inboxKey,
+    GITHUB_ACTIONS: "true",
+    BEACHSIDE_CONFIG: join(dir, "absent.json"),
+    INPUT_KEY: key,
+  };
+
+  expect((await cli([...create, "--secret-env", "INPUT_KEY"], { env })).ok).toBe(true);
+  expect(calls).toEqual(["GET /api/token", "POST " + root + "/" + name]);
+  expect(previews).toHaveLength(0);
+  expect(submitted[0]).toMatchObject({ input: { action: "create" }, secret: key });
+  const plan = await preview(["pause", name], { env });
+  expect((await cli(confirm(["pause", name], plan), { env })).ok).toBe(true);
+  expect((await cli(["resume", name], { env })).ok).toBe(true);
+  expect(submitted[2]).toMatchObject({ expected: { inboxId, version: view.version } });
+  expect((await cli(["remove", name], { env })).error.code).toBe("USAGE");
+  expect((await cli(["remove", name, "--yes"], { env })).ok).toBe(true);
+  expect(submitted.at(-1)?.confirm).toBe(name);
+  role = "developer";
+  expect((await cli(["inspect", name], { env })).ok).toBe(true);
+  expect((await cli(["pause", name], { env })).error.code).toBe("FORBIDDEN");
+  role = "viewer";
+  expect((await cli(["list"], { env })).error.code).toBe("FORBIDDEN");
+  expect(calls).not.toContain("GET /api/me");
+});
+
+test("an organization key cannot double as a source credential", async () => {
+  const env = { BEACHSIDE_TOKEN: inboxKey };
+  const result = await cli([...create, "--secret-env", "BEACHSIDE_TOKEN"], { env });
+  expect(result.error.code).toBe("USAGE");
+  expect(calls).toEqual(["GET /api/token"]);
+});
+
+test("a key revoked after discovery identifies the credential for reads and writes", async () => {
+  const env = { BEACHSIDE_TOKEN: inboxKey };
+  override = (req) =>
+    new URL(req.url).pathname === path ? new Response(null, { status: 401 }) : undefined;
+
+  for (const args of [
+    ["inspect", name],
+    [...create, "--secret-stdin"],
+  ]) {
+    const result = await cli(args, { env, stdin: key });
+    expect(result.error.code).toBe("UNAUTHENTICATED");
+    expect(result.error.message).toContain("BEACHSIDE_TOKEN");
+  }
+});
+
+test("unrelated credentials cannot manage inboxes", async () => {
+  expect((await cli(["inspect", name], { env: { BEACHSIDE_TOKEN: "machine" } })).error.code).toBe(
+    "FORBIDDEN",
+  );
 
   for (const prefix of ["bst_", "bsw_", "bsi_", "bci_"]) {
     await writeFile(
@@ -672,7 +738,10 @@ test("invalid commands refuse before contact, including secrets on the preview p
     [...create, "--field", "build:string"], // The first field already declares build as an integer.
     [...create, "--field", "branch:text"],
     [...create, "--field", "constructor:string"],
-    [...create, "--secret-stdin"],
+    [...create, "--dry-run", "--secret-stdin"],
+    [...create, "--secret-stdin", "--secret-env", "KEY"],
+    [...create, "--secret-env", "KEY\nBAD"],
+    ["remove", name, "--dry-run", "--yes"],
     ["inspect", name, "--event", eventId, "--before", "1"],
     ["grant", name, "--webhook"],
     ["ack", inboxId],
@@ -697,7 +766,16 @@ test("connect keeps custom ports and refuses local and Beachside destinations be
   for (const host of [
     "localhost:8443",
     "127.0.0.1",
+    "10.220.19.56",
+    "172.31.21.1",
+    "192.168.0.12:8443",
+    "100.64.0.18",
     "[::1]",
+    "[fc00::1]",
+    "[fe80::e]",
+    "[2001:db8::1]",
+    "[2002:c0a8:1::1]",
+    "[::ffff:192.168.0.1]",
     "example.org:0",
     "example.org:65536",
     "beachsidecompute.com",
@@ -706,19 +784,41 @@ test("connect keeps custom ports and refuses local and Beachside destinations be
     "v.beachside.run",
     "tenant.beachside.sh",
   ]) {
-    const result = await cli(connect, { env: { CALLBACK: "https://" + host + "/events" } });
+    const result = await cli([...connect, "--dry-run"], {
+      env: { CALLBACK: "https://" + host + "/events" },
+    });
+
     expect(result.error.code).toBe("USAGE");
   }
 
   expect(calls).toHaveLength(0);
   const url = "https://beachside-3000.new.boxd.sh:8080/events?code=" + hidden;
   const env = { CALLBACK: url };
-  const result = await cli(connect, { env });
+  const result = await cli([...connect, "--dry-run"], { env });
   expect(result.data.settings.host).toBe("beachside-3000.new.boxd.sh:8080");
   expect((await cli(confirm(connect, result.data.planId, true), { env, stdin: hookKey })).ok).toBe(
     true,
   );
   expect(submitted[0]?.input).toMatchObject({ url });
+});
+
+test("public IPs round-trip in connection and receiver metadata on custom ports", async () => {
+  for (const host of ["8.8.8.8:9000", "[2606:4700:4700::1111]:8443"]) {
+    const url = "https://" + host + "/incoming";
+
+    const result = await cli([...connect, "--secret-stdin"], {
+      env: { CALLBACK: url },
+      stdin: hookKey,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(submitted.at(-1)?.input).toMatchObject({ url });
+    const destination = view.destinations[0];
+
+    if (!destination) throw new Error("Missing receiver fixture");
+    destination.host = host;
+    expect((await cli(["inspect", name])).ok).toBe(true);
+  }
 });
 
 test("callback URLs from the environment are redacted before and after URL normalization", async () => {
@@ -742,7 +842,7 @@ test("a preview can reorder custom fields but cannot change their types", async 
   };
   await preview(args);
   fields.passed = "string";
-  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  expect((await cli([...args, "--dry-run"])).error.code).toBe("UNAVAILABLE");
   expect(submitted).toHaveLength(0);
 });
 
@@ -825,7 +925,7 @@ test("GitHub, Sentry, reader grants and rotation keep secrets off the preview re
 });
 
 test("reject a different actor, version, address or destination before attaching a signing key", async () => {
-  const result = await cli(connect, callback);
+  const result = await cli([...connect, "--dry-run"], callback);
   expect(result.data.settings).toMatchObject({ host: "agent.example.com", label: "dispatch" });
   const args = confirm(connect, result.data.planId, true);
   const options = { ...callback, stdin: hookKey };
@@ -857,7 +957,7 @@ test("reject unbound, expired and altered previews", async () => {
     { inboxId: crypto.randomUUID() },
   ]) {
     modifyPreview = overrides;
-    expect((await cli(["resume", name])).error.code).toBe("UNAVAILABLE");
+    expect((await cli(["resume", name, "--dry-run"])).error.code).toBe("UNAVAILABLE");
   }
 
   expect(submitted).toHaveLength(0);
