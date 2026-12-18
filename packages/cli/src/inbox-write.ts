@@ -4,6 +4,7 @@ import { z } from "zod";
 import { parseBody } from "./cloud-http";
 import {
   applied,
+  created,
   needsSecret,
   eventType,
   valueType,
@@ -24,8 +25,10 @@ import {
   secretInput,
   submit,
   unknown,
+  validConnection,
 } from "./inbox-http";
 import type { Effect, Operator } from "./inbox-http";
+import { grantLocalReader } from "./inbox-reader";
 import { usage } from "./output";
 
 type Write = Extract<Command, { action: "write" }>;
@@ -147,7 +150,8 @@ function describeChange(input: Write["input"], item?: Inbox) {
 }
 
 function keyHint(input: Write["input"]) {
-  if (input.action === "grant") return "Supply a fresh bci_ reader token on stdin.";
+  if (input.action === "grant")
+    return "Grant generates a reader token in the OS keychain. To supply your own, use --secret-stdin or --secret-env.";
 
   if (input.action === "connect") return "Supply the receiver’s whsec_ signing key on stdin.";
 
@@ -238,7 +242,8 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
     operationId,
     expiresAt,
     planId,
-    needsSecret: requiresKey,
+    needsSecret: requiresKey && action !== "grant",
+    readerStorage: action === "grant" ? "keychain" : undefined,
     planName: result?.planName,
     limits: result?.limits,
     settings,
@@ -271,7 +276,7 @@ async function review(auth: Operator, cmd: Write, item?: Inbox) {
       new Date(expiresAt).toISOString() +
       " with --apply " +
       planId +
-      (requiresKey ? " --secret-stdin" : ""),
+      (requiresKey && action !== "grant" ? " --secret-stdin" : ""),
   );
   auth.session.ctx.out.success(info, lines.join("\n"));
 
@@ -342,6 +347,13 @@ export async function write(auth: Operator, cmd: Write) {
     throw usage(
       "Use --secret-env NAME or --secret-stdin when changing the provider or authentication method.",
     );
+
+  if (action === "grant" && !cmd.secret && item) {
+    return grantLocalReader(auth, item.inboxId, (token, ref) =>
+      applyChange(auth, cmd, item, plan, token, ref),
+    );
+  }
+
   const secret = cmd.secret ? await secretInput(auth.session, cmd.secretEnv) : undefined;
 
   if (secret === auth.token)
@@ -349,11 +361,26 @@ export async function write(auth: Operator, cmd: Write) {
 
   if (action === "grant" && !readerKey.safeParse(secret).success)
     throw usage(
-      "Save a reader token in your secret store first. Pipe bci_ followed by 32 random bytes encoded as unpadded base64url",
+      "Omit the credential to generate a reader or supply bci_ followed by 32 random bytes encoded as unpadded base64url",
     );
 
   if (action === "connect" && !signingKey.safeParse(secret).success)
     throw usage("Use a Standard Webhooks key with whsec_ and 24–64 base64-encoded random bytes");
+
+  return applyChange(auth, cmd, item, plan, secret);
+}
+
+async function applyChange(
+  auth: Operator,
+  cmd: Write,
+  item: Inbox | undefined,
+  plan: string | undefined,
+  secret?: string,
+  readerRef?: string,
+) {
+  const { input, name } = cmd;
+  const { action } = input;
+  const [op, deadline] = plan?.split(".") ?? [];
 
   if (plan && Number(deadline) <= Date.now())
     throw conflict("The plan expired while waiting for the credential");
@@ -383,11 +410,15 @@ export async function write(auth: Operator, cmd: Write) {
       "Use beachside inbox inspect " +
       name +
       " --json to reconcile the operation before retrying. " +
-      refresh,
+      (readerRef ? "The reader credential is saved at " + readerRef : refresh),
   };
 
   const response = await submit(auth.session, effect);
-  const ack = await parseBody(response, applied);
+
+  const ack = await parseBody<z.infer<typeof created> | z.infer<typeof applied>>(
+    response,
+    action === "create" ? created : applied,
+  );
 
   if (
     response.status !== (action === "create" ? 201 : 200) ||
@@ -403,17 +434,35 @@ export async function write(auth: Operator, cmd: Write) {
         !item?.source ||
         ack.data.impact.newCredential !== credentialChange(input, item) ||
         ack.data.impact.previous !== (item.eventName ?? eventType(item.source).name))) ||
+    (action === "create" &&
+      "subscription" in ack.data &&
+      ack.data.subscription &&
+      (!validConnection(auth.url, ack.data) ||
+        ack.data.subscription.arguments.inboxId !== ack.data.inboxId ||
+        ack.data.subscription.name !== (ack.data.eventName ?? eventType(input.source).name))) ||
     (action === "connect" && !ack.data.target)
   )
     throw unknown(effect);
+
+  const connection =
+    "subscription" in ack.data && ack.data.subscription
+      ? [
+          "Intake " + ack.data.endpoint,
+          "MCP " + ack.data.mcp,
+          ack.data.subscription.name + " " + JSON.stringify(ack.data.subscription.arguments),
+        ]
+      : [];
+
   auth.session.ctx.out.success(
-    { org: auth.org, ...ack.data },
+    { org: auth.org, ...ack.data, readerRef },
     "Confirmed " +
       action +
       " for " +
       reference +
       (ack.data.target ? " · " + ack.data.target : "") +
-      (ack.data.impact ? "\n" + describeImpact(ack.data.impact, "applied") : ""),
+      (ack.data.impact ? "\n" + describeImpact(ack.data.impact, "applied") : "") +
+      (connection.length ? "\n" + connection.join("\n") : "") +
+      (readerRef ? "\nBEACHSIDE_INBOX_TOKEN=" + readerRef : ""),
   );
 
   return 0;

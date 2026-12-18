@@ -141,19 +141,30 @@ export async function read<T>(
   return checked.data;
 }
 
+export function validConnection(
+  url: string,
+  view: { inboxId: string; endpoint?: string; mcp: string },
+) {
+  const prefix = url + "/api/hooks/inboxes/";
+
+  return (
+    view.mcp === url + "/api/inboxes/" + view.inboxId + "/mcp" &&
+    (view.endpoint === undefined ||
+      (view.endpoint.startsWith(prefix) &&
+        uuid.safeParse(view.endpoint.slice(prefix.length)).success))
+  );
+}
+
 export async function inspect(auth: Operator, name: string, before?: number) {
   const view = await read(auth, "/" + name + (before ? "?before=" + before : ""), detail);
 
   if (view.name !== name || view.orgId !== auth.orgId) throw malformed();
 
   if (!("version" in view)) return view;
-  const { endpoint, source, inboxId, readers, destinations, events } = view;
-  const prefix = auth.url + "/api/hooks/inboxes/";
+  const { endpoint, source, readers, destinations, events } = view;
 
   if (
-    view.mcp !== auth.url + "/api/inboxes/" + inboxId + "/mcp" ||
-    (endpoint !== undefined &&
-      (!endpoint.startsWith(prefix) || !uuid.safeParse(endpoint.slice(prefix.length)).success)) ||
+    !validConnection(auth.url, view) ||
     (auth.owner
       ? !(endpoint && source && readers && destinations)
       : [endpoint, source, readers, destinations].some((v) => v !== undefined)) ||

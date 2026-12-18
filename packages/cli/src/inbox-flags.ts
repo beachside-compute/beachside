@@ -70,7 +70,7 @@ export const inboxFlags = {
   "secret-env": option("variable", "Read a credential from the named environment variable"),
   apply: option("plan-id", "Apply a reviewed plan while the identity and settings still match"),
   "secret-stdin": toggle(
-    "Supply the source secret, reader token or signing key on stdin when applying",
+    "Supply a source secret, signing key or reader token on stdin. Grant defaults to the OS keychain",
   ),
   "max-events": option("count", "Claim at most 1 to 50 events"),
   lease: option("uuid", "Acknowledge this claim after processing the batch"),
@@ -203,7 +203,7 @@ export function parseInbox(
     !/^[a-f0-9-]{36}\.\d{13}\.[A-Za-z0-9_-]{43}\.[0-9a-f]{64}$/.test(apply)
   )
     throw usage("Supply the complete plan ID returned by preview with --apply");
-  const key = ["create", "rotate", "test", "grant", "connect"].includes(op);
+  const key = ["create", "rotate", "test", "connect"].includes(op);
   const dryRun = flags.bool("dry-run");
   const secretEnv = text("secret-env");
   const stdin = flags.bool("secret-stdin");
@@ -220,7 +220,7 @@ export function parseInbox(
       "Permanent removal deletes this inbox and its history. Confirm with --yes or preview with --dry-run.",
     );
 
-  if (op !== "update" && secret !== Boolean(!dryRun && key))
+  if (op !== "update" && op !== "grant" && secret !== Boolean(!dryRun && key))
     throw usage(
       key
         ? "Use --secret-stdin or --secret-env NAME, or preview with --dry-run."

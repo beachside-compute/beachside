@@ -172,6 +172,10 @@ let modifyReceipt:
       version: number;
       operationId: string;
       impact: { newCredential: boolean };
+      eventName: string;
+      endpoint: string;
+      mcp: string;
+      subscription: unknown;
       action: string;
       inboxId: string;
     }>
@@ -180,6 +184,69 @@ let modifyReceipt:
 let postStatus: number | undefined;
 let lastSignatureValid: boolean;
 let lastSample: string | undefined;
+let granted: string;
+let keyring: Map<string, string>;
+let mismatch: boolean;
+let locked: boolean;
+
+// Exercise the real stdin-only keychain protocol against an in-memory test double.
+async function keychain() {
+  const tool = process.platform === "darwin" ? "security" : "secret-tool";
+  await writeFile(
+    join(dir, tool),
+    `#!${process.execPath}
+const args=process.argv.slice(2);
+if (args.some(arg=>arg.includes("bci_"))) process.exit(1);
+const input=["-i","store"].includes(args[0]) ? await Bun.stdin.text() : "";
+const response=await fetch(process.env.BEACHSIDE_CLOUD_URL+"/keyring",{
+  method:"POST",body:JSON.stringify({args,input}),
+});
+if (!response.ok) process.exit(1);
+process.stdout.write(await response.text());
+`,
+    { mode: 0o700 },
+  );
+
+  return { PATH: dir };
+}
+
+async function keyringRequest(req: Request) {
+  const { args, input } = z
+    .object({ args: z.array(z.string()), input: z.string() })
+    .parse(await req.json());
+
+  if (locked) return new Response(null, { status: 403 });
+  const action = args[0];
+  const mac = action === "-i";
+
+  const account = mac
+    ? /-a "([^"]+)"/.exec(input)?.[1]
+    : args[args.indexOf(process.platform === "darwin" ? "-a" : "account") + 1];
+
+  if (!account) return new Response(null, { status: 400 });
+
+  if (mac || action === "store") {
+    const token = mac ? /-w "([^"]+)"/.exec(input)?.[1] : input;
+
+    if (!token || !/^bci_[A-Za-z0-9_-]{43}$/.test(token))
+      return new Response(null, { status: 400 });
+    keyring.set("keychain://beachside/" + account, token);
+
+    return new Response(null);
+  }
+
+  const ref = "keychain://beachside/" + account;
+
+  if (action === "clear" || action === "delete-generic-password") {
+    keyring.delete(ref);
+
+    return new Response(null);
+  }
+
+  const value = keyring.get(ref);
+
+  return value ? new Response(mismatch ? "wrong" : value) : new Response(null, { status: 404 });
+}
 
 const response = <T>(data: T, status = 200) =>
   Response.json({ ...data, additional: hidden }, { status });
@@ -197,12 +264,18 @@ beforeEach(async () => {
   postStatus = undefined;
   lastSignatureValid = false;
   lastSample = undefined;
+  granted = reader;
+  keyring = new Map();
+  mismatch = false;
+  locked = false;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);
       const p = url.pathname;
+
+      if (p === "/keyring") return keyringRequest(req);
       calls.push(req.method + " " + p + url.search);
       const replace = override?.(req);
 
@@ -210,7 +283,7 @@ beforeEach(async () => {
       const auth = req.headers.get("authorization");
 
       if (p.startsWith("/api/inboxes/")) {
-        if (auth !== "Bearer " + reader) return new Response(null, { status: 401 });
+        if (auth !== "Bearer " + granted) return new Response(null, { status: 401 });
 
         const input = z
           .object({
@@ -349,7 +422,33 @@ beforeEach(async () => {
 
       submitted.push(post);
 
+      if (action === "grant" && post.secret && !postStatus) granted = post.secret;
+
+      const created =
+        action === "create"
+          ? z
+              .object({
+                kind: z.string(),
+                name: z.string().optional(),
+                event: z.string().optional(),
+              })
+              .parse(post.input.source)
+          : undefined;
+
       const ack = {
+        endpoint: created ? view.endpoint : undefined,
+        mcp: created ? view.mcp : undefined,
+        subscription: created
+          ? {
+              name:
+                created.kind === "sentry"
+                  ? "sentry.issue"
+                  : created.kind === "github"
+                    ? "github." + created.event
+                    : created.name,
+              arguments: { inboxId },
+            }
+          : undefined,
         orgId: org.id,
         inboxId,
         name,
@@ -406,7 +505,17 @@ async function invoke(args: string[], options: Options = {}) {
     stdinTerminal: options.stdinTerminal,
   });
 
-  for (const secret of [hidden, user.email, token, key, reader, hookKey, inboxKey])
+  for (const secret of [
+    hidden,
+    user.email,
+    token,
+    key,
+    reader,
+    hookKey,
+    inboxKey,
+    granted,
+    ...keyring.values(),
+  ])
     expect(result.stdout + result.stderr).not.toContain(secret);
 
   return result;
@@ -701,7 +810,13 @@ test("scoped keys allow a fresh agent to operate without a session, including in
     INPUT_KEY: key,
   };
 
-  expect((await cli([...create, "--secret-env", "INPUT_KEY"], { env })).ok).toBe(true);
+  const receipt = await cli([...create, "--secret-env", "INPUT_KEY"], { env });
+  expect(receipt.ok).toBe(true);
+  expect(receipt.data).toMatchObject({
+    endpoint: view.endpoint,
+    mcp: view.mcp,
+    subscription: { name: "build.failed", arguments: { inboxId } },
+  });
   expect(calls).toEqual(["GET /api/token", "POST " + root + "/" + name]);
   expect(previews).toHaveLength(0);
   expect(submitted[0]).toMatchObject({ input: { action: "create" }, secret: key });
@@ -1090,6 +1205,139 @@ test("creation previews preserve selected fields and accept one piped credential
     source: { kind: "custom", fields: { build: "integer" }, auth: "hmac" },
   });
 });
+
+test("human create includes the intake URL and the MCP subscription without inspecting", async () => {
+  const result = await invoke([...create, "--secret-stdin"], { human: true, stdin: key });
+  expect(result.code).toBe(0);
+  expect(result.stdout).toContain("Intake " + view.endpoint);
+  expect(result.stdout).toContain("MCP " + view.mcp);
+  expect(result.stdout).toContain("build.failed " + JSON.stringify({ inboxId }));
+  expect(calls).not.toContain("GET " + path);
+});
+
+test("a legacy create receipt confirms the inbox without inventing connection details", async () => {
+  modifyReceipt = { endpoint: undefined, mcp: undefined, subscription: undefined };
+  const result = await cli([...create, "--secret-stdin"], { stdin: key });
+  expect(result.data).toMatchObject({ action: "create", inboxId });
+  expect(result.data).not.toHaveProperty("endpoint");
+  expect(result.data).not.toHaveProperty("mcp");
+  expect(result.data).not.toHaveProperty("subscription");
+  expect(submitted).toHaveLength(1);
+  expect(calls).not.toContain("GET " + path);
+});
+
+test("a create receipt can name the effective event independently of the requested source", async () => {
+  const eventName = "build.failed.v4";
+  const subscription = { name: eventName, arguments: { inboxId } };
+  modifyReceipt = { eventName, subscription };
+  const result = await cli([...create, "--secret-stdin"], { stdin: key });
+  expect(result.data).toMatchObject({ eventName, subscription });
+  expect(submitted).toHaveLength(1);
+});
+
+test("untrusted or partial create details leave the result unconfirmed without a retry", async () => {
+  const cases = [
+    { eventName: "build.failed.v4" },
+    { endpoint: undefined },
+    { mcp: undefined },
+    { endpoint: "https://other.example.test" + route },
+    { endpoint: view.endpoint + "?private=" + hidden },
+    { mcp: view.mcp.replace(inboxId, crypto.randomUUID()) },
+    { subscription: { name: "build.other", arguments: { inboxId } } },
+    { subscription: { name: "build.failed", arguments: { inboxId: crypto.randomUUID() } } },
+    { subscription: undefined },
+  ];
+
+  for (const change of cases) {
+    modifyReceipt = change;
+    const result = await cli([...create, "--secret-stdin"], { stdin: key });
+    expect(result.error.code).toBe("OUTCOME_UNKNOWN");
+  }
+
+  expect(submitted).toHaveLength(cases.length);
+  expect(calls).not.toContain("GET " + path);
+});
+
+const localKeychain = test.skipIf(!["linux", "darwin", "freebsd"].includes(process.platform));
+const grant = ["grant", name, "--label", "automatic", "--webhook"];
+
+localKeychain(
+  "automatic grant verifies the keychain first and another process can claim and ack by reference",
+  async () => {
+    const env = await keychain();
+    const planned = await cli([...grant, "--dry-run"], { env });
+    expect(planned.data).toMatchObject({ readerStorage: "keychain", needsSecret: false });
+    expect(keyring.size).toBe(0);
+    const result = await cli(confirm(grant, planned.data.planId), { env });
+    const ref = z.string().parse(result.data.readerRef);
+    expect(ref).toStartWith("keychain://beachside/inbox.");
+    expect(keyring.size).toBe(1);
+    expect(keyring.get(ref) === submitted[0]?.secret).toBeTrue();
+    expect(submitted[0]?.input.webhook).toBeTrue();
+
+    const child = {
+      env: { ...env, BEACHSIDE_INBOX_TOKEN: ref, BEACHSIDE_CONFIG: join(dir, "absent.json") },
+    };
+
+    expect((await cli(["claim", inboxId, "--max-events", "1"], child)).data.lease).toBe(lease);
+    expect(
+      (await cli(["ack", inboxId, "--lease", lease, "--accept-gap"], child)).data.acknowledged,
+    ).toBeTrue();
+    const count = calls.length;
+    expect((await cli(["claim", crypto.randomUUID()], child)).error.code).toBe("USAGE");
+    expect(
+      (
+        await cli(["claim", inboxId], {
+          env: { ...child.env, BEACHSIDE_CLOUD_URL: "https://other.example.org" },
+        })
+      ).error.code,
+    ).toBe("USAGE");
+    expect(calls).toHaveLength(count);
+  },
+);
+
+localKeychain(
+  "a locked keychain does not suggest inspecting an item that was never saved",
+  async () => {
+    const env = await keychain();
+    locked = true;
+    const result = await cli(grant, { env });
+    expect(result.error.code).toBe("SECRET_UNAVAILABLE");
+    expect(result.error.hint ?? "").not.toContain("unused keychain item");
+    expect(submitted).toHaveLength(0);
+    expect(keyring.size).toBe(0);
+  },
+);
+
+localKeychain("a missing or unverified keychain cannot leave an unreachable grant", async () => {
+  expect((await cli(grant, { env: { PATH: dir } })).error.code).toBe("SECRET_TOOL_MISSING");
+  const env = await keychain();
+  mismatch = true;
+  expect((await cli(grant, { env })).error.code).toBe("SECRET_UNAVAILABLE");
+  expect(submitted).toHaveLength(0);
+  expect(keyring.size).toBe(0);
+});
+
+localKeychain(
+  "a definitive refusal discards only the new item, uncertain grants keep their recovery reference",
+  async () => {
+    const env = await keychain();
+    const saved = await invoke(grant, { env, human: true });
+    expect(saved.code).toBe(0);
+    const original = Array.from(keyring.keys())[0]!;
+    expect(saved.stdout).toContain("BEACHSIDE_INBOX_TOKEN=" + original);
+    postStatus = 409;
+    expect((await cli(grant, { env })).error.code).toBe("CONFLICT");
+    expect(Array.from(keyring.keys())).toEqual([original]);
+    postStatus = 503;
+    const result = await cli(grant, { env });
+    expect(result.error.code).toBe("OUTCOME_UNKNOWN");
+    expect(keyring.size).toBe(2);
+    expect(result.error.hint).toContain(Array.from(keyring.keys())[1]!);
+    expect(submitted).toHaveLength(3);
+    expect(new Set(submitted.map((p) => p.secret)).size).toBe(3);
+  },
+);
 
 test("reject a malformed grant before sending it and allow a saved token for the reviewed plan", async () => {
   const args = ["grant", name, "--label", "observer"];

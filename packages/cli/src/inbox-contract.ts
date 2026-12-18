@@ -470,6 +470,24 @@ export const applied = z.object({
   impact: impact.optional(),
 });
 
+const creation = applied.extend({ action: z.literal("create") });
+
+export const created = z.union([
+  creation.extend({
+    endpoint: z.url(),
+    mcp: z.url(),
+    eventName: eventName.optional(),
+    subscription: z.object({ name: eventName, arguments: z.object({ inboxId: id }) }),
+  }),
+  // Older Cloud receipts omitted the entire connection. Never accept a partial one.
+  creation.extend({
+    endpoint: z.never().optional(),
+    mcp: z.never().optional(),
+    eventName: z.never().optional(),
+    subscription: z.never().optional(),
+  }),
+]);
+
 export type Inbox = z.infer<typeof config>;
 
 export type Overview = z.infer<typeof list>;

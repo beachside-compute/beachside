@@ -95,8 +95,9 @@ The optional second command previews the change. Check the organization, name, r
 op read "$SOURCE_SECRET_REF" | beachside inbox create build-alerts --source custom \
   --event-name build.failed --field build:integer --field passed:boolean \
   --secret-stdin --json
-beachside inbox inspect build-alerts --json
 ```
+
+The create response includes `data.inboxId`, the intake URL in `data.endpoint`, the MCP server in `data.mcp` and the event name and arguments in `data.subscription`. Use the returned subscription name, which can differ from the requested source name. Older Cloud versions may confirm creation without connection details. Run `beachside inbox inspect build-alerts --json` to recover the current settings in that case or in a later session.
 
 Changes apply immediately. For a credential, use `--secret-stdin` or `--secret-env NAME`. Use `--dry-run` to preview a change without supplying a credential. To apply that reviewed plan, replace `--dry-run` with `--apply "$PLAN_ID"` using `data.planId` within ten minutes and include the credential if the operation needs one. The plan covers the organization, caller, inbox version and settings. An uncertain write returns `OUTCOME_UNKNOWN`. Inspect the named inbox and audit history before deciding whether to try again.
 
@@ -129,16 +130,24 @@ GitHub also supports `pull_request` and `push`. Use the numeric repository ID an
 
 For an existing Hermes sandbox, the [inbox connector](https://github.com/beachside-compute/beachside/tree/main/examples/inbox-hermes) can provision a dedicated reader and register a verified no-expiry Webhook in one command. Its Sentry example also configures a dedicated integration and checks the environment of incoming issues.
 
+For a local consumer, grant its own reader and let Beachside generate and verify a token in the OS keychain. The receipt contains a reference you can pass to the CLI. The token stays out of the output.
+
 ```sh
-beachside inbox grant build-alerts --label investigator --secret-env BEACHSIDE_INBOX_TOKEN --json
-beachside inbox inspect build-alerts --json
+GRANT=$(beachside inbox grant build-alerts --label investigator --json)
+INBOX_ID=$(printf '%s' "$GRANT" | jq -er .data.inboxId)
+BEACHSIDE_INBOX_TOKEN=$(printf '%s' "$GRANT" | jq -er .data.readerRef)
+export BEACHSIDE_INBOX_TOKEN
 ```
 
-Use a new reader token from your secret store, prefixed with `bci_` followed by 32 random bytes encoded as unpadded base64url. Use a different label and token for each consumer. Supply the token as the MCP bearer credential. Inspection returns `data.mcp` and `data.subscription` with the event name and immutable inbox ID. Start with Poll or open a Push stream. Add `--webhook` to the grant to allow reader-managed Webhooks. A sleeping client can send `ttlMs: null` with `events/subscribe` to request no expiry. A grant of `refreshBefore: null` survives restarts without periodic renewal. Finite grants include the renewal deadline. Use `events/unsubscribe` to end a subscription.
+This uses macOS Keychain or Secret Service with `secret-tool`. The generated reference is scoped to this Cloud origin and inbox. Keep it for later sessions on the same keychain. A dry run creates no key. If Cloud declines a grant the CLI removes the new keychain item. An unknown outcome preserves it and reports the reference so you can inspect the grant before retrying.
+
+On a headless machine or remote agent, the installer can generate a dedicated token in the receiving application's secret store and pass it to `grant` via `--secret-stdin` or `--secret-env NAME`. Format the token as `bci_` followed by 32 random bytes encoded as unpadded base64url. The Hermes recipe handles this automatically. Use a different label and token for each consumer.
+
+Supply the resolved token as the MCP bearer credential. Both creation and inspection return `data.mcp` and `data.subscription` with the event name and immutable inbox ID. Start with Poll or open a Push stream. Add `--webhook` to the grant to allow reader-managed Webhooks. A sleeping client can send `ttlMs: null` with `events/subscribe` to request no expiry. A grant of `refreshBefore: null` survives restarts without periodic renewal. Finite grants include the renewal deadline. Use `events/unsubscribe` to end a subscription.
 
 A new MCP subscription with a null cursor starts at the current head. Save the initial cursor and checkpoint each processed event durably. Supply the checkpoint when reconnecting. A client that starts fresh can miss events during downtime. Reconcile a truncated history with the sender. Deduplicate application actions by event ID.
 
-For a script, load the reader token into `BEACHSIDE_INBOX_TOKEN` and use the immutable UUID from `data.inboxId`. No owner session is required. The script checkpoint starts at grant time and stays independent of MCP cursors.
+For a script, load the reader token or secret store reference into `BEACHSIDE_INBOX_TOKEN` and use the immutable UUID from `data.inboxId`. No owner session is required. The script checkpoint starts at grant time and stays independent of MCP cursors.
 
 ```sh
 beachside inbox claim "$INBOX_ID" --max-events 10 --json

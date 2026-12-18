@@ -1,22 +1,15 @@
 import { z } from "zod";
 import { parseBody, cloudUrl } from "./cloud-http";
 import type { Flags } from "./commands";
-import {
-  activity,
-  claimResult,
-  event,
-  eventType,
-  list,
-  readerKey,
-  valueType,
-} from "./inbox-contract";
+import { activity, claimResult, event, eventType, list, valueType } from "./inbox-contract";
 import type { Inbox, Overview } from "./inbox-contract";
 import { parseInbox } from "./inbox-flags";
 import type { Command } from "./inbox-flags";
 import { inspect, malformed, operator, read, submit, unknown } from "./inbox-http";
 import type { Effect, Operator } from "./inbox-http";
+import { readerCredential } from "./inbox-reader";
 import { write } from "./inbox-write";
-import { CliError, registerSecret, usage } from "./output";
+import { CliError, usage } from "./output";
 import type { Session } from "./session";
 
 type Storage = NonNullable<Overview["storage"]>;
@@ -420,20 +413,14 @@ async function show(auth: Operator, cmd: Extract<Command, { action: "inspect" }>
 }
 
 async function reader(session: Session, cmd: Extract<Command, { inboxId: string }>) {
-  const token = readerKey.safeParse(session.ctx.env.BEACHSIDE_INBOX_TOKEN);
-
-  if (!token.success)
-    throw new CliError(
-      "UNAUTHENTICATED",
-      "Set BEACHSIDE_INBOX_TOKEN to a reader credential from a secret store",
-    );
-  registerSecret(token.data);
   const { action, inboxId, lease, acceptGap, maxEvents } = cmd;
+  const url = cloudUrl(session.ctx.env);
+  const token = await readerCredential(session, url, inboxId);
 
   const effect: Effect = {
     action,
-    url: cloudUrl(session.ctx.env),
-    token: token.data,
+    url,
+    token,
     reader: true,
     path: "/api/inboxes/" + inboxId + "/" + action,
     body: action === "claim" ? { maxEvents } : { lease, acceptGap },
