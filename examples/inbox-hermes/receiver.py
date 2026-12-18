@@ -123,6 +123,12 @@ def label(token):
     return "hermes-" + hashlib.sha256(token.encode()).hexdigest()[:24]
 
 
+def revision(route):
+    if route is None:
+        return None
+    return hashlib.sha256(json.dumps(route, sort_keys=True).encode()).hexdigest()
+
+
 def setup(req):
     from gateway.config import Platform, load_gateway_config
     from hermes_cli import config, webhook
@@ -151,19 +157,29 @@ def setup(req):
         raise Problem("changed")
     if key in (extra.get("routes") or {}):
         raise Problem("changed")
+    script_pattern = r"beachside-" + re.escape(key) + r"-[a-f0-9]{16}\.py"
     if req["action"] == "probe":
         return {"port": port, "enabled": enabled, "base": events._callback_base(), "key": key,
-                "reader": label(token), "url": state.get("url"),
+                "reader": label(token), "url": state.get("url"), "revision": revision(route),
+                "filtered": bool(route and re.fullmatch(script_pattern, route.get("script") or "")),
                 "id": state.get("subscription_id") if state.get("refresh_before", False) is None else None}
 
-    if key != req["key"] or port != req["port"] or label(token) != req["reader"]:
+    if (key != req["key"] or port != req["port"] or label(token) != req["reader"]
+            or revision(route) != req.get("revision")):
         raise Problem("changed")
     base = req["base"]
     if req["action"] == "prepare":
         script = req.get("script")
-        if script and not re.fullmatch(r"beachside-" + re.escape(key) + r"-[a-f0-9]{16}\.py", script):
+        if script and not re.fullmatch(script_pattern, script):
             raise Problem("changed")
-        ensure_listener(config, port, enabled)
+        task = req.get("taskOnly")
+        if task is not None:
+            if (not route or not token or not req.get("instructions") or script or req.get("token")
+                    or state.get("subscription_id") != task["id"] or state.get("url") != task["url"]
+                    or state.get("refresh_before", False) is not None):
+                raise Problem("changed")
+        else:
+            ensure_listener(config, port, enabled)
         if req.get("token"):
             candidate = req["token"]
             label(candidate)
@@ -188,9 +204,13 @@ def setup(req):
         else:
             if instructions:
                 changes["prompt"] = prompt
-            if any(route.get(k) != v for k, v in changes.items()):
-                webhook._replace_subscription(key, {**route, **changes}, route)
-        return {"reader": label(token)}
+            updated = {**route, **changes}
+            if updated != route:
+                webhook._replace_subscription(key, updated, route)
+            route = updated
+        if webhook._load_subscriptions().get(key) != route:
+            raise Problem("changed")
+        return {"reader": label(token), "revision": revision(route)}
     if req["action"] != "subscribe" or not token or not route:
         raise Problem("changed")
     sub_id = subscribe(events, endpoint, token, base, key, route)

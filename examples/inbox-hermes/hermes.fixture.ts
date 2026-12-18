@@ -13,6 +13,10 @@ export const missing = {
 const request = z.object({
   action: z.enum(["probe", "prepare", "subscribe"]),
   base: z.string().optional(),
+  instructions: z.string().optional(),
+  script: z.string().optional(),
+  taskOnly: z.object({ id: z.string(), url: z.string() }).optional(),
+  revision: z.string().nullable().optional(),
   token: z
     .string()
     .regex(/^bci_[a-zA-Z0-9_-]{43}$/)
@@ -39,8 +43,20 @@ export function fixture() {
   };
 
   const target = "sub_" + "a".repeat(48);
-  const settings = { fail: "", protected: false, base: "" };
   const key = "mcp-beachside-123";
+  const scriptPattern = new RegExp("^beachside-" + key + "-[a-f0-9]{16}\\.py$");
+
+  const settings = {
+    fail: "",
+    protected: false,
+    base: "",
+    task: "",
+    script: "",
+    get filtered() {
+      return scriptPattern.test(this.script);
+    },
+  };
+
   const calls: string[] = [];
 
   let reader: string | null = null,
@@ -48,6 +64,7 @@ export function fixture() {
     url: string | null = null;
 
   let secret: string | undefined;
+  let revision: string | null = null;
 
   const replied = <T>(receipt: T) =>
     ok({ exitCode: 0, truncated: false, stdout: JSON.stringify(receipt) });
@@ -103,9 +120,36 @@ export function fixture() {
     calls.push(req.action);
 
     if (req.action === "probe")
-      return replied({ key, reader, url, port: 8644, base: settings.base, enabled: true, id });
+      return replied({
+        key,
+        reader,
+        url,
+        port: 8644,
+        base: settings.base,
+        enabled: true,
+        id,
+        revision,
+        filtered: settings.filtered,
+      });
+
+    if (req.revision !== revision) return replied({ error: "changed" });
 
     if (req.action === "prepare") {
+      if (
+        req.taskOnly &&
+        (req.taskOnly.id !== id || req.taskOnly.url !== url || req.token || req.script)
+      )
+        return replied({ error: "changed" });
+
+      if (req.script && !scriptPattern.test(req.script)) return replied({ error: "changed" });
+
+      if (req.instructions) settings.task = req.instructions;
+
+      if (req.script) settings.script = req.script;
+      revision = createHash("sha256")
+        .update(JSON.stringify([settings.task, settings.script]))
+        .digest("hex");
+
       if (req.token) {
         secret = req.token;
 
@@ -113,7 +157,7 @@ export function fixture() {
         reader = "hermes-" + createHash("sha256").update(secret).digest("hex").slice(0, 24);
       }
 
-      return replied({ reader });
+      return replied({ reader, revision });
     }
 
     if (settings.fail === "challenge") return replied({ error: "challenge" });

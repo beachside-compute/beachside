@@ -6,7 +6,7 @@ Use an existing named inbox as a standing trigger for the Hermes agent on an exi
 
 From a trusted checkout with the matching `beachside` CLI on PATH, run `bun install --frozen-lockfile`. Use an authorized organization `BEACHSIDE_TOKEN` with the `inboxes:manage` role or an existing owner session. The sandbox commands use the regular provider profile and CLI state. If the sandbox store needs a separate Cloud token, set `BEACHSIDE_SANDBOX_TOKEN` in the operator's credential store.
 
-For a new JSON source, use `beachside inbox create signals --source custom --secret-env SIGNING_SECRET --json` with the sender's signing credential already available. The intake URL comes from `beachside inbox inspect signals --json`. Configure the sender to use the [authenticated body format](../../apps/docs/src/content/docs/docs/cli/cloud.md). Omit field selection to keep all JSON. Reuse a suitable existing inbox by name.
+For a new JSON source, use `beachside inbox create signals --source custom --secret-env SIGNING_SECRET --json` with the sender's signing credential already available. Use `data.endpoint` from the create response or recover it later with `beachside inbox inspect signals --json`. Configure the sender to use the [authenticated body format](../../apps/docs/src/content/docs/docs/cli/cloud.md). Omit field selection to keep all JSON. Reuse a suitable existing inbox by name.
 
 ```sh
 bun examples/inbox-hermes/connect.ts --inbox signals --sandbox investigator \
@@ -44,9 +44,31 @@ If the request authorizes creating a new dedicated integration, replace `--app a
 
 `--dry-run` discovers the source and existing resources without provisioning them. If the integration or inbox does not exist, the preview stops before receiver setup. On a normal run the installer checks the source identity, sends an authenticated ignored action when it has the signing secret and verifies the Hermes route before updating Sentry. It reads the settings back. `signatureChecked` records whether the source key was tested. `liveIssueObserved: false` means the installer did not observe a real incident. To validate delivery, correlate an authorized issue occurrence with the inbox receipt, successful delivery attempt and Hermes run.
 
-Cloud accepts only the matching project's new and regressed error issues for this source. The Hermes script reads the [issue occurrence](https://docs.sentry.io/api/events/retrieve-an-issue-event/) and checks the issue, project, occurrence time and environment. For regressions, Sentry's latest occurrence can move during a burst. If its timestamp differs from the webhook by more than one second the script reports `occurrence-changed`. This can skip investigation during a burst, but avoids attributing a newer event's environment to a different occurrence. A confirmed non-production event starts no agent run. If evidence is unavailable, ambiguous or already superseded, the prompt asks the agent to record that problem and stop. For a confirmed production occurrence it asks for a local investigation, evidence and a proposed test. No edits or external publication are requested. These are agent instructions. Use a sandbox with appropriate read access and tool permissions.
+Cloud accepts only the matching project's new and regressed error issues for this source. The Hermes script reads the [issue occurrence](https://docs.sentry.io/api/events/retrieve-an-issue-event/) and checks the issue, project, occurrence time and environment. For regressions, Sentry's latest occurrence can move during a burst. If its timestamp differs from the webhook by more than one second the script reports `occurrence-changed`. This can skip investigation during a burst, but avoids attributing a newer event's environment to a different occurrence. A confirmed non-production event starts no agent run. If evidence is unavailable, ambiguous or already superseded, the prompt asks the agent to record that problem and stop. By default a confirmed production occurrence requests a local investigation, evidence and a proposed test. Supply `--instructions` or pipe a complete task with `--instructions-stdin` to change this assignment while keeping the production and untrusted-data checks. These are agent instructions. Use a sandbox with appropriate read access and tool permissions.
 
 Run `python3 -B -m unittest discover -s examples/inbox-hermes` for the offline installer, route and filter tests. Bun runs them in CI and locally when Python 3 is available.
+
+## Change the assignment from a new session
+
+Hermes stores its instructions in the native webhook route. A later installer can rediscover that route with the inbox name, organization key and authorized sandbox profile. For example, after the user authorizes draft PRs, check which repository the sandbox can work on and whether it has scoped branch and draft-PR permissions. Use the actual repository in the instructions.
+
+```sh
+beachside inbox inspect production-errors --json
+beachside inspect investigator --json
+bun examples/inbox-hermes/connect.ts --inbox production-errors --sandbox investigator \
+  --task-only --instructions-stdin <<'TASK'
+Investigate each confirmed production issue in example/api. Record the evidence.
+If you can reproduce the issue, add a failing regression test, make the smallest
+fix and run the relevant checks. Only after they pass, open a draft PR in
+example/api or update the existing draft for this issue. Check for duplicates.
+If uncertain or missing access, report the blocker locally. Never merge,
+deploy or resolve the Sentry issue. Keep customer data out of GitHub.
+TASK
+```
+
+`--task-only` updates the prompt on an existing active connection. It uses the saved callback URL and requires no Sentry administration credentials. It leaves the script, signing key, reader, cursor and subscription in place. It neither restarts the gateway nor sends a challenge. The recipe checks for a concurrent change, reads back the saved route and confirms the subscription in Cloud. Repeating the same task returns the same `revision` fingerprint. The output omits the prompt and keys.
+
+Supply the complete replacement task. A plain setup rerun without instructions keeps it. Hermes uses the updated prompt on new deliveries. Already admitted runs can still have the earlier instructions. A prompt grants no tool permissions. Give the agent only the repository access authorized for its assignment. An active subscription and a saved revision confirm configuration. Check the run log and GitHub separately for the actual result.
 
 ## Observe and recover
 
@@ -56,4 +78,4 @@ After an interrupted setup, inspect both sides first. A stored reader with a mat
 
 ## Test without a model
 
-Run `bun test examples/inbox-hermes` for the CLI fixtures. In an environment with [Hermes](https://github.com/NousResearch/hermes-agent/tree/30103e8aad4ef19841a7594f8df97e31ffbb95d7) installed, run `python examples/inbox-hermes/interop.py`. The latter uses an isolated profile and an actual loopback Hermes webhook gateway. It simulates the remote MCP server and intercepts model admission. It checks signed verification, no-expiry storage, restart, bad signatures, rendering and termination. The adapter uses internal Hermes subscription helpers, so rerun it when updating Hermes.
+Run `bun test examples/inbox-hermes` for the CLI fixtures. In an environment with [Hermes](https://github.com/NousResearch/hermes-agent/tree/30103e8aad4ef19841a7594f8df97e31ffbb95d7) installed, run `python examples/inbox-hermes/interop.py`. The latter uses an isolated profile and an actual loopback Hermes webhook gateway. It simulates the remote MCP server and intercepts model admission. It checks signed verification, no-expiry storage, restart, bad signatures, live prompt replacement without a second subscription, and termination. The adapter uses internal Hermes subscription helpers, so rerun it when updating Hermes.

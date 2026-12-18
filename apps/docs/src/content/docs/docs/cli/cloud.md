@@ -128,7 +128,7 @@ GitHub also supports `pull_request` and `push`. Use the numeric repository ID an
 
 ### Connect an agent or a script
 
-For an existing Hermes sandbox, the [inbox connector](https://github.com/beachside-compute/beachside/tree/main/examples/inbox-hermes) can provision a dedicated reader and register a verified no-expiry Webhook in one command. Its Sentry example also configures a dedicated integration and checks the environment of incoming issues.
+For an existing Hermes sandbox, the [inbox connector](https://github.com/beachside-compute/beachside/tree/main/examples/inbox-hermes) can provision a dedicated reader and register a verified no-expiry Webhook in one command. Its Sentry example also configures a dedicated integration and checks the environment of incoming issues. To change an existing agent's assignment from another session, pipe the complete task to `bun examples/inbox-hermes/connect.ts --inbox NAME --sandbox SANDBOX --task-only --instructions-stdin`. This updates the native Hermes prompt and keeps the reader, subscription and source settings.
 
 For a local consumer, grant its own reader and let Beachside generate and verify a token in the OS keychain. The receipt contains a reference you can pass to the CLI. The token stays out of the output.
 
