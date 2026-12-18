@@ -1,0 +1,136 @@
+import { createHash, randomUUID } from "node:crypto";
+import { z } from "zod";
+import { connection } from "./connect";
+import type { Cli, Inbox } from "./operator";
+
+export const ok = <T>(data: T) => ({ code: 0, output: JSON.stringify({ ok: true, data }) });
+
+export const missing = {
+  code: 1,
+  output: JSON.stringify({ ok: false, error: { code: "NOT_FOUND" } }),
+};
+
+const request = z.object({
+  action: z.enum(["probe", "prepare", "subscribe"]),
+  base: z.string().optional(),
+  token: z
+    .string()
+    .regex(/^bci_[a-zA-Z0-9_-]{43}$/)
+    .optional(),
+});
+
+export function fixture() {
+  const inboxId = randomUUID();
+  const origin = "https://cloud.example.org";
+  const options = connection.parse({ sandbox: "box", inbox: "signals" });
+
+  const item: Inbox = {
+    name: options.inbox,
+    inboxId,
+    orgId: "team",
+    org: "team",
+    state: "running",
+    endpoint: origin + "/api/hooks/inboxes/" + randomUUID(),
+    mcp: origin + "/api/inboxes/" + inboxId + "/mcp",
+    source: { kind: "custom" },
+    subscription: { name: "webhook.received", arguments: { inboxId } },
+    readers: [],
+    destinations: [],
+  };
+
+  const target = "sub_" + "a".repeat(48);
+  const settings = { fail: "", protected: false, base: "" };
+  const key = "mcp-beachside-123";
+  const calls: string[] = [];
+
+  let reader: string | null = null,
+    id: string | null = null,
+    url: string | null = null;
+
+  let secret: string | undefined;
+
+  const replied = <T>(receipt: T) =>
+    ok({ exitCode: 0, truncated: false, stdout: JSON.stringify(receipt) });
+
+  const cli: Cli = async (args, stdin) => {
+    const [op, verb] = args;
+    calls.push(op === "inbox" ? verb : op);
+
+    if (op === "inspect")
+      return ok({
+        name: "box",
+        id: "id-1",
+        info: { idleStop: { status: "known", value: { wakesOnRequest: true } } },
+      });
+
+    if (op === "preview" && verb === "id-1" && args[2] === "8644")
+      return ok({
+        access: settings.protected ? "protected" : "public",
+        url: "https://[2606:4700::1111]:9443/",
+      });
+
+    if (op === "inbox" && verb === "inspect") return ok(item);
+
+    if (
+      op === "inbox" &&
+      verb === "grant" &&
+      reader &&
+      args.includes(reader) &&
+      args.includes("--webhook") &&
+      args.includes("--secret-stdin") &&
+      stdin &&
+      stdin === secret &&
+      !args.join(" ").includes(stdin)
+    ) {
+      item.readers.push({ label: reader, webhook: true });
+
+      return ok({
+        action: "grant",
+        orgId: item.orgId,
+        inboxId: settings.fail === "identity" ? randomUUID() : inboxId,
+      });
+    }
+
+    if (
+      op !== "exec" ||
+      verb !== "id-1" ||
+      !args.includes("--stdin") ||
+      !args.includes("--no-trace") ||
+      !stdin
+    )
+      throw new Error("Unexpected CLI request");
+    const req = request.parse(JSON.parse(stdin));
+    calls.push(req.action);
+
+    if (req.action === "probe")
+      return replied({ key, reader, url, port: 8644, base: settings.base, enabled: true, id });
+
+    if (req.action === "prepare") {
+      if (req.token) {
+        secret = req.token;
+
+        if (args.join(" ").includes(secret)) throw new Error("Credential on command line");
+        reader = "hermes-" + createHash("sha256").update(secret).digest("hex").slice(0, 24);
+      }
+
+      return replied({ reader });
+    }
+
+    if (settings.fail === "challenge") return replied({ error: "challenge" });
+
+    if (!req.base) throw new Error("Callback missing");
+    url = req.base + "/webhooks/" + key;
+    id = target;
+    item.destinations.push({
+      id,
+      mode: "mcp",
+      host: new URL(url).host,
+      expiresAt: settings.fail === "ttl" ? 1 : null,
+      status: { active: true },
+    });
+
+    return replied({ id });
+  };
+
+  return { cli, item, options, settings, calls, target };
+}

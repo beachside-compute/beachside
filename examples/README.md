@@ -1,5 +1,7 @@
 # Beachside examples
 
+[Connect an inbox to Hermes](inbox-hermes/README.md) installs a signed, no-expiry MCP Events subscription on an existing sandbox and verifies both ends.
+
 [Investigate Sentry issues on boxd](sentry-fixer/README.md) shows how to wake a customer-owned listener, reproduce a production error and verify a draft fix.
 
 [Daily Code Gardener](github-maintenance/README.md) proposes a small draft PR for duplicate skipped tests and expired cleanup notes. It runs in GitHub Actions.
