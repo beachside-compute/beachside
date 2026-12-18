@@ -39,6 +39,8 @@ The first broker you add becomes the default. `beachside broker ls` lists them, 
 
 If you are signed in to Beachside Cloud (`beachside login`) with an active org and have no self-hosted brokers configured, the CLI uses your org's hosted broker under the reserved name `cloud` automatically. Existing self-hosted defaults are preserved; switch with `beachside broker use cloud` or pass `--broker cloud` for a single command. Hosted broker administration (`integration`, `issuer`, `canary`, `alert`, `config`) is managed in the Beachside Cloud dashboard.
 
+See [Credentials and grants](/docs/cloud/credentials/) to connect a model or GitHub account and revoke sandbox access.
+
 ## Create a sandbox with a grant
 
 ```sh

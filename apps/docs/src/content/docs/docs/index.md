@@ -7,6 +7,8 @@ Beachside is a server-side TypeScript SDK for creating sandboxes, running comman
 
 Start with [Getting started](/docs/direct-quickstart/) to install the SDK, run your first command and clean up the sandbox.
 
+To share a fleet with your team, receive webhooks in an [Agent Inbox](/docs/cloud/agent-inbox/) or trace a sandbox command, [get started with Beachside Cloud](/docs/cloud/).
+
 See complete applications in [Recipes](/docs/recipes/): a [pull request reviewer](/docs/recipes/pr-review/) that runs Pi on Freestyle, [traced Pi runs](/docs/recipes/pi-tracing/), and [OpenCode in a Daytona or E2B sandbox](/docs/recipes/opencode/).
 
 ## Build with an agent

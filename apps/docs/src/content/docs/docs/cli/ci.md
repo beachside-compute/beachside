@@ -163,6 +163,8 @@ For large matrices, also cap parallel jobs with `strategy.max-parallel` below yo
 
 ## See CI runs in Beachside Cloud
 
+To grant one workflow access to selected integrations, follow [GitHub Actions in Cloud](/docs/cloud/workflows/).
+
 To see CI sandboxes and traces in Beachside Cloud without storing a `BEACHSIDE_TOKEN` secret, grant the job OIDC permissions, opt in with `BEACHSIDE_CLOUD: "1"` (or `BEACHSIDE_ORG`), and trust the workflow in your org:
 
 ```yaml

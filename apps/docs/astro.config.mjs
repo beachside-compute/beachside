@@ -84,6 +84,24 @@ export default defineConfig({
           items: [{ slug: "docs", label: "Overview" }, { slug: "docs/direct-quickstart" }],
         },
         {
+          label: "Cloud",
+          items: [
+            { slug: "docs/cloud" },
+            { slug: "docs/cloud/fleet" },
+            { slug: "docs/cloud/agent-inbox" },
+            { slug: "docs/cloud/credentials" },
+            { slug: "docs/cloud/tracing" },
+            { slug: "docs/cloud/operations" },
+            { slug: "docs/cloud/config" },
+            { slug: "docs/cloud/tokens" },
+            { slug: "docs/cloud/workflows" },
+            { slug: "docs/cloud/usage" },
+            { slug: "docs/cloud/audit" },
+            { slug: "docs/cloud/members" },
+            { slug: "docs/cloud/boards", badge: "Coming soon" },
+          ],
+        },
+        {
           label: "Recipes",
           items: [
             { slug: "docs/recipes", label: "Overview" },
