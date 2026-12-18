@@ -63,9 +63,9 @@ export const tasks = [
     prompt:
       "Use Beachside and GitHub Actions to have Pi review every team PR in a fresh Freestyle sandbox.",
     result:
-      "I added the review and cleanup workflows. Reviews are off until you configure the Freestyle secret and broker settings. The diff is ready for you to review.",
-    note: "The workflow reviews non-draft PRs from collaborators in the same repository. It skips forks. A short-lived broker grant gives Pi access to GitHub and the model.",
+      "I added one workflow. Add your Freestyle and OpenRouter keys to GitHub Actions, then open a PR to try it.",
+    note: "Pi reads the diff and posts a review with GitHub’s built-in token. Beachside removes the sandbox when the job finishes.",
     guide: "recipes/pr-review/",
-    guideLabel: "See the workflow and sample review →",
+    guideLabel: "Get the review workflow →",
   },
 ];

@@ -9,7 +9,22 @@ Work in the target checkout. Recipes are editable files tracked by Git. Follow i
 
 Identify the external result the user wants. Separate local tests, a pending setup, authorization and a verified live result. State what is missing and what each live run can cost. Obtain only missing authorization. Never retry an unconfirmed mutation.
 
-## GitHub PR review
+## One-file GitHub workflows
+
+Start here for a new PR reviewer or daily gardener. Check existing workflows first, including renamed files and pending setup PRs. Update the installed recipe in place. Keep the existing credentials and provider unless the user wants to change them.
+
+| Request                     | Copy from `examples/recipes/` to `.github/workflows/` | Actions secrets                           |
+| --------------------------- | ----------------------------------------------------- | ----------------------------------------- |
+| Review PRs with Pi          | `pi-review.yml`                                       | `FREESTYLE_API_KEY`, `OPENROUTER_API_KEY` |
+| Daily Code Gardener with fx | `code-gardener.yml`                                   | `FREESTYLE_API_KEY`, `AI_GATEWAY_API_KEY` |
+
+Fetch just that file from a reviewed commit of `beachside-compute/beachside`. Check Actions secret names with `gh secret list` without reading values. No Beachside login, CLI install on the user's machine, broker, Bun project or workflow trust is needed. The job uses GitHub's own token. Explain that the sandbox receives this token and the model key, and that Actions, Freestyle and the model can all incur charges. Keep Pi limited to trusted same-repository PRs. For fx check that Actions can create PRs and that the default branch is protected.
+
+Edit `TASK` to customize the prompt. For new commits add `synchronize` once to the existing review trigger. Preserve the other triggers and checks. Review the diff and follow the target repository's normal PR process. After merge, verify a review on an authorized team PR or run the gardener manually on the default branch with authorization. A gardener run can legitimately produce no changes. To stop either job, disable its workflow. Leave shared secrets alone.
+
+If the user mentions a key in the broker, use the broker instructions below. If they want a model-free gardener, use the rule-based version below.
+
+## GitHub PR review with a credential broker
 
 Look for `pull_request_target`, `beachside:pr-review`, `REVIEW_OPENROUTER`, `.github/beachside/pr-review/README.md` and differently named equivalents. If a setup PR exists, inspect its files before proceeding. Report it as pending until merged. Never install a second reviewer.
 
@@ -74,7 +89,7 @@ Find an existing Sentry integration, listener, machine reference, PR or local co
 
 **Missed incident or replaced listener.** Check the existing receipt and private ledger before retrying. For the offline exercise fetch `examples/sentry-fixer/RECOVERY.md` from the same revision and follow its two cases with a complete standalone example. An ordinary retry can recover a lost acknowledgement. A `not-reproduced` result needs investigation. Do not treat a proposed inbox CLI or a fixture PR as a live service or result.
 
-## Daily Code Gardener
+## Rule-based Code Gardener
 
 Look for existing schedules, `beachside/code-gardener`, its open or closed PRs and `.github/beachside/maintenance`. Fetch `examples/github-maintenance/README.md` and its listed files from one reviewed upstream revision as above. Read and adapt the narrow path, assertion and opt-in comment rules to the project. Preserve uncertain cases. Test an isolated copy with Bun and no credentials. Keep the job on the protected default branch and the reviewed UTC schedule.
 

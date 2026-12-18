@@ -1,0 +1,55 @@
+name: Code Gardener
+on:
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  garden:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+    steps:
+      - uses: beachside-compute/beachside/actions/setup-beachside@6e35e7cff6a2131a0addd9b804f7c66df664601a
+        with:
+          version: 0.35.0
+          adapters: freestyle@0.29.0
+          provider: freestyle
+
+      - name: Ask fx to open a cleanup PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          TASK: |
+            Remove one stale comment or duplicate test. If you are unsure,
+            or an open PR already covers the cleanup, stop without making changes.
+            Run the relevant tests, commit the change and push this branch.
+            Use gh pr create --draft with a title and body explaining why the
+            deletion is safe and what you tested. Never merge or push to the default branch.
+        run: |
+          : "${FREESTYLE_API_KEY:?Add the FREESTYLE_API_KEY secret}" "${AI_GATEWAY_API_KEY:?Add the AI_GATEWAY_API_KEY secret}"
+          beachside run --prepared freestyle/ubuntu-sm --ttl 15m --timeout 10m \
+            --env GH_TOKEN --env GITHUB_REPOSITORY --env GITHUB_RUN_ID --env AI_GATEWAY_API_KEY --env TASK \
+            --setup-cmd 'set -e
+              cd "$HOME"
+              sudo -n apt-get update -qq
+              sudo -n apt-get install -y -qq git gh curl
+              curl -fsSL https://github.com/vercel-labs/fx/releases/download/v0.0.20/fx-linux-x86_64.tar.gz -o fx.tar.gz
+              echo "20bd61ac3d0558344d540f114d05088fc9f9f4cfeacfed394e785c9ac5af684a  fx.tar.gz" | sha256sum -c -
+              tar -xzf fx.tar.gz fx' \
+            -- bash -euc '
+              cd "$HOME"
+              gh auth setup-git
+              gh repo clone "$GITHUB_REPOSITORY" repo
+              cd repo
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git switch -c "beachside/garden-$GITHUB_RUN_ID"
+              ../fx ask --no-save "$TASK" >/dev/null 2>&1
+            '

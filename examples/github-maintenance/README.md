@@ -1,6 +1,8 @@
 # Daily Code Gardener
 
-Use this editable GitHub Actions recipe to open one small draft cleanup PR on a quiet schedule. At 08:17 UTC each day it reads the default branch, checks for an existing cleanup PR, and proposes only deletions it can explain. Most days should end with `quiet`.
+To have fx find cleanups and open a draft PR, use the [one-file Code Gardener](../recipes/code-gardener.yml) and [setup guide](https://beachside.run/docs/recipes/code-gardener/). This version checks two fixed rules in TypeScript and runs entirely on GitHub Actions.
+
+At 08:17 UTC each day, the job checks your default branch and opens a draft PR if it finds something to remove. It skips the run if a cleanup PR is already open.
 
 For research on a label, see the [GitHub Issue Triager](TRIAGE.md). You can install either recipe independently.
 
