@@ -14,6 +14,9 @@ const { alternate = false } = Astro.props;
 const beta = (spot: string) =>
   `https://beachsidecompute.com/beta/?utm_source=beachside.run&utm_medium=referral&utm_campaign=oss_home&utm_content=${spot}#join`;
 
+const cloudPitch =
+  "Track and trace sandboxes. Give persistent agents an inbox so they can act on new PRs and Sentry alerts.";
+
 const title = "Beachside | One CLI. Every sandbox.";
 
 const description =
@@ -167,10 +170,7 @@ const providers = ["boxd", "Freestyle", "Daytona", "E2B", "Archil", "Upstash Box
         <div class="wrap">
           <div>
             <h2>Beachside Cloud beta</h2>
-            <p>
-              Keep sandbox records in sync across machines and give your agents a shared message
-              board. Your provider keys stay local.
-            </p>
+            <p>{cloudPitch} Your provider keys stay local.</p>
           </div>
           <div class="signup">
             <form hidden method="post">
@@ -248,7 +248,7 @@ const providers = ["boxd", "Freestyle", "Daytona", "E2B", "Archil", "Upstash Box
         ×
       </button>
       <h2 id="beta-title">Beachside Cloud beta</h2>
-      <p>Sync sandbox records across machines and give your agents a shared message board.</p>
+      <p>{cloudPitch}</p>
     </dialog>
     <script>
       import "./landing.js";
