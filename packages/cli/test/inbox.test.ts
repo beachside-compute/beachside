@@ -1130,6 +1130,19 @@ test("GitHub, Sentry, reader grants and rotation keep secrets off the preview re
       ],
       secret: key,
     },
+    {
+      args: [
+        "create",
+        name,
+        "--source",
+        "sentry",
+        "--installation",
+        crypto.randomUUID(),
+        "--project",
+        "4",
+      ],
+      secret: key,
+    },
     { args: ["grant", name, "--label", "worker", "--webhook"], secret: reader },
     { args: ["rotate", name], secret: key },
   ];
@@ -1142,8 +1155,9 @@ test("GitHub, Sentry, reader grants and rotation keep secrets off the preview re
   }
 
   expect(previews.every((row) => !row.secret)).toBe(true);
-  expect(submitted.map((row) => row.input.action)).toEqual(["create", "create", "grant", "rotate"]);
-  expect(submitted[2]?.input.webhook).toBe(true);
+  expect(submitted.map((row) => row.input.action)).toEqual(cases.map(({ args }) => args[0]));
+  expect(submitted[2]?.input.source).not.toHaveProperty("repositoryId");
+  expect(submitted.find((row) => row.input.action === "grant")?.input.webhook).toBe(true);
 });
 
 test("reject a different actor, version, address or destination before attaching a signing key", async () => {

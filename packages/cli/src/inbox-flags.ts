@@ -283,7 +283,7 @@ export function parseInbox(
               kind,
               installation: text("installation"),
               project: text("project"),
-              repositoryId,
+              ...(repositoryId !== undefined && { repositoryId }),
             },
           };
         }

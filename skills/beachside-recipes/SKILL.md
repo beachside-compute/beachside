@@ -52,6 +52,10 @@ Use the trusted Beachside checkout or fetch `examples/inbox-hermes/` from a revi
 
 For any source run `bun examples/inbox-hermes/connect.ts --inbox NAME --sandbox SANDBOX` with the requested investigation instructions. This authorizes a standing trigger on that Hermes profile. Confirm the expected inbox, host, active subscription ID and null expiry in the receipt. Report provider wake support and any preview expiration separately. Reuse the existing grant on a confirmed rerun. If setup is interrupted, inspect the route and Cloud grant before another attempt. A successful challenge verifies the receiver. Only a real event and admission confirm the upstream and agent. Keep the setup independent of the person who launched it.
 
+### Investigate production Sentry issues with an existing Hermes agent
+
+Use `bun examples/inbox-hermes/sentry.ts --org ORG --project PROJECT --app INTEGRATION --inbox NAME --sandbox SANDBOX` for this request. It includes inbox creation and receiver setup. Resolve the Sentry slugs from existing settings and authorized account discovery. Use existing `SENTRY_AUTH_TOKEN`, integration signing secret and organization `SENTRY_READ_TOKEN` as described in the example README. When the request includes creating a dedicated integration, `--create-app NAME` can provision one using Sentry's private creation endpoint. Preserve unrelated existing webhooks. Inspect the resulting Cloud destination and Sentry readback. Report whether the signature was checked, whether HTTP wakes the provider and whether any production event actually reached the agent. Keep the investigation local unless the user authorized publication or code changes.
+
 ## Sentry fixes on boxd
 
 Find an existing Sentry integration, listener, machine reference, PR or local copy before creating anything. Read the target's tests and push workflows. This example fits one project, one production environment and one small dependency-free JavaScript repository. Preserve edits. Don't install two listeners for one source.

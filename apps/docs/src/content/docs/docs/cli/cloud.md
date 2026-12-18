@@ -102,7 +102,7 @@ Changes apply immediately. For a credential, use `--secret-stdin` or `--secret-e
 
 The intake URL becomes active on creation. Verified destinations start receiving events unless you explicitly pause managed delivery. Custom senders POST JSON to `data.endpoint`. An optional stable `Idempotency-Key` deduplicates retries for the same occurrence. HMAC is the default. Set `X-Beachside-Timestamp` to Unix seconds within five minutes. Compute HMAC-SHA256 over the timestamp, a dot, the idempotency key, a dot and the original body bytes. Send `X-Beachside-Signature` with `sha256=` followed by lowercase hex. With `--auth bearer`, use the source credential as a bearer token instead.
 
-To keep complete JSON payloads, omit `--field`. Cloud accepts nested objects, arrays, primitives and nulls up to 256 KiB. The event name defaults to `webhook.received`. For example, using a credential already in the agent’s environment.
+To keep complete JSON payloads, omit `--field`. Cloud accepts nested objects, arrays, primitives and nulls up to 256 KiB. The event name defaults to `webhook.received`. The following example uses a credential already in the agent’s environment.
 
 ```sh
 beachside inbox create orders --source custom --auth bearer --secret-env SOURCE_SECRET --json
@@ -126,6 +126,8 @@ beachside inbox create production-errors --source sentry \
 GitHub also supports `pull_request` and `push`. Use the numeric repository ID and a separate webhook secret. For Sentry, supply the integration client secret and optionally bind a GitHub repository with `--repository-id`. The reader must look up the issue and verify the production environment before acting.
 
 ### Connect an agent or a script
+
+For an existing Hermes sandbox, the [inbox connector](https://github.com/beachside-compute/beachside/tree/main/examples/inbox-hermes) can provision a dedicated reader and register a verified no-expiry Webhook in one command. Its Sentry example also configures a dedicated integration and checks the environment of incoming issues.
 
 ```sh
 beachside inbox grant build-alerts --label investigator --secret-env BEACHSIDE_INBOX_TOKEN --json

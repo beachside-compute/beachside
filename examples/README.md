@@ -1,6 +1,6 @@
 # Beachside examples
 
-[Connect an inbox to Hermes](inbox-hermes/README.md) installs a signed, no-expiry MCP Events subscription on an existing sandbox and verifies both ends.
+[Connect an inbox to Hermes](inbox-hermes/README.md) installs a signed, no-expiry MCP Events subscription on an existing sandbox and verifies both ends. Its [Sentry setup](inbox-hermes/README.md#investigate-production-sentry-issues) can also create the inbox, configure the integration and investigate production errors.
 
 [Investigate Sentry issues on boxd](sentry-fixer/README.md) shows how to wake a customer-owned listener, reproduce a production error and verify a draft fix.
 
