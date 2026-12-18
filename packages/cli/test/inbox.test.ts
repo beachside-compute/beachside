@@ -1,116 +1,337 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { redact } from "../src/output";
 import { runCli } from "./run-cli";
 
 const token = "personal-cloud-login-fixture";
 const hidden = "private-raw-webhook-value";
 const org = { id: "org_sandcastle", slug: "sandcastle", name: "Sandcastle", personal: false };
 const user = { id: "owner-1", email: "owner@example.test", name: "Riley" };
-const id = crypto.randomUUID();
-const operationId = "x".repeat(32);
 
-const target = {
-  name: "v2",
-  revision: 2,
-  targetId: "d".repeat(64),
-  url: "https://beachside-3000.fix.boxd.sh/events",
+const inboxId = crypto.randomUUID();
+const lease = crypto.randomUUID();
+const initialOperation = crypto.randomUUID();
+const route = "/api/hooks/inboxes/" + crypto.randomUUID();
+const name = "build-alerts";
+const root = "/api/orgs/" + org.id + "/inboxes";
+const path = root + "/" + name;
+const subscription = "sub_" + "b".repeat(48);
+const reader = "bci_" + randomBytes(32).toString("base64url");
+const key = randomBytes(32).toString("base64url");
+const hookKey = "whsec_" + randomBytes(32).toString("base64");
+const privateUrl = "https://agent.example.com/events?code=" + hidden;
+const eventId = "01JCFBGC00VAVADX1MMMQK11Y7";
+
+const limits = {
+  slots: 2,
+  events: 2000,
+  reserve: 0,
+  days: 1,
+  streams: 2,
+  callbacks: 1,
+  replays: 10,
+  retained: 10000,
+  bytes: 134217728,
 };
 
-const active = {
-  name: "v1",
-  revision: 1,
-  targetId: "c".repeat(64),
-  url: "https://beachside-3000.original.boxd.sh/events",
+const time = new Date().toISOString();
+
+const receipt = {
+  seq: 7,
+  eventId,
+  name: "build.failed",
+  acceptedAt: 1,
+  expiresAt: 86400001,
+  bytes: 11,
 };
 
 const event = {
-  id: "a".repeat(64),
-  issue: "900",
-  kind: "created",
-  observed: "2026-12-15T01:00:00.000Z",
-  acceptedAt: 1,
-  expiresAt: 604800001,
-  delivery: "accepted",
-  due: null,
-  replays: 0,
-  outcome: "unknown",
+  orgId: org.id,
+  inboxId,
+  name,
+  event: receipt,
   attempts: [
-    { revision: 1, startedAt: 1, duration: 47, manual: 0, http: 202, error: null, body: hidden },
+    {
+      id: 2,
+      target: subscription,
+      messageId: "msg_" + "f".repeat(32),
+      kind: "event",
+      status: 200,
+      error: null,
+      startedAt: 6,
+      finishedAt: 7,
+      headers: hidden,
+    },
   ],
+  data: { build: 45 },
+  deliveries: [
+    { target: subscription, attempts: 1, at: 7, error: null, state: "delivered", response: hidden },
+  ],
+  outcome: "unknown",
+};
+
+const usage = {
+  period: 0,
+  resetAt: 86400000,
+  events: 2000,
+  reserve: 0,
+  spent: 120,
+  outstanding: 8,
+  remaining: 1872,
+  warning: null,
+  overageCents: 0,
+  spike: true,
+  recent: 120,
+  projectedAt: 123456,
 };
 
 const initial = {
   orgId: org.id,
-  inbox: id,
-  installation: crypto.randomUUID(),
-  project: "42",
-  repositoryId: "789",
-  version: 4,
-  revision: 1,
+  inboxId,
+  name,
+  operationId: initialOperation,
+  version: 3,
   state: "paused",
-  total: 1,
-  destination: "v1",
-  targets: [
-    { ...target, key: hidden },
-    { ...active, key: hidden },
+  kind: "custom",
+  source: { kind: "custom", name: "build.failed", auth: "hmac", fields: { build: "integer" } },
+  readers: [{ id: crypto.randomUUID(), label: "watcher", webhook: true, token: hidden }],
+  destinations: [
+    {
+      id: subscription,
+      label: "dispatch",
+      host: "agent.example.com:9443",
+      mode: "managed",
+      expiresAt: null,
+      pending: 0,
+      gap: false,
+      status: { active: false, lastDeliveryAt: null, lastError: null },
+      url: privateUrl,
+    },
   ],
-  events: [{ ...event, raw: hidden }],
-  secret: hidden,
+  stats: {
+    head: 7,
+    retained: 1,
+    bytes: 11,
+    physicalBytes: 20480,
+    period: 0,
+    accepted: 1,
+    credits: 31,
+  },
+  events: [receipt],
+  raw: hidden,
 };
 
-const path = `/api/orgs/${org.id}/inboxes/sentry`;
+const batch = {
+  inboxId,
+  events: [{ name: "build.failed", eventId, timestamp: time, data: { build: 45 }, raw: hidden }],
+  lease,
+  expiresAt: Date.now() + 60000,
+  truncated: false,
+  hasMore: false,
+};
+
 let dir: string;
 let server: ReturnType<typeof Bun.serve>;
 let role: string;
-let view: typeof initial & { endpoint?: string; before?: string; nextBefore?: string | null };
-let failedRead: { path: string; status: number } | undefined;
-const post = z.looseObject({ action: z.string() });
-let posts: Array<z.infer<typeof post>>;
-let response: (action: string) => Response;
 let actor: string;
-let requests: string[];
+let view: typeof initial & { endpoint: string; mcp: string; nextBefore?: number };
+let calls: string[];
+
+const envelope = z.object({
+  input: z.looseObject({ action: z.string() }),
+  plan: z.string().optional(),
+  secret: z.string().optional(),
+});
+
+let submitted: Array<z.infer<typeof envelope>>;
+let previews: Array<z.infer<typeof envelope>>;
+let override: ((request: Request) => Response | undefined) | undefined;
+
+let modifyPreview:
+  | Partial<{
+      actorId: string;
+      version: number;
+      input: { action: string; source?: unknown };
+      expiresAt: number;
+      needsSecret: boolean;
+      inboxId: string;
+    }>
+  | undefined;
+
+let modifyReceipt:
+  | Partial<{
+      orgId: string;
+      version: number;
+      operationId: string;
+      action: string;
+      inboxId: string;
+    }>
+  | undefined;
+
+let postStatus: number | undefined;
+let lastSignatureValid: boolean;
+
+const response = <T>(data: T, status = 200) =>
+  Response.json({ ...data, additional: hidden }, { status });
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "beachside-inbox-"));
   role = "owner";
   actor = user.id;
-  view = structuredClone(initial);
-  posts = [];
-  requests = [];
-  failedRead = undefined;
-  response = (action) =>
-    Response.json(
-      { orgId: org.id, inbox: id, action, operationId, raw: hidden },
-      { status: action === "create" ? 201 : 200 },
-    );
+  calls = [];
+  submitted = [];
+  previews = [];
+  override = undefined;
+  modifyPreview = undefined;
+  modifyReceipt = undefined;
+  postStatus = undefined;
+  lastSignatureValid = false;
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
-      const url = new URL(request.url);
-      requests.push(`${request.method} ${url.pathname}${url.search}`);
+    async fetch(req) {
+      const url = new URL(req.url);
+      const p = url.pathname;
+      calls.push(req.method + " " + p + url.search);
+      const replace = override?.(req);
 
-      if (request.headers.get("authorization") !== "Bearer " + token)
-        return new Response(null, { status: 401 });
+      if (replace) return replace;
+      const auth = req.headers.get("authorization");
 
-      if (request.method === "GET" && failedRead?.path === url.pathname)
-        return new Response(null, { status: failedRead.status });
+      if (p.startsWith("/api/inboxes/")) {
+        if (auth !== "Bearer " + reader) return new Response(null, { status: 401 });
 
-      if (url.pathname === "/api/me")
-        return Response.json({ user: { ...user, id: actor }, orgs: [{ ...org, role }] });
+        const input = z
+          .object({
+            lease: z.string().optional(),
+            maxEvents: z.int().optional(),
+            acceptGap: z.boolean().optional(),
+          })
+          .parse(await req.json());
 
-      if (url.pathname !== path) return new Response(null, { status: 404 });
+        if (p === "/api/inboxes/" + inboxId + "/claim" && input.maxEvents === 1)
+          return response(batch);
 
-      if (request.method === "GET") return Response.json(view);
-      const body = post.parse(await request.json());
-      posts.push(body);
+        if (p === "/api/inboxes/" + inboxId + "/ack" && input.lease === lease && input.acceptGap)
+          return new Response(null, {
+            status: 204,
+            headers: { "Inbox-Id": inboxId, "Inbox-Lease": lease },
+          });
 
-      return response(body.action);
+        return new Response(null, { status: 409 });
+      }
+
+      if (p === route) {
+        const t = req.headers.get("x-beachside-timestamp");
+        const id = req.headers.get("idempotency-key");
+        const body = await req.text();
+        lastSignatureValid =
+          auth === null &&
+          body === '{"build":1}' &&
+          req.headers.get("x-beachside-signature") ===
+            "sha256=" +
+              createHmac("sha256", key)
+                .update(t + "." + id + "." + body)
+                .digest("hex");
+
+        return response({ eventId, duplicate: false, expiresAt: 123456 }, 202);
+      }
+
+      if (auth !== "Bearer " + token) return new Response(null, { status: 401 });
+
+      if (p === "/api/me")
+        return response({ user: { ...user, id: actor }, orgs: [{ ...org, role }] });
+
+      if (p === root)
+        return response({
+          orgId: org.id,
+          plan: "free",
+          limits,
+          usage,
+          inboxes: [
+            {
+              inboxId,
+              name,
+              state: "active",
+              updatedAt: time,
+              usage: { inboxId, accepted: 120, updatedAt: time },
+            },
+          ],
+        });
+
+      if (p !== path) return new Response(null, { status: 404 });
+
+      if (req.method === "GET") {
+        if (url.searchParams.has("event"))
+          return response({ ...event, data: role === "owner" ? event.data : undefined });
+
+        if (role === "developer")
+          return response({
+            ...view,
+            endpoint: undefined,
+            source: undefined,
+            readers: undefined,
+            destinations: undefined,
+          });
+
+        return response(view);
+      }
+
+      const post = envelope.parse(await req.json());
+      const action = post.input.action;
+      const version = action === "create" ? 0 : view.version;
+
+      if (!post.plan) {
+        previews.push(post);
+        const operationId = crypto.randomUUID();
+        const expiresAt = Date.now() + 600000;
+
+        const result = {
+          orgId: org.id,
+          actorId: actor,
+          inboxId: action === "create" ? null : inboxId,
+          name,
+          version,
+          operationId,
+          expiresAt,
+          plan: [operationId, expiresAt, "s".repeat(43)].join("."),
+          planName: "free",
+          input: post.input,
+          limits,
+          needsSecret: ["create", "rotate", "connect", "grant"].includes(action),
+        };
+
+        Object.assign(result, modifyPreview);
+
+        return response(result);
+      }
+
+      submitted.push(post);
+
+      const ack = {
+        orgId: org.id,
+        inboxId,
+        name,
+        action,
+        version: version + 1,
+        operationId: post.plan.split(".")[0],
+        target: action === "connect" ? subscription : undefined,
+      };
+
+      Object.assign(ack, modifyReceipt);
+
+      return response(ack, postStatus ?? (action === "create" ? 201 : 200));
     },
   });
+  view = {
+    ...structuredClone(initial),
+    endpoint: server.url.origin + route,
+    mcp: server.url.origin + "/api/inboxes/" + inboxId + "/mcp",
+  };
   await writeFile(
     join(dir, "beachside.json"),
     JSON.stringify({ cloud: { url: server.url.origin, token, org: org.id } }),
@@ -122,12 +343,15 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function invoke(
-  action: string,
-  flags: string[] = [],
-  env: Record<string, string | undefined> = {},
-) {
-  const result = await runCli(["inbox", action, "sentry", ...flags], {
+type Options = {
+  stdin?: string;
+  stdinTerminal?: boolean;
+  env?: Record<string, string | undefined>;
+  human?: boolean;
+};
+
+async function invoke(args: string[], options: Options = {}) {
+  const result = await runCli(["inbox", ...args, ...(options.human ? [] : ["--json"])], {
     cwd: dir,
     env: {
       HOME: dir,
@@ -135,299 +359,605 @@ async function invoke(
       BEACHSIDE_CLOUD_URL: server.url.origin,
       NO_PROXY: "127.0.0.1",
       BEACHSIDE_TELEMETRY: "0",
-      ...env,
+      ...options.env,
     },
+    stdin: options.stdin,
+    stdinTerminal: options.stdinTerminal,
   });
 
-  for (const value of [hidden, user.email, token])
-    expect(result.stdout + result.stderr).not.toContain(value);
+  for (const secret of [hidden, user.email, token, key, reader, hookKey])
+    expect(result.stdout + result.stderr).not.toContain(secret);
 
   return result;
 }
 
-async function cli(
-  action: string,
-  flags: string[] = [],
-  env: Record<string, string | undefined> = {},
-) {
-  const result = await invoke(action, [...flags, "--json"], env);
+async function cli(args: string[], options?: Options) {
+  const result = await invoke(args, options);
 
   return { ...JSON.parse(result.stdout), exit: result.code };
 }
 
-test("inspection scopes the receipt and reports unknown investigation outcome separately", async () => {
+async function preview(args: string[], options?: Options) {
+  const result = await cli(args, options);
+  expect(result.exit).toBe(0);
+
+  return z.string().parse(result.data.planId);
+}
+
+const confirm = (args: string[], plan: string, secret = false) => [
+  ...args,
+  "--apply",
+  plan,
+  ...(secret ? ["--secret-stdin"] : []),
+];
+
+const create = [
+  "create",
+  name,
+  "--source",
+  "custom",
+  "--event-name",
+  "build.failed",
+  "--field",
+  "build:integer",
+];
+
+const connect = ["connect", name, "--label", "dispatch", "--url-env", "CALLBACK"];
+const callback = { env: { CALLBACK: privateUrl } };
+
+test("organization storage is opt-in and cannot present partial readings as a full total", async () => {
+  const totals = { retained: 7000, bytes: 500000, physicalBytes: 1000000 };
+
+  const sample = {
+    inboxId,
+    ...totals,
+    warning: { limit: "events", threshold: "70%" },
+    extra: hidden,
+  };
+
+  const report = { checkedAt: 1, active: 1, totals, samples: [sample] };
+
+  type Snapshot = Omit<typeof report, "totals"> & { totals: typeof totals | null };
+
+  let storage: Snapshot | undefined = report;
+  const row = { inboxId, name, state: "active", updatedAt: time, usage: null };
+  override = (req) => {
+    const url = new URL(req.url);
+
+    if (url.pathname === root && url.search === "?storage=1")
+      return response({ orgId: org.id, plan: "free", limits, usage, storage, inboxes: [row] });
+
+    return undefined;
+  };
+
+  const ordinary = await cli(["list"]);
+  expect(ordinary.data).not.toHaveProperty("storage");
+  expect(calls).not.toContain("GET " + root + "?storage=1");
   role = "developer";
-  const result = await cli("inspect", ["--event", event.id]);
-  expect(result.data).toMatchObject({
-    org: org.slug,
-    inbox: id,
-    events: [{ id: event.id, outcome: "unknown", delivery: "accepted", attempts: [{ http: 202 }] }],
+  const args = ["list", "--storage"];
+  const full = await cli(args);
+  expect(full.data.storage).toMatchObject({
+    totals,
+    samples: [{ inboxId, warning: sample.warning }],
   });
-  expect(requests).toEqual(["GET /api/me", `GET ${path}?event=${event.id}`]);
-  expect((await cli("inspect", ["--event", "b".repeat(64)])).error.code).toBe("UNAVAILABLE");
-  view.orgId = "elsewhere";
-  expect((await cli("inspect")).error.code).toBe("UNAVAILABLE");
-});
+  expect(calls.at(-1)).toBe("GET " + root + "?storage=1");
+  const human = await invoke(args, { human: true });
+  expect(human.stdout).toContain("events at or above 70%");
+  expect(human.stdout).toContain("1000000 bytes on disk");
+  storage = { ...report, totals: null, samples: [] };
+  const partial = await invoke(args, { human: true });
+  expect(partial.stdout).toContain("0/1 active inboxes reported");
+  expect(partial.stdout).toContain("total unavailable");
+  expect(partial.stdout).toContain("storage unavailable");
 
-test("follow the returned page cursor and reject stale, repeated or ambiguous pages", async () => {
-  view.nextBefore = event.id;
-  const first = await cli("inspect");
-  expect(first.data.nextBefore).toBe(event.id);
-  const flags = ["--before", first.data.nextBefore];
-  expect((await cli("inspect", flags)).error.code).toBe("UNAVAILABLE");
-  view.before = event.id;
-  expect((await cli("inspect", flags)).error.code).toBe("UNAVAILABLE");
-  view.events[0]!.id = "e".repeat(64);
-  expect((await cli("inspect", flags)).error.code).toBe("UNAVAILABLE");
-  view.nextBefore = null;
-  expect((await cli("inspect", flags)).data.events[0].id).toBe("e".repeat(64));
-  expect(requests.at(-1)).toBe(`GET ${path}?before=${event.id}`);
-  const count = requests.length;
-  expect((await cli("inspect", [...flags, "--event", event.id])).error.code).toBe("USAGE");
-  expect((await cli("inspect", ["--before", "invalid"])).error.code).toBe("USAGE");
-  expect((await cli("remove", flags)).error.code).toBe("USAGE");
-  expect(requests).toHaveLength(count);
-});
-
-test("only the exact Cloud hook and an approved pilot receiver can be shown", async () => {
-  const hook = `/api/hooks/sentry/${crypto.randomUUID()}`;
-  view.endpoint = server.url.origin + hook;
-  expect((await cli("inspect")).data.endpoint).toBe(view.endpoint);
-
-  for (const endpoint of [
-    "https://foreign.example" + hook,
-    server.url.origin + "/other" + hook,
-    server.url.origin + hook + "?secret=" + hidden,
-    server.url.origin + "/api/hooks/sentry/" + "-".repeat(36),
+  for (const invalid of [
+    undefined,
+    { ...report, active: 2 },
+    { ...report, totals: null },
+    { ...report, totals: { ...totals, bytes: 0 } },
+    { ...report, samples: [] },
+    { ...report, samples: [sample, sample] },
+    { ...report, samples: [{ ...sample, inboxId: crypto.randomUUID() }] },
   ]) {
-    view.endpoint = endpoint;
-    expect((await cli("inspect")).error.code).toBe("UNAVAILABLE");
+    storage = invalid;
+    expect((await cli(args)).error.code).toBe("UNAVAILABLE");
   }
-
-  delete view.endpoint;
-  view.targets[0]!.url = "https://unknown.example/events";
-  const invalid = await cli("redirect", ["--destination", target.name]);
-  expect(invalid.error).toMatchObject({
-    code: "UNAVAILABLE",
-    message: expect.stringContaining("boxd"),
-  });
-  expect(posts).toHaveLength(0);
 });
 
-test("a rate limit or unavailable read rejects before any effect and exits 7", async () => {
-  for (const route of ["/api/me", path]) {
-    for (const status of [429, 503, 408]) {
-      failedRead = { path: route, status };
-      const result = await cli("inspect");
-      expect(result).toMatchObject({
-        exit: 7,
-        error: {
-          code: status === 429 ? "RATE_LIMIT" : "UNAVAILABLE",
-          outcome: "rejected",
-          retryable: true,
-        },
+test("list and inspect expose scoped usage, MCP subscription details and redacted receipts", async () => {
+  const summary = await cli(["list"]);
+  expect(summary.data).toMatchObject({
+    org: org.slug,
+    usage: { spike: true, outstanding: 8 },
+    inboxes: [{ inboxId, name }],
+  });
+  const owner = await cli(["inspect", name]);
+  expect(owner.data).toMatchObject({
+    endpoint: view.endpoint,
+    mcp: view.mcp,
+    subscription: { name: "build.failed", arguments: { inboxId } },
+  });
+  const text = await invoke(["inspect", name], { human: true });
+  expect(text.stdout).toContain(subscription);
+  expect(text.stdout).toContain(view.mcp);
+  const args = ["inspect", name, "--event", eventId];
+  const result = await cli(args);
+  expect(result.data).toMatchObject({ outcome: "unknown", deliveries: [{ state: "delivered" }] });
+  expect(result.data).not.toHaveProperty("data");
+  expect(result.data.attempts[0].status).toBe(200);
+  expect((await cli([...args, "--attempt-before", "2"])).error.code).toBe("UNAVAILABLE");
+  expect((await cli([...args, "--attempt-before", "3"])).ok).toBe(true);
+  expect(calls.at(-1)).toContain("&attemptBefore=3");
+  const explicit = await invoke([...args, "--data", "--json"], { human: true });
+  expect(JSON.parse(explicit.stdout).data.data).toEqual({ build: 45 });
+  expect((await invoke([...args, "--data"], { human: true })).code).not.toBe(0);
+  role = "developer";
+  expect((await cli(args)).data).not.toHaveProperty("data");
+  expect((await cli([...args, "--data"])).error.code).toBe("FORBIDDEN");
+  expect((await cli(["inspect", name])).data).not.toHaveProperty("endpoint");
+  expect((await cli(create)).error.code).toBe("FORBIDDEN");
+  role = "viewer";
+  expect((await cli(["list"])).error.code).toBe("FORBIDDEN");
+  expect(previews).toHaveLength(0);
+});
+
+test("activity verifies inbox identity, separates missing data from failed reporting and checks UTC ranges", async () => {
+  const asOf = Date.UTC(2026, 11, 16, 12);
+
+  const point = {
+    bucket: asOf / 1000 - 3600,
+    latest: asOf / 1000 - 300,
+    accepted: 9,
+    accepted_bytes: 1024,
+    polled: 11,
+    streamed: 3,
+    claimed: 0,
+    duplicates: 2,
+    callbacks: 4,
+    retries: 1,
+    failures: 1,
+    under_1s: 2,
+    under_5s: 1,
+    slower: 1,
+    body: hidden,
+  };
+
+  const args = ["activity", name];
+  const base = { orgId: org.id, inboxId, name, asOf, days: 1, status: "ready", points: [point] };
+  let data = base;
+  override = (req) =>
+    new URL(req.url).pathname === path + "/metrics" ? response(data) : undefined;
+  role = "developer";
+  expect((await cli(args)).data).toMatchObject({
+    org: org.slug,
+    days: 1,
+    status: "ready",
+    points: [{ accepted: 9, polled: 11 }],
+  });
+  expect(calls.at(-1)).toBe("GET " + path + "/metrics?days=1");
+  const human = await invoke(args, { human: true });
+  expect(human.stdout).toContain("9 accepted");
+  expect(human.stdout).toContain("4 results · retries 1 · failed 1");
+
+  for (const days of [7, 30]) {
+    for (const status of ["ready", "disabled", "unavailable"]) {
+      data = { ...base, days, status, points: [] };
+      expect((await cli([...args, "--days", String(days)])).data).toMatchObject({
+        days,
+        status,
+        points: [],
       });
+      expect(calls.at(-1)).toBe("GET " + path + "/metrics?days=" + days);
     }
   }
 
-  expect(posts).toHaveLength(0);
+  for (const invalid of [
+    { orgId: "another" },
+    { inboxId: crypto.randomUUID() },
+    { name: "other" },
+    { days: 7 },
+    { status: "disabled" },
+    { points: [point, point] },
+    { points: [{ ...point, failures: 10 }] },
+    { points: [{ ...point, latest: asOf / 1000 }] },
+  ]) {
+    data = { ...base, ...invalid };
+    expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  }
+
+  role = "viewer";
+  expect((await cli(args)).error.code).toBe("FORBIDDEN");
+  expect(submitted).toEqual([]);
 });
 
-test("an owner preview is bound to the person, version and exact staged receiver", async () => {
-  const args = ["--destination", "v2", "--if-revision", "1"];
-  const plan = (await cli("redirect", args)).data;
-  expect(plan).toMatchObject({ org: org.slug, target, version: 4, revision: 1 });
-  const apply = [...args, "--apply", plan.planId];
-  view.version++;
-  expect((await cli("redirect", apply)).error.code).toBe("CONFLICT");
-  view.version--;
-  actor = "other-owner";
-  expect((await cli("redirect", apply)).error.code).toBe("CONFLICT");
-  actor = user.id;
-  view.targets[0]!.targetId = "f".repeat(64);
-  expect((await cli("redirect", apply)).error.code).toBe("CONFLICT");
-  expect(posts).toHaveLength(0);
-  view = structuredClone(initial);
-  expect((await cli("redirect", apply)).data.operationId).toBe(operationId);
-  expect(posts).toEqual([
-    {
-      action: "redirect",
-      inbox: id,
-      version: 4,
-      ifRevision: 1,
-      destination: "v2",
-      targetId: target.targetId,
-    },
+test("inspect accepts server-issued UUIDv7 values with matching inbox identity and route", async () => {
+  const next = "018f72f3-783e-7101-986d-20d24700f112";
+  const endpoint = view.endpoint.slice(0, -36) + "018f72f3-783e-7101-986d-20d24700f113";
+  const mcp = view.mcp.replace(inboxId, next);
+  override = (req) =>
+    new URL(req.url).pathname === path
+      ? response({ ...view, inboxId: next, mcp, endpoint })
+      : undefined;
+  expect((await cli(["inspect", name])).data).toMatchObject({ inboxId: next, mcp, endpoint });
+});
+
+test("inspect rejects duplicate reader IDs, control characters and invalid date ranges", async () => {
+  for (const patch of [
+    { readers: [initial.readers[0], { ...initial.readers[0], label: "agent-two" }] },
+    { readers: [initial.readers[0], { ...initial.readers[0], id: crypto.randomUUID() }] },
+    { readers: [{ ...initial.readers[0], label: "agent\nline" }] },
+    { events: [{ ...receipt, acceptedAt: Number.MAX_SAFE_INTEGER }] },
+  ]) {
+    override = (req) =>
+      new URL(req.url).pathname === path ? response({ ...view, ...patch }) : undefined;
+    expect((await cli(["inspect", name])).error.code).toBe("UNAVAILABLE");
+  }
+});
+
+test("reject mismatched scope, repeated pages, unexpected credentials and off-origin URLs", async () => {
+  const inspect = ["inspect", name];
+  expect((await cli([...inspect, "--before", "8"])).ok).toBe(true);
+  expect((await cli([...inspect, "--before", "7"])).error.code).toBe("UNAVAILABLE");
+  expect((await cli([...inspect, "--event", "0".repeat(26)])).error.code).toBe("UNAVAILABLE");
+
+  for (const change of [
+    { nextBefore: 6 },
+    { orgId: "wrong" },
+    { name: "wrong" },
+    { inboxId: crypto.randomUUID() },
+    { endpoint: "https://foreign.example" + route },
+    { endpoint: view.endpoint + "?q=" + hidden },
+    { endpoint: view.endpoint.slice(0, -36) + "018f72f3-783e-7101-086d-20d24700f112" },
+    { endpoint: view.endpoint + "/extra" },
+    { mcp: view.mcp + "#extra" },
+  ]) {
+    const original = view;
+    view = { ...view, ...change };
+    expect((await cli(inspect)).error.code).toBe("UNAVAILABLE");
+    view = original;
+  }
+
+  role = "developer";
+  override = (req) => (new URL(req.url).pathname === path ? response(view) : undefined);
+  expect((await cli(inspect)).error.code).toBe("UNAVAILABLE");
+});
+
+test("inspect distinguishes declined requests from queued deliveries and strips private extras", async () => {
+  const request = { reason: "intake", requests: 3, firstAt: 1, lastAt: 4, key: hidden };
+  const report = { ...view, stats: { ...view.stats, pending: 14 }, refusals: [request] };
+  override = (req) => (new URL(req.url).pathname === path ? response(report) : undefined);
+  const args = ["inspect", name];
+  expect((await cli(args)).data).toMatchObject({
+    stats: { pending: 14 },
+    refusals: [{ reason: "intake", requests: 3 }],
+  });
+  const human = await invoke(args, { human: true });
+  expect(human.stdout).toContain("Queued deliveries · 14");
+  expect(human.stdout).toContain("five-minute groups active in the last 24 hours");
+  expect(human.stdout).toContain("intake  3  1970-01-01T00:00:00.001Z");
+  request.firstAt = 9;
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+});
+
+test("inspection never echoes upstream diagnostics and still returns the receiver", async () => {
+  const destination = initial.destinations[0];
+
+  if (!destination) throw new Error("fixture");
+  const lastError = hidden.repeat(20);
+  const destinations = [{ ...destination, status: { ...destination.status, lastError } }];
+  override = (req) =>
+    new URL(req.url).pathname === path ? response({ ...view, destinations }) : undefined;
+  expect((await cli(["inspect", name])).data.destinations).toMatchObject([
+    { id: subscription, status: { lastError: "unknown" } },
   ]);
 });
 
-test("resume binds the active receiver and stops before writing if it changes or disappears", async () => {
-  const plan = (await cli("resume")).data;
-  expect(plan.activeTarget).toEqual(active);
-  const apply = ["--apply", plan.planId];
-  view.targets[1]!.targetId = "f".repeat(64);
-  expect((await cli("resume", apply)).error.code).toBe("CONFLICT");
-  view.targets[1]!.revision++;
-  expect((await cli("resume")).error.code).toBe("CONFLICT");
-  view.targets = [];
-  expect((await cli("resume", apply)).error.code).toBe("CONFLICT");
-  expect((await cli("resume")).error.code).toBe("CONFLICT");
-  expect(posts).toHaveLength(0);
-  expect((await cli("remove")).data.action).toBe("remove");
-});
+test("personal credentials alone can manage inboxes", async () => {
+  for (const env of [{ BEACHSIDE_TOKEN: "machine" }, { GITHUB_ACTIONS: "true" }])
+    expect((await cli(["inspect", name], { env })).error.code).toBe("FORBIDDEN");
 
-test("human inspection, preview and confirmation identify the receiver and the next page", async () => {
-  view.endpoint = server.url.origin + "/api/hooks/sentry/" + crypto.randomUUID();
-  view.nextBefore = event.id;
-  const inspected = await invoke("inspect");
-  expect(inspected.stdout).toContain("Destination v1");
-  expect(inspected.stdout).toContain(view.endpoint);
-  expect(inspected.stdout).toContain("--before " + event.id);
-  view.nextBefore = null;
-  const plan = await invoke("resume");
-  expect(plan.stdout).toContain("Destination v1");
-  expect(plan.stdout).toContain(active.url);
-  const planId = /--apply ([a-f0-9]{64})/.exec(plan.stdout)?.[1];
-  expect(planId).toBeDefined();
-  const confirmation = await invoke("resume", ["--apply", planId!]);
-  expect(confirmation.code).toBe(0);
-  expect(confirmation.stdout).toContain(operationId);
-  view.state = "running";
-
-  for (const action of ["pause", "replay", "remove"]) {
-    const result = await invoke(action, action === "replay" ? ["--event", event.id] : []);
-    expect(result.stdout).toContain("Destination v1");
-    expect(result.stdout).toContain(active.url);
-  }
-
-  expect(posts).toHaveLength(1);
-});
-
-test("stored machine credentials never reach the personal-session API", async () => {
-  for (const prefix of ["bst_", "bsw_", "bsi_"]) {
+  for (const prefix of ["bst_", "bsw_", "bsi_", "bci_"]) {
     await writeFile(
       join(dir, "beachside.json"),
-      JSON.stringify({ cloud: { url: server.url.origin, token: prefix + hidden, org: org.id } }),
+      JSON.stringify({ cloud: { url: server.url.origin, org: org.id, token: prefix + hidden } }),
     );
-    expect((await cli("inspect")).error.code).toBe("FORBIDDEN");
+    expect((await cli(["list"])).error.code).toBe("FORBIDDEN");
   }
 
-  expect(requests).toHaveLength(0);
+  expect(calls).toHaveLength(0);
 });
 
-test("a refused proof differs from a lost connection after submitting a resume", async () => {
-  const { planId } = (await cli("resume")).data;
-  const flags = ["--apply", planId];
-  response = () => new Response(null, { status: 422 });
-  expect(await cli("resume", flags)).toMatchObject({
-    exit: 9,
-    error: { code: "SETUP_FAILED", outcome: "rejected", retryable: false },
-  });
-  response = () => {
-    void server.stop(true);
-
-    return Response.json({ orgId: org.id, inbox: id, action: "resume", operationId });
-  };
-
-  expect(await cli("resume", flags)).toMatchObject({
-    exit: 6,
-    error: { code: "OUTCOME_UNKNOWN", outcome: "unknown", retryable: false },
-  });
-  expect(posts).toHaveLength(2);
+test("invalid commands refuse before contact, including secrets on the preview path", async () => {
+  for (const args of [
+    [...create, "--field", "build:string"], // The first field already declares build as an integer.
+    [...create, "--field", "branch:text"],
+    [...create, "--field", "constructor:string"],
+    [...create, "--secret-stdin"],
+    ["inspect", name, "--event", eventId, "--before", "1"],
+    ["grant", name, "--webhook"],
+    ["ack", inboxId],
+    ["claim", inboxId, "--max-events", "51"],
+    ["rotate", name, "--apply", "wrong"],
+    ["list", name],
+    ["list", "--days", "7"],
+    ["inspect", name, "--storage"],
+    ["activity", name, "--days", "2"],
+    ["activity", name, "--days", "07"],
+    ["activity", name, "--apply", "bad"],
+    ["activity", name, "--event", eventId],
+    ["connect", name, "--label", "out", "--url", privateUrl],
+    ["inspect", name, "--apply", "abc"],
+    ["pause", name, "--target", subscription],
+  ])
+    expect((await cli(args)).error.code).toBe("USAGE");
+  expect(calls).toHaveLength(0);
 });
 
-test("mutations require a personal owner session and a current plan", async () => {
-  for (const env of [{ BEACHSIDE_TOKEN: "machine" }, { GITHUB_ACTIONS: "true" }]) {
-    expect((await cli("inspect", [], env)).error.code).toBe("FORBIDDEN");
+test("connect keeps custom ports and refuses local and Beachside destinations before preview", async () => {
+  for (const host of [
+    "localhost:8443",
+    "127.0.0.1",
+    "[::1]",
+    "example.org:0",
+    "example.org:65536",
+    "beachsidecompute.com",
+    "Cloud.BeachsideCompute.com:9443",
+    "beachside.run",
+    "v.beachside.run",
+    "tenant.beachside.sh",
+  ]) {
+    const result = await cli(connect, { env: { CALLBACK: "https://" + host + "/events" } });
+    expect(result.error.code).toBe("USAGE");
   }
 
-  expect(requests).toHaveLength(0);
-  role = "viewer";
-  expect((await cli("inspect")).error.code).toBe("FORBIDDEN");
-  role = "developer";
-  expect((await cli("remove")).error.code).toBe("FORBIDDEN");
-  role = "owner";
-  expect((await cli("remove", ["--if-revision", "0"])).error.code).toBe("CONFLICT");
-  expect((await cli("redirect", ["--destination", "https://example.test"])).error.code).toBe(
-    "USAGE",
+  expect(calls).toHaveLength(0);
+  const url = "https://beachside-3000.new.boxd.sh:8080/events?code=" + hidden;
+  const env = { CALLBACK: url };
+  const result = await cli(connect, { env });
+  expect(result.data.settings.host).toBe("beachside-3000.new.boxd.sh:8080");
+  expect((await cli(confirm(connect, result.data.planId, true), { env, stdin: hookKey })).ok).toBe(
+    true,
   );
-  expect((await cli("replay")).error.code).toBe("USAGE");
-  expect((await cli("inspect", ["--apply", "a".repeat(64)])).error.code).toBe("USAGE");
-  expect(posts).toHaveLength(0);
+  expect(submitted[0]?.input).toMatchObject({ url });
 });
 
-test("create, pause, resume and removal send only the reviewed command", async () => {
-  for (const [action, state] of [
-    ["create", "unconfigured"],
-    ["pause", "running"],
-    ["resume", "paused"],
-    ["remove", "paused"],
-  ] as const) {
-    view.state = state;
-    const { planId } = (await cli(action)).data;
-    expect((await cli(action, ["--apply", planId])).data).toMatchObject({
-      operationId,
-      inbox: id,
-      action,
-    });
+test("callback URLs from the environment are redacted before and after URL normalization", async () => {
+  const supplied = "https://Agent.Example.com:443/events?key=" + crypto.randomUUID();
+  await preview(connect, { env: { CALLBACK: supplied } });
+
+  for (const value of [supplied, new URL(supplied).href]) {
+    expect(redact(value)).toBe("[redacted]");
+    expect(redact(encodeURIComponent(value))).toBe("[redacted]");
+  }
+});
+
+test("a preview can reorder custom fields but cannot change their types", async () => {
+  const args = [...create, "--field", "passed:boolean"];
+  const fields = { passed: "boolean", build: "integer" };
+  modifyPreview = {
+    input: {
+      action: "create",
+      source: { kind: "custom", auth: "hmac", name: "build.failed", fields },
+    },
+  };
+  await preview(args);
+  fields.passed = "string";
+  expect((await cli(args)).error.code).toBe("UNAVAILABLE");
+  expect(submitted).toHaveLength(0);
+});
+
+test("creation previews preserve selected fields and accept one piped credential on apply", async () => {
+  const plan = await preview(create);
+  expect(previews[0]).not.toHaveProperty("secret");
+  expect(submitted).toHaveLength(0);
+  const args = confirm(create, plan, true);
+  expect((await cli(args, { stdin: key, stdinTerminal: true })).error.code).toBe("USAGE");
+  expect((await cli(args, { stdin: key + "\n" + key })).error.code).toBe("USAGE");
+  expect((await cli(confirm(create, plan))).error.code).toBe("USAGE");
+  expect(
+    (await cli(confirm([...create, "--field", "ok:boolean"], plan, true), { stdin: key })).error
+      .code,
+  ).toBe("CONFLICT");
+  expect(submitted).toHaveLength(0);
+  const saved = await cli(args, { stdin: key + "\r\n" });
+  expect(saved.data).toMatchObject({ name, inboxId, action: "create", version: 1 });
+  expect(submitted).toHaveLength(1);
+  expect(submitted[0]?.secret === key).toBe(true);
+  expect(submitted[0]?.input).toMatchObject({
+    action: "create",
+    source: { kind: "custom", fields: { build: "integer" }, auth: "hmac" },
+  });
+});
+
+test("reject a malformed grant before sending it and allow a saved token for the reviewed plan", async () => {
+  const args = ["grant", name, "--label", "observer"];
+  const apply = confirm(args, await preview(args), true);
+  expect((await cli(apply, { stdin: key })).error.code).toBe("USAGE");
+  expect(submitted).toHaveLength(0);
+  expect((await cli(apply, { stdin: reader })).data).toMatchObject({ action: "grant" });
+  expect(submitted[0]?.secret === reader).toBe(true);
+});
+
+test("GitHub, Sentry, reader grants and rotation keep secrets off the preview request", async () => {
+  const cases = [
+    {
+      args: [
+        "create",
+        name,
+        "--source",
+        "github",
+        "--repository-id",
+        "45",
+        "--github-event",
+        "issues",
+      ],
+      secret: key,
+    },
+    {
+      args: [
+        "create",
+        name,
+        "--source",
+        "sentry",
+        "--installation",
+        crypto.randomUUID(),
+        "--project",
+        "4",
+        "--repository-id",
+        "6",
+      ],
+      secret: key,
+    },
+    { args: ["grant", name, "--label", "worker", "--webhook"], secret: reader },
+    { args: ["rotate", name], secret: key },
+  ];
+
+  for (const { args, secret } of cases) {
+    const apply = confirm(args, await preview(args), true);
+
+    if (args[0] === "grant") expect((await cli(apply, { stdin: key })).error.code).toBe("USAGE");
+    expect((await cli(apply, { stdin: secret })).ok).toBe(true);
   }
 
-  expect(posts).toEqual([
-    { action: "create", inbox: id },
-    ...["pause", "resume", "remove"].map((action) => ({
-      action,
-      inbox: id,
-      version: 4,
-      ifRevision: 1,
-    })),
-  ]);
+  expect(previews.every((row) => !row.secret)).toBe(true);
+  expect(submitted.map((row) => row.input.action)).toEqual(["create", "create", "grant", "rotate"]);
+  expect(submitted[2]?.input.webhook).toBe(true);
 });
 
-test("replay never auto-retries a changed or uncertain receipt", async () => {
-  view.state = "running";
-  const args = ["--event", event.id];
-  const { planId } = (await cli("replay", args)).data;
-  const apply = [...args, "--apply", planId];
-  view.events[0]!.replays = 3;
-  expect((await cli("replay", apply)).error.code).toBe("CONFLICT");
-  view.events[0]!.replays = 0;
-  expect(posts).toHaveLength(0);
+test("reject a different actor, version, address or destination before attaching a signing key", async () => {
+  const result = await cli(connect, callback);
+  expect(result.data.settings).toMatchObject({ host: "agent.example.com", label: "dispatch" });
+  const args = confirm(connect, result.data.planId, true);
+  const options = { ...callback, stdin: hookKey };
+  expect((await cli(args, { ...options, env: { CALLBACK: privateUrl + "2" } })).error.code).toBe(
+    "CONFLICT",
+  );
+  actor = "other";
+  expect((await cli(args, options)).error.code).toBe("CONFLICT");
+  actor = user.id;
+  view.version++;
+  expect((await cli(args, options)).error.code).toBe("CONFLICT");
+  view.version--;
+  view.destinations[0]!.host = "renamed.example.com";
+  expect((await cli(args, options)).error.code).toBe("CONFLICT");
+  view.destinations[0]!.host = "agent.example.com:9443";
+  expect((await cli(args, { ...callback, stdin: key })).error.code).toBe("USAGE");
+  expect(submitted).toHaveLength(0);
+  expect((await cli(args, options)).data.target).toBe(subscription);
+  expect(submitted).toHaveLength(1);
+});
+
+test("reject unbound, expired and altered previews", async () => {
+  for (const overrides of [
+    { actorId: "someone-else" },
+    { version: 25 },
+    { input: { action: "pause" } },
+    { expiresAt: 5 },
+    { needsSecret: true },
+    { inboxId: crypto.randomUUID() },
+  ]) {
+    modifyPreview = overrides;
+    expect((await cli(["resume", name])).error.code).toBe("UNAVAILABLE");
+  }
+
+  expect(submitted).toHaveLength(0);
+});
+
+test("every owner change submits only the exact reviewed operation", async () => {
+  for (const args of [
+    ["pause", name],
+    ["resume", name],
+    ["replay", name, "--event", eventId, "--target", subscription],
+    ["disconnect", name, "--target", subscription],
+    ["revoke", name, "--label", "watcher"],
+    ["remove", name],
+  ]) {
+    const plan = await preview(args);
+    const result = await cli(confirm(args, plan));
+    expect(result.data).toMatchObject({ action: args[0], version: 4, inboxId });
+    expect(submitted.at(-1)?.input).toEqual(previews.at(-1)?.input);
+    expect(submitted.at(-1)?.secret).toBeUndefined();
+  }
+
+  expect(submitted).toHaveLength(6);
+});
+
+test("a signed sample uses only the source secret and reuses the preview identity", async () => {
+  const args = ["test", name];
+  const plan = await preview(args);
+  expect(previews).toHaveLength(0);
+  expect((await cli(confirm(args, plan, true), { stdin: key })).data.eventId).toBe(eventId);
+  expect(lastSignatureValid).toBe(true);
+  expect(calls.filter((c) => c.includes(route))).toHaveLength(1);
+});
+
+test("only a known rejection is safe to report as rejected", async () => {
+  const args = ["resume", name];
+  const apply = confirm(args, await preview(args));
 
   for (const [status, code] of [
     [412, "CONFLICT"],
     [429, "RATE_LIMIT"],
-    [403, "FORBIDDEN"],
-    [408, "OUTCOME_UNKNOWN"],
+    [422, "SETUP_FAILED"],
     [503, "OUTCOME_UNKNOWN"],
-    [200, "OUTCOME_UNKNOWN"],
+    [408, "OUTCOME_UNKNOWN"],
   ] as const) {
-    const count = posts.length;
-    response = () =>
-      Response.json(
-        {
-          orgId: org.id,
-          inbox: crypto.randomUUID(),
-          action: "replay",
-          operationId,
-          message: hidden,
-        },
-        { status },
-      );
-    const result = await cli("replay", apply);
-    expect(result.error.code).toBe(code);
-
-    expect(result.error.retryable).toBe(status === 429);
-
-    if (status === 429) expect(result.exit).toBe(7);
-
-    if (code === "OUTCOME_UNKNOWN") expect(result.error.outcome).toBe("unknown");
-    expect(posts).toHaveLength(count + 1);
-    expect(posts.at(-1)).toEqual({
-      action: "replay",
-      event: event.id,
-      inbox: id,
-      ifRevision: 1,
-      version: 4,
-    });
+    postStatus = status;
+    expect((await cli(apply)).error.code).toBe(code);
   }
+
+  postStatus = 200;
+
+  for (const settings of [
+    { version: 3 },
+    { operationId: crypto.randomUUID() },
+    { orgId: "elsewhere" },
+    { action: "remove" },
+    { inboxId: crypto.randomUUID() },
+  ]) {
+    modifyReceipt = settings;
+    const result = await cli(apply);
+    expect(result.error).toMatchObject({ outcome: "unknown", code: "OUTCOME_UNKNOWN" });
+    expect(result.error.message).toContain(apply.at(-1)!.split(".")[0]!);
+  }
+
+  expect(submitted).toHaveLength(10);
+});
+
+test("a redirect never follows the mutation or sends the authentication header to another path", async () => {
+  const args = ["resume", name];
+  const apply = confirm(args, await preview(args));
+  override = (req) =>
+    req.method === "POST" ? Response.redirect(server.url.origin + "/redirect", 307) : undefined;
+  expect((await cli(apply)).error.code).toBe("OUTCOME_UNKNOWN");
+  expect(calls.filter((c) => c.endsWith("/redirect"))).toHaveLength(0);
+  expect(calls.filter((c) => c.startsWith("POST"))).toHaveLength(2);
+});
+
+test("claim and acknowledge use the reader alone and check identity, batch shape and lease", async () => {
+  const env = { BEACHSIDE_INBOX_TOKEN: reader };
+  const args = ["claim", inboxId, "--max-events", "1"];
+  expect((await cli(args)).error.code).toBe("UNAUTHENTICATED");
+  const found = await cli(args, { env });
+  expect(found.data).toMatchObject({ lease, inboxId, events: [{ eventId, data: { build: 45 } }] });
+  const ack = ["ack", inboxId, "--lease", lease];
+  expect((await cli(ack, { env })).error.code).toBe("CONFLICT");
+  expect((await cli([...ack, "--accept-gap"], { env })).data).toMatchObject({
+    acknowledged: true,
+    lease,
+  });
+
+  for (const data of [
+    { ...batch, lease: null },
+    { ...batch, truncated: true },
+    { ...batch, inboxId: crypto.randomUUID() },
+    { ...batch, events: [...batch.events, ...batch.events] },
+  ]) {
+    override = () => response(data);
+    expect((await cli(args, { env })).error.code).toBe("OUTCOME_UNKNOWN");
+  }
+
+  override = () => new Response(null, { status: 204 });
+  expect((await cli(ack, { env })).error.code).toBe("OUTCOME_UNKNOWN");
+  expect(calls.every((c) => c.startsWith("POST /api/inboxes/"))).toBe(true);
 });

@@ -45,6 +45,7 @@ export type Context = {
   stdin: () => AsyncIterable<Uint8Array>;
   /** Whether stdin and stderr are both terminals, so a person may be there to answer questions. */
   terminal?: boolean;
+  stdinTerminal?: boolean;
   /** The command creates beachside.json, so a --config path that doesn't exist yet is fine. */
   createsConfig?: boolean;
 };

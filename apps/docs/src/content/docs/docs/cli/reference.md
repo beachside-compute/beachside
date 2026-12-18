@@ -821,25 +821,51 @@ beachside org use sandcastle
 
 ## inbox
 
-Inspect a Cloud Sentry pilot inbox or preview and apply an owner operation.
+Manage Cloud inboxes and MCP Events readers, inspect receipts and process leased events.
 
 ```sh
-beachside inbox <inspect|create|pause|redirect|resume|replay|remove> sentry [--event <id> | --before <id>] [--destination <name>] [--if-revision <n>] [--apply <plan-id>]
+beachside inbox <list|inspect|activity|create|test|rotate|grant|revoke|connect|disconnect|pause|resume|replay|remove|claim|ack> [name or UUID] [--apply <plan-id>]
 ```
 
-| Flag                   | Description                                            |
-| ---------------------- | ------------------------------------------------------ |
-| `--event <id>`         | Receipt ID for inspection or replay                    |
-| `--before <id>`        | List older receipts using nextBefore from inspection   |
-| `--destination <name>` | Staged receiver to prove while paused                  |
-| `--if-revision <n>`    | Require this destination revision                      |
-| `--apply <plan-id>`    | Apply a reviewed plan if the org and inbox still match |
+| Flag                          | Description                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------- |
+| `--storage`                   | Check storage across active inboxes when listing                                            |
+| `--days <count>`              | Activity over 1 (default), 7 or 30 days                                                     |
+| `--source <kind>`             | Create a custom, github or sentry source                                                    |
+| `--event-name <name>`         | Custom event name such as build.failed                                                      |
+| `--auth <scheme>`             | Custom source authentication, hmac (default) or bearer                                      |
+| `--field <key:type>`          | Required custom field to retain, repeat for each field (string, integer, number or boolean) |
+| `--repository-id <id>`        | GitHub repository ID, also optional with Sentry                                             |
+| `--github-event <event>`      | GitHub event, issues, pull_request or push                                                  |
+| `--project <id>`              | Sentry project ID                                                                           |
+| `--installation <uuid>`       | Sentry integration installation UUID                                                        |
+| `--label <name>`              | Reader or managed destination name                                                          |
+| `--webhook`                   | Allow this reader to register its own HTTPS callbacks                                       |
+| `--url <https-url>`           | Public callback address without credentials or a query                                      |
+| `--url-env <variable>`        | Read the full callback address from this environment variable                               |
+| `--target <id>`               | Destination ID from inspection to disconnect or replay to                                   |
+| `--attempt-before <sequence>` | Inspect older delivery attempts for --event using nextAttemptBefore                         |
+| `--before <sequence>`         | List older receipts using nextBefore from inspection                                        |
+| `--event <id>`                | Receipt ID to inspect or replay                                                             |
+| `--data`                      | Include retained fields in an owner’s JSON receipt inspection                               |
+| `--apply <plan-id>`           | Apply a reviewed plan while the identity and settings still match                           |
+| `--secret-stdin`              | Supply the source secret, reader token or signing key on stdin when applying                |
+| `--max-events <count>`        | Claim at most 1 to 50 events                                                                |
+| `--lease <uuid>`              | Acknowledge this claim after processing the batch                                           |
+| `--accept-gap`                | Confirm reconciliation of a truncated batch when acknowledging it                           |
 
 Examples:
 
 ```sh
-beachside inbox inspect sentry --json
-beachside inbox redirect sentry --destination fixer-v2 --if-revision 1 --json
+beachside inbox list --json
+beachside inbox list --storage --json
+beachside inbox create build-alerts --source custom --event-name build.failed --field build:integer --json
+beachside inbox inspect build-alerts --json
+beachside inbox activity build-alerts --days 7 --json
+beachside inbox grant build-alerts --label investigator --webhook --json
+beachside inbox connect build-alerts --label releases --url https://receiver.example.com/events --json
+beachside inbox claim <inbox-uuid> --max-events 10 --json
+beachside inbox ack <inbox-uuid> --lease <lease-uuid> --json
 ```
 
 ## workflow

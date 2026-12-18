@@ -228,9 +228,26 @@ test("schema rejects extra data, masks unknown codes/providers, and separates re
 });
 
 test("inbox telemetry contains only the allowlisted action and no receipt or receiver", async () => {
-  for (const action of ["inspect", "create", "pause", "redirect", "resume", "replay", "remove"]) {
+  for (const action of [
+    "list",
+    "inspect",
+    "activity",
+    "test",
+    "create",
+    "grant",
+    "revoke",
+    "rotate",
+    "connect",
+    "disconnect",
+    "pause",
+    "resume",
+    "replay",
+    "remove",
+    "claim",
+    "ack",
+  ]) {
     const result = await invoke(
-      ["inbox", action, "sentry", "--destination", "private-target", "--event", "a".repeat(64)],
+      ["inbox", action, "service", "--label", "private-target", "--event", "a".repeat(64)],
       { BEACHSIDE_TOKEN: "local-fixture" },
     );
 

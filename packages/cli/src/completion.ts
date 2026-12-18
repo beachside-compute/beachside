@@ -1,3 +1,4 @@
+import { inboxActions } from "./inbox-flags";
 import { selfHosted } from "./board-local";
 import type { Flags } from "./commands";
 import { usage } from "./output";
@@ -248,6 +249,12 @@ export async function complete(
       };
 
     return none;
+  }
+
+  if (command.name === "inbox") {
+    return positionals.length
+      ? none
+      : { candidates: inboxActions.map((value) => ({ value })), directive: 0 };
   }
 
   if (command.name === "board") {
