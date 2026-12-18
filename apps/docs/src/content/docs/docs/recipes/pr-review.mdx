@@ -1,0 +1,45 @@
+---
+title: Review pull requests with Pi
+description: Copy one GitHub Actions workflow to run Pi in a fresh Freestyle sandbox and post a review on each new team pull request.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import workflow from "../../../../../../../examples/recipes/pi-review.yml?raw";
+
+When a teammate opens a pull request, [Pi](https://pi.dev/) reads the diff, checks the surrounding code and posts a review on GitHub. The workflow uses the open-source Beachside CLI. You don't need a Beachside account or a credential broker.
+
+## Set it up
+
+1. In **Settings → Secrets and variables → Actions**, add `FREESTYLE_API_KEY` and `OPENROUTER_API_KEY` as repository secrets.
+2. Copy [pi-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pi-review.yml) to `.github/workflows/pi-review.yml` and merge it into your default branch. For public repositories, [allow `pull_request_target` for this workflow](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+3. Open a PR against the default branch from the same repository, or mark a draft ready. Look for a review from **github-actions[bot]**.
+
+<details>
+  <summary>View and copy pi-review.yml</summary>
+
+  <Code code={workflow} lang="yaml" title=".github/workflows/pi-review.yml" />
+</details>
+
+## Make it yours
+
+Edit `TASK` in the workflow. For example, ask Pi to check database migrations for locks and tell you which queries could block.
+
+To review new commits too, add `synchronize` to the trigger.
+
+```yaml
+on:
+  pull_request_target:
+    types: [opened, ready_for_review, synchronize]
+```
+
+## What runs where
+
+GitHub Actions uses the workflow from the default branch. Only the [Freestyle](/docs/providers/freestyle/) sandbox checks out the PR commit. Pi uses OpenRouter for the model and runs `gh pr review --comment` to post its findings. Beachside removes the sandbox on success or failure. Freestyle expires it after 15 minutes if the runner disappears.
+
+Use this workflow for trusted teammates. It skips drafts and forks. Pi can run shell commands with the job's GitHub token and your OpenRouter key. The token can read code and write pull requests. Set a spending limit on the model key. Each run uses Actions minutes, sandbox time and model tokens.
+
+## Use a credential broker
+
+If you want to keep your model key out of the sandbox, use the [broker version](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review/portable) instead. It works with Beachside Cloud or a self-hosted broker. Pi gets temporary model access and the GitHub runner posts the review.
+
+[Beachside's own reviewer](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review) also uses a broker and adds image caching and tracing. [See a review it posted](https://github.com/beachside-compute/beachside/pull/295#pullrequestreview-6045037268).

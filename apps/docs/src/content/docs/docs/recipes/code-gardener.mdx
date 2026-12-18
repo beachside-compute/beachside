@@ -1,0 +1,35 @@
+---
+title: Daily Code Gardener
+description: Run fx on a schedule in a Freestyle sandbox and let it open a draft PR for a small cleanup.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import workflow from "../../../../../../../examples/recipes/code-gardener.yml?raw";
+
+Every morning, [fx](https://github.com/vercel-labs/fx) looks for one stale comment or duplicate test. If it finds a cleanup it can explain, it pushes a branch and opens a draft PR. Otherwise, it leaves the repository alone.
+
+## Set it up
+
+1. In **Settings → Secrets and variables → Actions**, add `FREESTYLE_API_KEY` and `AI_GATEWAY_API_KEY` (from [Vercel AI Gateway](https://vercel.com/ai-gateway)).
+2. In **Settings → Actions → General → Workflow permissions**, check that GitHub Actions can create pull requests.
+3. Copy [code-gardener.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/code-gardener.yml) to `.github/workflows/code-gardener.yml` and merge it into your default branch.
+
+To try it now, choose **Actions → Code Gardener → Run workflow** on the default branch. Otherwise it runs daily at 08:17 UTC.
+
+<details>
+  <summary>View and copy code-gardener.yml</summary>
+
+  <Code code={workflow} lang="yaml" title=".github/workflows/code-gardener.yml" />
+</details>
+
+## Make it yours
+
+Change the schedule in `cron` or edit `TASK` in the workflow. For example, ask fx to check for broken links in your docs on Mondays.
+
+## What runs where
+
+The open-source Beachside CLI starts a [Freestyle](/docs/providers/freestyle/) sandbox. The job clones your repository there using GitHub's built-in token. Inside the sandbox, fx edits the code, runs tests and uses `gh pr create --draft`. Beachside removes the sandbox even if the command fails. Freestyle expires it after 15 minutes if the runner disappears.
+
+Use this on a trusted repository. The agent can run shell commands with your model key and a token that can push code and open pull requests. Protect your default branch and review each draft. Each run uses Actions minutes, sandbox time and model tokens.
+
+Prefer a fixed set of cleanup rules? The [TypeScript gardener](https://github.com/beachside-compute/beachside/tree/main/examples/github-maintenance) runs without a model.

@@ -39,8 +39,15 @@ Follow one trace from Beachside provisioning a boxd sandbox through Pi's model a
 
 ## What you need
 
-- A checkout of the repository with [Bun](https://bun.sh) and its dependencies installed (see [Recipes](/docs/recipes/)). Run the commands below from the repository root.
-- Nothing else for the offline run.
+Install [Bun](https://bun.sh) 1.4.4 and build the examples from a checkout. Run the remaining commands from the repository root.
+
+```sh
+git clone https://github.com/beachside-compute/beachside.git
+cd beachside
+bun install --frozen-lockfile
+bun run build:packages
+```
+
 - For a live run, a model gateway key: OpenRouter, Kilo AI Gateway, or any model Pi already has credentials for.
 - For the sandbox run, a [boxd](/docs/providers/boxd/) API key and organization, plus an HTTPS OTLP endpoint the sandbox can reach.
 

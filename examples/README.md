@@ -1,16 +1,25 @@
 # Beachside examples
 
+Each of these agents runs in a single GitHub Actions workflow with the open-source Beachside CLI. Edit `TASK` to change the prompt.
+
+- [Pi review](recipes/pi-review.yml) reads a pull request and posts a review. [Set up Pi](https://beachside.run/docs/recipes/pr-review/).
+- [Code Gardener](recipes/code-gardener.yml) runs fx every morning to find a small cleanup and open a draft PR. [Set up fx](https://beachside.run/docs/recipes/code-gardener/).
+
+## More examples
+
 [Connect an inbox to Hermes](inbox-hermes/README.md) installs a signed, no-expiry MCP Events subscription on an existing sandbox and verifies both ends. Its [Sentry setup](inbox-hermes/README.md#investigate-production-sentry-issues) can also create the inbox, configure the integration and investigate production errors.
 
 [Investigate Sentry issues on boxd](sentry-fixer/README.md) shows how to wake a customer-owned listener, reproduce a production error and verify a draft fix.
 
-[Daily Code Gardener](github-maintenance/README.md) proposes a small draft PR for duplicate skipped tests and expired cleanup notes. It runs in GitHub Actions.
+[Rule-based Code Gardener](github-maintenance/README.md) proposes a small draft PR for duplicate skipped tests and expired cleanup notes. It runs in GitHub Actions.
 
 [GitHub Issue Triager](github-maintenance/TRIAGE.md) posts one updatable research comment for a chosen issue label. It links related work and code without requesting contents write access.
 
+[Trace a Pi run](https://beachside.run/docs/recipes/pi-tracing/) ([source](pi-tracing/README.md)) shows how to follow model and tool calls.
+
 ## Run OpenCode with Beachside
 
-Each example has a recipe page on the docs site: [Review pull requests with Pi](https://beachside.run/docs/recipes/pr-review/) ([source](pr-review/README.md)), [Trace a Pi run](https://beachside.run/docs/recipes/pi-tracing/) ([source](pi-tracing/README.md)) and [Run OpenCode in a sandbox](https://beachside.run/docs/recipes/opencode/), which covers the two applications below.
+[Run OpenCode in a sandbox](https://beachside.run/docs/recipes/opencode/) covers the two applications below.
 
 Two small TypeScript applications run OpenCode inside a disposable Daytona or E2B sandbox:
 

@@ -1,8 +1,8 @@
 # Review pull requests with Pi
 
-For another repository, use the [portable OpenRouter reviewer](portable/README.md). It ships its own lockfile, keeps publication on the runner and verifies the GitHub review. The rest of this page describes Beachside's own Kilo workflow with its optional image cache and tracing.
+For a first review, [copy the one-file Pi workflow](../recipes/pi-review.yml) and [add two Actions secrets](https://beachside.run/docs/recipes/pr-review/). If your team uses Beachside Cloud or a self-hosted broker, see [PR reviews with a credential broker](portable/README.md).
 
-The docs walk through this example as a recipe: [beachside.run/docs/recipes/pr-review/](https://beachside.run/docs/recipes/pr-review/).
+## How Beachside reviews its own pull requests
 
 A GitHub Actions workflow that reviews each pull request when it is opened ready for review, or when a draft is marked ready. Pi runs in a Freestyle sandbox, reads the change in a clone of the repository without building or running it, and posts one comment-only review: a brief summary plus an inline comment on each line it has a finding about.
 
@@ -116,7 +116,7 @@ Run `beachside broker issuer allow github-review kilo openrouter` if the issuer 
 | Variable | `PR_REVIEW_GITHUB_INTEGRATION` | Optional: the GitHub integration's ID; defaults to `github-review`. |
 | Variable | `PR_REVIEW_GATEWAY_INTEGRATION` | Optional: the gateway integration's ID; defaults to `kilo` or `openrouter`. |
 
-On a public repository, GitHub also blocks `pull_request_target` until an Actions policy allows it; without one the review fails before its first step. Under the organization's **Actions** > **Policies**, create an active policy that targets this repository and the workflow pattern `.github/workflows/pr-review.yml`, with **Restrict events** allowing `pull_request_target`. See the [recipe](https://beachside.run/docs/recipes/pr-review/#5-allow-pull_request_target-on-a-public-repository).
+On a public repository, GitHub also blocks `pull_request_target` until an Actions policy allows it; without one the review fails before its first step. Under the organization's **Actions** > **Policies**, create an active policy that targets this repository and the workflow pattern `.github/workflows/pr-review.yml`, with **Restrict events** allowing `pull_request_target`. See [GitHub's guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
 
 Then run **PR review maintenance** once by hand to build the first image. Reviews still work before it exists; they install the tools at the start, which takes longer.
 
