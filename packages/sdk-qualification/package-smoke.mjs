@@ -1111,6 +1111,8 @@ if (!hooks.has("agent_start") || !hooks.has("tool_execution_end")) throw Error("
 await hooks.get("session_shutdown")();`,
   );
 
+  inspectGraph(pi, ["@beachside/pi-otel"]);
+
   for (const runtime of ["node", "bun"])
     run(runtime, ["consumer.mjs"], pi, { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318" });
 
