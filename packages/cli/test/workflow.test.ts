@@ -360,6 +360,7 @@ test("self-hosted admin discovery works signed out and remains selected after lo
     rule,
     { ...rule, event: "issues", workflowRef: rule.workflowRef.replace("pr-review", "triage") },
   ];
+
   reply("/v1/admin/workflows", { source: "deployment", audience: "own", workflows });
 
   for (const stored of [
