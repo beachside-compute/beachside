@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@beachside/adapter": "workspace:*",
-    "e2b": "2.63.0",
+    "e2b": "2.67.1",
     "zod": "4.6.6"
   },
   "devDependencies": {
