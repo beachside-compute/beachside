@@ -220,7 +220,10 @@ function selectTargets(plan, real) {
     targets = plan.ordered.filter((item) => requestedNames.has(item.manifest.name));
   } else {
     if (real) throw new Error("Real release requires RELEASE_TAGS or RELEASE_REF");
-    targets = plan.ordered.filter((item) => !isAlreadyReleased(item));
+    // As in release-npm.yml, the package owner reserves 0.0.0 for npm bootstrap.
+    targets = plan.ordered.filter(
+      (item) => item.manifest.version !== "0.0.0" && !isAlreadyReleased(item),
+    );
   }
 
   if (real && targets.length === 0)

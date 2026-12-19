@@ -71,6 +71,8 @@ jobs:
             while IFS= read -r path; do
               name=$(jq -r .name "${path}/package.json")
               version=$(jq -r .version "${path}/package.json")
+              # npm bootstrap reserves 0.0.0. Wait for the first Changesets version.
+              if [ "${version}" = "0.0.0" ]; then continue; fi
               pkg_tag="${name}@${version}"
               legacy_tag="v${version}"
               if git rev-parse --verify --quiet "refs/tags/${legacy_tag}" >/dev/null; then

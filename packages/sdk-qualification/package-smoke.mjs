@@ -26,6 +26,7 @@ const packages = [
   ["@beachside/e2b", "packages/providers/e2b"],
   ["beachside", "packages/sdk"],
   ["@beachside/cli", "packages/cli"],
+  ["@beachside/pi-otel", "packages/pi-otel"],
 ];
 
 const forbidden = new Set([
@@ -88,6 +89,7 @@ async function pack(directory) {
       "@beachside/upstash-box",
       "@beachside/render",
       "@beachside/cli",
+      "@beachside/pi-otel",
     ].includes(manifest.name)
   ) {
     for (const path of contents.filter((path) => /\.(?:js|d\.ts)$/.test(path))) {
@@ -1091,6 +1093,28 @@ try {
   const archiveOverrides = Object.fromEntries(
     packages.map(([name]) => [name, `file:${packed[name]}`]),
   );
+
+  // Load the resource listed in the installed Pi manifest, as Pi does.
+  const pi = join(temporary, "pi-otel");
+
+  await consumer(
+    pi,
+    { "@beachside/pi-otel": archiveOverrides["@beachside/pi-otel"] },
+    {},
+    `import { readFileSync } from "node:fs";
+const root = new URL("./node_modules/@beachside/pi-otel/", import.meta.url);
+const { pi } = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
+const { default: activate } = await import(new URL(pi.extensions[0], root).href);
+const hooks = new Map();
+activate({ on: (event, handler) => hooks.set(event, handler) });
+if (!hooks.has("agent_start") || !hooks.has("tool_execution_end")) throw Error("Missing Pi hooks");
+await hooks.get("session_shutdown")();`,
+  );
+
+  inspectGraph(pi, ["@beachside/pi-otel"]);
+
+  for (const runtime of ["node", "bun"])
+    run(runtime, ["consumer.mjs"], pi, { OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:4318" });
 
   const externalDir = join(temporary, "external-adapter");
 
