@@ -1,6 +1,6 @@
 {
   "name": "@beachside/cli",
-  "version": "0.35.1",
+  "version": "0.36.0",
   "private": false,
   "type": "module",
   "description": "Agent-first command line for creating and managing Beachside sandboxes.",

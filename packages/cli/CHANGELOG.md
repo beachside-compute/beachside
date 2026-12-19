@@ -1,5 +1,11 @@
 # @beachside/cli
 
+## 0.36.0
+
+### Minor Changes
+
+- [#495](https://github.com/beachside-compute/beachside/pull/495) [`d32afb5`](https://github.com/beachside-compute/beachside/commit/d32afb5a76e2a41e3651721b6e1d821b2a23ebf8) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Use `beachside workflow trust --event issues` to preview and approve an issue workflow's access to selected integrations on the default branch.
+
 ## 0.35.1
 
 ### Patch Changes
