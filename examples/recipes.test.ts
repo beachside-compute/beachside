@@ -200,7 +200,13 @@ test("Beachside runs the SDK recipe from the trusted branch with OIDC", async ()
       "sparse-checkout-cone-mode": false,
     },
   });
-  expect(jobs.review.steps.at(-1)?.run).toBe('bun "$RUNNER_TEMP/reviewer/review.ts"');
+  expect(jobs.review.steps.map((step) => step.run)).toContain(
+    'bun "$RUNNER_TEMP/reviewer/review.ts"',
+  );
+  expect(jobs.review.steps.at(-1)).toMatchObject({
+    uses: "actions/cache/save@main",
+    with: { path: ".pr-review/image-id", key: "${{ steps.image.outputs.cache-primary-key }}" },
+  });
 });
 
 test("the SDK recipe caches clean tools and gives only the reviewer the PR and a grant", () => {
@@ -221,7 +227,10 @@ test("the SDK recipe caches clean tools and gives only the reviewer the PR and a
         report.boxes.push({ ...input, grant: !!input.grant?.acquire });
         return run({
           snapshot: () => ({ snapshot: { reference: { nativeId: "sh-prepared" } } }),
-          exec: command => report.exec.push(command),
+          exec(command) {
+            report.exec.push(command);
+            return { stdoutText: () => process.env.PI_REPLY };
+          },
           makeDirectory() {},
           writeTextFile: (_, text) => { report.models = JSON.parse(text); },
         });
@@ -231,7 +240,10 @@ test("the SDK recipe caches clean tools and gives only the reviewer the PR and a
     await import("./recipes/review.ts");
   `;
 
-  for (const cold of [true, false]) {
+  for (const reply of ["1234", "SKIPPED", ""]) {
+    const cold = reply === "1234";
+    const model = cold ? "sample/model" : "deepseek/deepseek-v4.1-flash-1017";
+
     const result = Bun.spawnSync([process.execPath, "-e", fixture], {
       cwd: import.meta.dir,
       env: {
@@ -239,7 +251,8 @@ test("the SDK recipe caches clean tools and gives only the reviewer the PR and a
         GITHUB_REPOSITORY: "acme/web",
         GITHUB_RUN_ID: "1",
         REVIEW_IMAGE_FILE: image,
-        REVIEW_MODEL: "sample/model",
+        REVIEW_MODEL: cold ? model : "",
+        PI_REPLY: reply,
         FREESTYLE_API_KEY: "fixture-provider",
         BEACHSIDE_BROKER_URL: "https://broker.example.com",
         BEACHSIDE_BROKER_AUDIENCE: "fixture-audience",
@@ -248,7 +261,9 @@ test("the SDK recipe caches clean tools and gives only the reviewer the PR and a
       },
     });
 
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode).toBe(reply ? 0 : 1);
+
+    if (!reply) expect(result.stderr.toString()).toContain("Check GitHub before retrying");
     const output = result.stdout.toString();
     expect(output).not.toContain("fixture-provider");
     expect(output).not.toContain("fixture-oidc");
@@ -268,14 +283,23 @@ test("the SDK recipe caches clean tools and gives only the reviewer the PR and a
       grant: true,
     });
     expect(exec[1].slice(-3)).toEqual(["--depth=1", "https://github.com/acme/web.git", sha]);
-    expect(models.providers.broker.apiKey).toBe("$OPENROUTER_API_KEY");
+    expect(models.providers.broker).toMatchObject({
+      apiKey: "$OPENROUTER_API_KEY",
+      models: [
+        {
+          id: model,
+          maxTokens: cold ? 8192 : 16_384,
+          compat: { maxTokensField: "max_tokens", supportsStore: false },
+        },
+      ],
+    });
     const pi = exec.at(-1);
     expect(pi.stdin).toBe(`Review this PR.\nPR body\n${body}`);
     expect(pi.trace).toBe(true);
     expect(pi.env.OTEL_SERVICE_NAME).toBe("pi-pr-review");
     const args = pi.command.argv;
     expect(args).toContain("./node_modules/@beachside/pi-otel");
-    expect(args).toContain("sample/model");
+    expect(args).toContain(model);
     expect(args.join(" ")).not.toContain(body);
     expect(args.at(-1)).toContain("acme/web#42");
     expect(args.at(-1)).toContain("probe");

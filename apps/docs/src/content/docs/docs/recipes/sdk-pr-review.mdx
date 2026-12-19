@@ -38,4 +38,4 @@ Open a same-repo PR against the default branch or mark a draft ready. Look for t
 
 GitHub Actions runs the default branch's script. The first run builds a clean Freestyle image. Runs reuse it for the rest of the week unless Pi or the tracing extension updates. Only the review sandbox receives the checkout and the temporary grant. The SDK revokes the grant and removes the sandbox on exit. Both expire after 30 minutes if the runner disappears.
 
-Use this with trusted teammates. Pi can run shell commands with the granted access. The prompt asks Pi to skip stale or duplicate reviews. Check GitHub before rerunning an interrupted job.
+Use this with trusted teammates. Pi can run shell commands with the granted access. Pi returns the review ID or `SKIPPED` for a closed, stale or already reviewed PR. The script checks that reply. Check GitHub before retrying a failed run in case the review already went through.

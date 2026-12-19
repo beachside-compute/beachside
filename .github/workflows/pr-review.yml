@@ -38,7 +38,8 @@ jobs:
           pi=$(npm view @earendil-works/pi-coding-agent@latest version)
           otel=$(npm view @beachside/pi-otel@latest version)
           echo "image=$(date -u +%G-%V)-$pi-$otel" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@main
+      - uses: actions/cache/restore@main
+        id: image
         with:
           path: .pr-review/image-id
           key: sdk-review-${{ steps.tools.outputs.image }}
@@ -55,3 +56,9 @@ jobs:
           REVIEW_GATEWAY_INTEGRATION: ${{ vars.PR_REVIEW_GATEWAY_INTEGRATION }}
           REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
           REVIEW_OUTPUT_LIMIT_RETRY: ${{ github.run_attempt > 1 && vars.PR_REVIEW_OUTPUT_LIMIT_RETRY == format('{0}:{1}', github.run_id, github.run_attempt) }}
+      # Cache the clean image even if Pi failed, so a retry doesn't build another one.
+      - uses: actions/cache/save@main
+        if: ${{ !cancelled() && !steps.image.outputs.cache-matched-key && hashFiles('.pr-review/image-id') }}
+        with:
+          path: .pr-review/image-id
+          key: ${{ steps.image.outputs.cache-primary-key }}

@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - "apps/docs/**"
+      # The recipe pages embed these files directly in both HTML and Markdown.
+      - "examples/recipes/**"
+      - ".github/workflows/pr-review.yml"
       - "bun.lock"
       - ".github/workflows/docs-deploy.yml"
   workflow_dispatch:
