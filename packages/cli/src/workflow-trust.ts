@@ -21,6 +21,7 @@ const repoResponse = z.object({
 });
 
 const events = z.enum([
+  "issues",
   "pull_request_target",
   "push",
   "schedule",
@@ -285,6 +286,11 @@ export async function trustWorkflow(
   if (!existing.length && !etag)
     warnings.push(
       "This deployment has no conditional trust updates. Coordinate edits with other administrators.",
+    );
+
+  if (workflow.event === "issues")
+    warnings.push(
+      "This rule covers all issue actions for this workflow. Filter by action, label and issue state in the workflow.",
     );
 
   if (githubAccess.data === "pr-review")

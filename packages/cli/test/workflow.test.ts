@@ -503,30 +503,28 @@ test "$SSL_CERT_FILE" = /ca.pem && test "$APPDATA" = /data && test "$SYSTEMROOT"
   expect(result.data.action).toBe("unchanged");
 });
 
-test("model-only trust never requests GitHub permissions", async () => {
+test.each([
+  ["nightly.yml", "schedule"],
+  ["issue-triager.yml", "issues"],
+])("model-only trust for %s on %s never requests GitHub permissions", async (file, event) => {
   const path = `${base}/workflows`;
   reply(path, { ...trust, workflows: [] });
 
-  const request = [
-    "trust",
-    "acme/web",
-    "nightly.yml",
-    "--event",
-    "schedule",
-    "--integration",
-    model.id,
-  ];
+  const request = ["trust", "acme/web", file, "--event", event, "--integration", model.id];
 
   const { data } = await cli(request);
   expect(data.action).toBe("create");
+  expect(data.workflow.workflowRef).toBe(`acme/web/.github/workflows/${file}@refs/heads/main`);
   expect(data.warnings.join(" ")).not.toContain("issues write");
+  expect(data.warnings.join(" ").includes("all issue actions")).toBe(event === "issues");
+  expect(writes).toHaveLength(0);
   reply(`POST ${path}`, data.workflow, 201);
   expect((await cli([...request, "--apply", data.planId])).data.action).toBe("created");
   expect(JSON.parse(writes[0]!)).toEqual({
     repository: "acme/web",
-    file: "nightly.yml",
+    file,
     branch: "refs/heads/main",
-    event: "schedule",
+    event,
     integrations: [model.id],
   });
   reply(path, { ...trust, workflows: [data.workflow] });
@@ -626,9 +624,11 @@ test("refuse workflow self-authorization, missing integrations and unsupported t
   expect((await cli(args, { GITHUB_ACTIONS: "true" })).error.code).toBe("FORBIDDEN");
   expect(calls).toHaveLength(0);
   expect((await cli([...args, "--integration", "missing"])).error.code).toBe("NOT_FOUND");
-  expect((await cli(args.map((arg) => (arg === rule.event ? "issues" : arg)))).error.code).toBe(
-    "USAGE",
-  );
+
+  for (const event of ["issue_comment", "issues.labeled"])
+    expect((await cli(args.map((arg) => (arg === rule.event ? event : arg)))).error.code).toBe(
+      "USAGE",
+    );
   expect((await cli(args.map((arg) => (arg === "pr-review" ? "write" : arg)))).error.code).toBe(
     "USAGE",
   );

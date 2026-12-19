@@ -29,13 +29,18 @@ let githubOidcServer: ReturnType<typeof Bun.serve>;
 let hostedBrokerA: ReturnType<typeof Bun.serve>;
 let hostedBrokerB: ReturnType<typeof Bun.serve>;
 let localBroker: ReturnType<typeof Bun.serve>;
-let oidcStatus: "ok" | "not_trusted" | "ambiguous" = "ok";
+let oidcScenario: "push" | "issues" | "not_trusted" | "ambiguous" = "push";
 
 type Call = { server: string; method: string; path: string; auth: string | null; body: unknown };
 
 const calls: Call[] = [];
 
-const kinds = { claude: "anthropic", gh: "github", api: "http" } as const;
+const kinds = {
+  claude: "anthropic",
+  gh: "github",
+  api: "http",
+  "reviews-router": "openrouter",
+} as const;
 
 function makeBrokerServer(name: string, acceptedToken: string) {
   return Bun.serve({
@@ -136,17 +141,22 @@ beforeAll(async () => {
       calls.push({ server: "cloud", method: request.method, path: pathname, auth, body });
 
       if (pathname === "/api/auth/github-oidc" && request.method === "POST") {
-        if (oidcStatus === "not_trusted")
+        if (oidcScenario === "not_trusted")
           return Response.json(
             { error: { code: "workflow_not_trusted", message: "Workflow is not trusted." } },
             { status: 403 },
           );
 
-        if (oidcStatus === "ambiguous")
+        if (oidcScenario === "ambiguous")
           return Response.json(
             { error: { code: "ambiguous_org", message: "Multiple orgs match." } },
             { status: 409 },
           );
+
+        const workflowPath =
+          oidcScenario === "issues"
+            ? ".github/workflows/issue-triager.yml"
+            : ".github/workflows/ci.yml";
 
         return Response.json(
           {
@@ -154,13 +164,13 @@ beforeAll(async () => {
             expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
             org: { id: "org_alpha", slug: "alpha-labs", name: "Alpha Labs" },
             role: "developer",
-            integrations: ["claude"],
+            integrations: [oidcScenario === "issues" ? "reviews-router" : "claude"],
             workflow: {
               repository: "acme/web",
-              workflowRef: "acme/web/.github/workflows/ci.yml@refs/heads/main",
-              workflowPath: ".github/workflows/ci.yml",
+              workflowRef: `acme/web/${workflowPath}@refs/heads/main`,
+              workflowPath,
               ref: "refs/heads/main",
-              event: "push",
+              event: oidcScenario,
               runId: "777",
             },
           },
@@ -269,7 +279,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   calls.length = 0;
-  oidcStatus = "ok";
+  oidcScenario = "push";
   await fetch(new URL("/_test/reset", provider.url), {
     method: "POST",
     headers: { Authorization: `Bearer ${providerToken}`, "Content-Type": "application/json" },
@@ -753,6 +763,73 @@ test("broker ls reflects BEACHSIDE_BROKER precedence over BEACHSIDE_BROKER_URL a
   ]);
 });
 
+test("run uses issues OIDC for a 15-minute OpenRouter grant and revokes it on cleanup", async () => {
+  oidcScenario = "issues";
+  await writeConfig();
+
+  const seed = await fetch(new URL("/_test/seed", provider.url), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${providerToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      submissionId: "*",
+      action: "exec",
+      command: {
+        command: { kind: "argv", argv: ["true"] },
+        env: {
+          GH_TOKEN: "github-job-fixture",
+          OPENROUTER_BASE_URL: `${hostedBrokerA.url.origin}/gateway/reviews-router/v1`,
+          OPENROUTER_API_KEY: grantToken,
+        },
+        exitCode: 0,
+      },
+    }),
+  });
+
+  expect(seed.ok).toBe(true);
+
+  const result = await cli(
+    [
+      "run",
+      "--prepared",
+      "fake-starter",
+      "--broker",
+      "cloud",
+      "--grant",
+      "reviews-router",
+      "--grant-ttl",
+      "15m",
+      "--env",
+      "GH_TOKEN",
+      "--",
+      "true",
+    ],
+    {
+      GITHUB_ACTIONS: "true",
+      GITHUB_EVENT_NAME: "issues",
+      GH_TOKEN: "github-job-fixture",
+      FREESTYLE_API_KEY: "provider-key-on-runner",
+      ACTIONS_ID_TOKEN_REQUEST_URL: `${githubOidcServer.url.origin}/oidc`,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: oidcRequestToken,
+    },
+  );
+
+  expect(result.code, result.stderr).toBe(0);
+  expect(calls.find((call) => call.path === "/api/auth/github-oidc")?.body).toEqual({
+    token: `gh-oidc-jwt:${cloudServer.url.origin}`,
+  });
+  expect(calls.find((call) => call.path === "/api/orgs/org_alpha/broker/token")?.auth).toBe(
+    `Bearer ${workflowToken}`,
+  );
+  expect(calls.filter((call) => call.path === "/v1/grants")).toMatchObject([
+    {
+      server: "hosted-a",
+      method: "POST",
+      body: { integrations: ["reviews-router"], ttlSeconds: 900 },
+    },
+  ]);
+  expect(calls.find((call) => call.path === `/v1/grants/${grantId}`)?.method).toBe("DELETE");
+});
+
 test("GitHub Actions OIDC resolves the hosted cloud broker with explicit opt-in on custom URLs, never implicitly leaks to custom URLs, and respects local precedence", async () => {
   const oidcEnv = {
     ACTIONS_ID_TOKEN_REQUEST_URL: `${githubOidcServer.url.origin}/oidc`,
@@ -800,7 +877,7 @@ test("GitHub Actions OIDC resolves the hosted cloud broker with explicit opt-in 
   ).toBe(true);
 
   // Explicit --broker cloud fails loudly when workflow is not trusted or org is ambiguous.
-  oidcStatus = "not_trusted";
+  oidcScenario = "not_trusted";
 
   const untrusted = await cli(
     [
@@ -820,7 +897,7 @@ test("GitHub Actions OIDC resolves the hosted cloud broker with explicit opt-in 
   expect(untrusted.code).not.toBe(0);
   expect(untrusted.stderr).toContain("not trusted");
 
-  oidcStatus = "ambiguous";
+  oidcScenario = "ambiguous";
 
   const ambiguous = await cli(
     [
@@ -842,7 +919,7 @@ test("GitHub Actions OIDC resolves the hosted cloud broker with explicit opt-in 
 
   // Existing self-hosted broker still takes precedence over OIDC cloud broker.
   calls.length = 0;
-  oidcStatus = "ok";
+  oidcScenario = "push";
   await writeConfig({
     brokers: { work: { url: localBroker.url.origin, issuerKey: localIssuerKey } },
   });
