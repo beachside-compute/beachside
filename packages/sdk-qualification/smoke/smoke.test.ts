@@ -469,6 +469,8 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
         throw new Error(`${envelope.error.code}: ${envelope.error.message}`);
       }
 
+      let secretRemoved = false;
+
       try {
         // The sandbox prints hashes only: on boxd the variable and the echo both hold a bxds_
         // placeholder, which the scrubber would count as a leaked token.
@@ -498,8 +500,11 @@ describe.skipIf(!enabled)(`provider smoke: ${provider}`, () => {
 
         if (echoed !== sha256(values.brokered))
           throw new Error("the echo returned a bearer token that is not the brokered value");
+
+        ok(await cli.run(["rm", secretName, "--force", "--json"]), "rm");
+        secretRemoved = true;
       } finally {
-        await cli.run(["rm", secretName, "--force", "--json"]);
+        if (!secretRemoved) await cli.run(["rm", secretName, "--force", "--json"]);
       }
     },
     600_000,

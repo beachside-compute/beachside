@@ -114,6 +114,7 @@ describe("cloud contract golden fixtures (SDK)", () => {
       },
       nativeId: "vm_1",
       ownership: "verified-created",
+      receipt: '{"operation":"op_1","submission":"sub_1"}',
     });
 
     expect(ref).toEqual({
@@ -126,7 +127,23 @@ describe("cloud contract golden fixtures (SDK)", () => {
       },
       nativeId: "vm_1",
       ownership: "verified-created",
+      receipt: '{"operation":"op_1","submission":"sub_1"}',
     });
+
+    expect(
+      observedReference({
+        version: 1,
+        kind: "sandbox",
+        provider: "boxd",
+        scope: {
+          authority: { kind: "org", id: "org_1" },
+          partition: { zone: "us-east-1a" },
+        },
+        nativeId: "vm_1",
+        ownership: "verified-created",
+        receipt: "r".repeat(4097),
+      }),
+    ).toBeNull();
 
     const observedWithExtra = { vcpus: 4, memoryMiB: 8192, diskGiB: 50 };
 
