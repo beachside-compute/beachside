@@ -38,6 +38,8 @@ Copy [examples/recipes/pr-review.yml](https://github.com/beachside-compute/beach
 3. After merge, if trust is missing, preview `beachside workflow trust OWNER/REPO pr-review.yml --event pull_request_target --integration GITHUB_ID --integration MODEL_ID --github-access pr-review --json` with the actual IDs and filename. Check the repository, workflow and access. Apply the reviewed scope with `--apply <plan-id>` when authorized. A trigger activity change alone needs no new trust.
 4. Verify a review on the expected commit and a Cloud trace with `pi.run`, model, tool and sandbox cleanup spans. Never post a probe comment.
 
+For a TypeScript reviewer, use [the SDK recipe](https://beachside.run/docs/recipes/sdk-pr-review/) instead. Copy `.github/workflows/pr-review.yml` and `examples/recipes/review.ts` from the same reviewed revision of `beachside-compute/beachside`. Preserve both paths. Reuse the same trust rule and connections. Set `BEACHSIDE_BROKER_URL`, `BEACHSIDE_BROKER_AUDIENCE` and both integration IDs from the inspection above. Edit `task` in the script. Set `PR_REVIEW_ENABLED=true` when ready. Verify the review and trace as above.
+
 ## Self-hosted broker or separate review posting step
 
 Look for `pull_request_target`, `beachside:pr-review`, `REVIEW_OPENROUTER`, `.github/beachside/pr-review/README.md` and differently named equivalents. If a setup PR exists, inspect its files before proceeding. Report it as pending until merged. Never install a second reviewer.

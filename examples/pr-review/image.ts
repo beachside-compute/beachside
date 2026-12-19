@@ -1,4 +1,4 @@
-import { connect, ensureTools, LABEL, READY, required } from "./shared";
+import { connect, ensureTools, LABEL, READY, required, sh } from "./shared";
 
 /**
  * Freestyle deletes each image this long after capture. The weekly job replaces it a day before
@@ -31,6 +31,17 @@ async function main() {
       async (box) => {
         console.log(`Created Freestyle sandbox ${box.id}.`);
         await ensureTools(box, signal);
+
+        // Keep the changelog's tools intact. The SDK recipe loads Pi and its extension from HOME.
+        if (process.env.REVIEW_SDK_TOOLS === "1") {
+          await sh(
+            box,
+            'npm install --prefix "$HOME" --ignore-scripts @earendil-works/pi-coding-agent@latest @beachside/pi-otel@latest',
+            "Installing Pi and the tracing extension",
+            signal,
+          );
+        }
+
         console.log(`Tools ready (${READY}). Capturing a snapshot.`);
         const captured = await box.snapshot(undefined, { signal });
 

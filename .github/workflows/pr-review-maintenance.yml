@@ -56,13 +56,20 @@ jobs:
           node-version: 22
       - run: bun install --frozen-lockfile
       - run: bun run build:packages
-      - run: bun examples/pr-review/image.ts
+      - name: Prepare the shared review and changelog image
+        id: tools
+        run: |
+          pi=$(npm view @earendil-works/pi-coding-agent@latest version)
+          otel=$(npm view @beachside/pi-otel@latest version)
+          echo "image=$(date -u +%G-%V)-$pi-$otel" >> "$GITHUB_OUTPUT"
+          bun examples/pr-review/image.ts
         env:
+          REVIEW_SDK_TOOLS: "1"
           REVIEW_IMAGE_FILE: .pr-review/image-id
           FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
-          BEACHSIDE_TOKEN: ${{ secrets.BEACHSIDE_TOKEN }}
-      # Review jobs restore the newest pr-review-image-* entry, so each build replaces the last.
+          BEACHSIDE_CLOUD_REPORTING: "0"
+      # The changelog still restores pr-review-image-*.
       - uses: actions/cache/save@v6
         with:
           path: .pr-review/image-id
-          key: pr-review-image-${{ github.run_id }}-${{ github.run_attempt }}
+          key: pr-review-image-sdk-${{ steps.tools.outputs.image }}-${{ github.run_id }}-${{ github.run_attempt }}

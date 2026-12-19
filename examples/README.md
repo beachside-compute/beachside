@@ -10,6 +10,8 @@ Each of these agents runs in a single GitHub Actions workflow with the open-sour
 
 [PR review with Beachside Cloud](recipes/pr-review.yml) gives Pi temporary GitHub and OpenRouter grants, reuses a Freestyle snapshot and records one trace from startup to cleanup. [Set up the Cloud reviewer](https://beachside.run/docs/recipes/cloud-pr-review/).
 
+For TypeScript, copy [the workflow](../.github/workflows/pr-review.yml) and [review.ts](recipes/review.ts) we run on Beachside. [Set up the SDK reviewer](https://beachside.run/docs/recipes/sdk-pr-review/).
+
 ## More examples
 
 [Connect an inbox to Hermes](inbox-hermes/README.md) installs a signed, no-expiry MCP Events subscription on an existing sandbox and verifies both ends. Its [Sentry setup](inbox-hermes/README.md#investigate-production-sentry-issues) can also create the inbox, configure the integration and investigate production errors.
