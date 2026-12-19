@@ -1,5 +1,12 @@
 # @beachside/cli
 
+## 0.35.1
+
+### Patch Changes
+
+- Updated dependencies [[`55f44b5`](https://github.com/beachside-compute/beachside/commit/55f44b5681f4ab9bf94774e5be0cdb5df45b9114)]:
+  - beachside@0.33.2
+
 ## 0.35.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # beachside
 
+## 0.33.2
+
+### Patch Changes
+
+- [#493](https://github.com/beachside-compute/beachside/pull/493) [`55f44b5`](https://github.com/beachside-compute/beachside/commit/55f44b5681f4ab9bf94774e5be0cdb5df45b9114) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Preserve `reference.receipt` in `observedReference()`, `ObservedSandboxRecord`, and `ObservedSandboxRecordRead` so Cloud-backed sandboxes created through `CloudSync` retain their native creation correlation on reopen, inspect, suspend, resume, and remove.
+
 ## 0.33.1
 
 ### Patch Changes
