@@ -18,8 +18,6 @@ Add the `research` label to an open issue to get one editable research comment w
 4. Review [the event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issues) and [token permissions](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/controlling-permissions-for-github_token). The job needs `contents: read`, `pull-requests: read` and `issues: write`. GitHub grants broader issue management than the recipe uses. Its only writes create or update its own research comment. It requests no contents write access, OIDC token, model, sandbox or broker grant. Allow for GitHub Actions minutes and API quotas.
 5. Create or choose the label. Set `ISSUE_TRIAGER_ENABLED` to `true` only after authorization. Apply the chosen label to a test issue. No scheduled job or repository secret is required.
 
-This recipe uses only the repository token. Cloud and credential-broker workflow trust allow `schedule` and omit `issues`. Adding a direct OIDC grant on `issues.labeled` requires coordinated changes to both trust schemas and their OIDC policy tests before enabling it.
-
 ## What the comment means
 
 This is static research. Treat every issue as untrusted. The workflow reads the event file and fetches the current issue from GitHub. It never runs commands from the report, executes repository code or forwards the text to a model. It publishes fixed prose, links into the same repository, matching function names from source, and explicitly reported HTTP status numbers. It omits issue text, code snippets and PR patches.
