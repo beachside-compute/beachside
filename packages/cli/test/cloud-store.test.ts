@@ -449,3 +449,45 @@ test("cloudError delegates retryability to StateClientError.retryable", () => {
   expect(refused).toMatchObject({ code: "CLOUD_REFUSED", retryable: false, outcome: "rejected" });
   expect(managementExitCode(refused)).toBe(1);
 });
+
+test("CloudStateStore.get preserves reference.receipt when projecting SDK-written records", async () => {
+  const cloud = fakeCloudFetch();
+  const receipt = JSON.stringify({ operation: "op_sdk", submission: "sub_sdk" });
+
+  cloud.active.set("sandbox/sdk-box", {
+    id: "sbx_00000000000000000099",
+    version: "v1",
+    record: {
+      format: 1,
+      kind: "sandbox",
+      name: "sdk-box",
+      status: "created",
+      provider: "e2b",
+      createdAt: "2026-12-18T00:00:00.000Z",
+      labels: {},
+      reference: {
+        version: 1,
+        kind: "sandbox",
+        provider: "e2b",
+        scope: { authority: { kind: "account", id: "acc-1" }, partition: { region: "us-east-1" } },
+        nativeId: "sbx-e2b-1",
+        ownership: "verified-created",
+        receipt,
+      },
+    },
+  });
+
+  const client = new StateClient({
+    url: "https://cloud.beachsidecompute.com",
+    org: "org_1",
+    token: () => "bst_test",
+    fetch: cloud.fetch,
+    retry: { attempts: 1, timeoutMs: 2000, budgetMs: 2000, backoffMs: [1] },
+  });
+
+  const store = new CloudStateStore(client);
+  const found = await store.get("sandbox", "sdk-box");
+
+  expect(found?.record.profile).toBe("e2b");
+  expect(found?.record.reference?.receipt).toBe(receipt);
+});

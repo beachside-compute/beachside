@@ -87,6 +87,7 @@ const ObservedSandboxReferenceProjection = z
     nativeId: z.string().min(1).max(512),
     generation: z.string().min(1).max(512).optional(),
     ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+    receipt: z.string().min(1).max(4096).optional(),
   })
   .nullable();
 
@@ -137,6 +138,7 @@ export const ObservedSandboxRecord = z
         nativeId: z.string().min(1).max(512),
         generation: z.string().min(1).max(512).optional(),
         ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+        receipt: z.string().min(1).max(4096).optional(),
       })
       .nullable(),
     adopted: z.literal(true).optional(),
@@ -190,6 +192,7 @@ export const ObservedSandboxRecordRead = z.object({
       nativeId: z.string().min(1),
       generation: z.string().min(1).optional(),
       ownership: z.enum(["borrowed", "verified-created", "unknown"]),
+      receipt: z.string().min(1).optional(),
     })
     .nullable(),
   adopted: z.literal(true).optional(),
@@ -248,6 +251,7 @@ type ReferenceInput = {
   nativeId: string;
   generation?: string;
   ownership: string;
+  receipt?: string;
 };
 
 /** The provider reference as the cloud keeps it; one beyond the cloud's limits is left out. */
@@ -262,6 +266,7 @@ export function observedReference(
     nativeId: reference.nativeId,
     ...(reference.generation && { generation: reference.generation }),
     ownership: reference.ownership,
+    ...(reference.receipt && { receipt: reference.receipt }),
   };
 
   return ObservedSandboxReferenceProjection.safeParse(projected).data ?? null;

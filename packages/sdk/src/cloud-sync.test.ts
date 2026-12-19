@@ -14,6 +14,7 @@ import { Beachside, BeachsideError, Image, SandboxCleanupError, diagnosticContex
 import { CloudSync, cloudSync, readCliCloudSession } from "./cloud-sync";
 import {
   BuiltInTracer,
+  ObservedSandboxRecord,
   StateClient,
   StateRecordPayload,
   createGitHubOidcTokenProvider,
@@ -3041,4 +3042,64 @@ test("injected cloud.client still syncs sandbox lifecycle under BEACHSIDE_CLOUD_
     if (previous === undefined) delete process.env.BEACHSIDE_CLOUD_REPORTING;
     else process.env.BEACHSIDE_CLOUD_REPORTING = previous;
   }
+});
+
+test("CloudSync.settle and sandboxLifecycle preserve reference.receipt", async () => {
+  const receipt = JSON.stringify({ operation: "op_1", submission: "sub_1" });
+
+  const reference: SandboxReference = {
+    version: 1,
+    kind: "sandbox",
+    provider: "e2b",
+    scope: { authority: { kind: "account", id: "acc_1" }, partition: { region: "us-east-1" } },
+    nativeId: "sbx_native_1",
+    ownership: "verified-created",
+    receipt,
+  };
+
+  const puts: ObservedSandboxRecord[] = [];
+  let seq = 0;
+
+  const fakeFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_1", slug: "org-1", name: "Org 1" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (init?.method === "PUT") {
+        const body = z
+          .object({ record: ObservedSandboxRecord })
+          .parse(JSON.parse(String(init.body)));
+
+        puts.push(body.record);
+        seq += 1;
+
+        return Response.json(
+          { id: "sbx_00000000000000000001", version: `v${seq}` },
+          { status: seq === 1 ? 201 : 200 },
+        );
+      }
+
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const sync = cloudSync(
+    { url: "https://cloud.beachsidecompute.com", token: "bst_test", fetch: fakeFetch, retries: 0 },
+    "e2b",
+  )!;
+
+  const registration = await sync.register({ name: "receipt-box" });
+  const settled = await sync.settle(registration, "created", reference);
+
+  expect(puts).toHaveLength(2);
+  expect(puts[1]?.reference?.receipt).toBe(receipt);
+  expect(ObservedSandboxRecord.parse(settled.record).reference?.receipt).toBe(receipt);
 });
