@@ -1,6 +1,6 @@
 {
   "name": "@beachside/pi-otel",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": false,
   "type": "module",
   "description": "Trace Pi runs, model calls and tools with OpenTelemetry over OTLP/HTTP.",

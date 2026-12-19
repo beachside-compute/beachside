@@ -118,7 +118,7 @@
     },
     "packages/pi-otel": {
       "name": "@beachside/pi-otel",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@opentelemetry/api": "1.10.0",
         "@opentelemetry/core": "3.1.2",
