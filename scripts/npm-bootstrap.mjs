@@ -20,7 +20,7 @@ const placeholderVersion = "0.0.0";
 
 const paths = JSON.parse(readFileSync(join(root, "scripts/release-packages.json"), "utf8"));
 
-const packages = paths.map((path) => {
+const available = paths.map((path) => {
   const manifest = JSON.parse(readFileSync(join(root, path, "package.json"), "utf8"));
 
   return { path, manifest };
@@ -118,6 +118,18 @@ const mode = process.argv[2] ?? "plan";
 if (!["plan", "publish", "trust", "retrust"].includes(mode))
   throw new Error(`Unknown bootstrap mode: ${mode}; use plan, publish, trust or retrust`);
 
+const requested = process.argv.slice(3);
+
+const unknown = requested.filter(
+  (name) => !available.some(({ manifest }) => manifest.name === name),
+);
+
+if (unknown.length) throw new Error(`Not in the release package list: ${unknown.join(", ")}`);
+
+const packages = requested.length
+  ? available.filter(({ manifest }) => requested.includes(manifest.name))
+  : available;
+
 if (mode === "plan") {
   const directory = join(tmpdir(), `beachside-npm-bootstrap-${process.pid}`);
 
@@ -194,19 +206,7 @@ if (mode === "trust" || mode === "retrust") {
   requireNpm();
   whoami();
 
-  const requested = process.argv.slice(3);
-
-  const unknown = requested.filter(
-    (name) => !packages.some(({ manifest }) => manifest.name === name),
-  );
-
-  if (unknown.length) throw new Error(`Not in the release package list: ${unknown.join(", ")}`);
-
-  const selected = requested.length
-    ? packages.filter(({ manifest }) => requested.includes(manifest.name))
-    : packages;
-
-  for (const [index, { manifest }] of selected.entries()) {
+  for (const [index, { manifest }] of packages.entries()) {
     if (index > 0) await new Promise((done) => setTimeout(done, 2000));
 
     if (mode === "retrust") {

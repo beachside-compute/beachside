@@ -1,0 +1,46 @@
+{
+  "name": "@beachside/pi-otel",
+  "version": "0.0.0",
+  "private": false,
+  "type": "module",
+  "description": "Trace Pi runs, model calls and tools with OpenTelemetry over OTLP/HTTP.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "opentelemetry",
+    "otlp"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "main": "./index.js",
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/core": "3.1.2",
+    "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
+    "@opentelemetry/resources": "3.1.2",
+    "@opentelemetry/sdk-trace": "3.1.2"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/beachside-compute/beachside.git",
+    "directory": "packages/pi-otel"
+  },
+  "bugs": {
+    "url": "https://github.com/beachside-compute/beachside/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

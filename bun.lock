@@ -116,6 +116,17 @@
         "@clack/prompts": "1.9.0",
       },
     },
+    "packages/pi-otel": {
+      "name": "@beachside/pi-otel",
+      "version": "0.0.0",
+      "dependencies": {
+        "@opentelemetry/api": "1.10.0",
+        "@opentelemetry/core": "3.1.2",
+        "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
+        "@opentelemetry/resources": "3.1.2",
+        "@opentelemetry/sdk-trace": "3.1.2",
+      },
+    },
     "packages/provider-spi": {
       "name": "@beachside-internal/provider-spi",
       "version": "0.0.0",
@@ -448,6 +459,8 @@
     "@beachside/freestyle": ["@beachside/freestyle@workspace:packages/providers/freestyle"],
 
     "@beachside/modal": ["@beachside/modal@workspace:packages/providers/modal"],
+
+    "@beachside/pi-otel": ["@beachside/pi-otel@workspace:packages/pi-otel"],
 
     "@beachside/render": ["@beachside/render@workspace:packages/providers/render"],
 

@@ -12,5 +12,6 @@
   "packages/providers/render",
   "packages/providers/modal",
   "packages/providers/vercel",
-  "packages/cli"
+  "packages/cli",
+  "packages/pi-otel"
 ]
