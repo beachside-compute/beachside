@@ -1,0 +1,32 @@
+---
+title: PR reviews with Beachside Cloud
+description: Copy one workflow to have Pi review pull requests with temporary GitHub and OpenRouter access and trace each run in Beachside Cloud.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import workflow from "../../../../../../../examples/recipes/pr-review.yml?raw";
+
+Pi reads the PR description, checks the diff against a shallow checkout and posts one review with `gh`. Open the run in Beachside Cloud to see sandbox startup, model calls, token counts, tools and cleanup in one trace.
+
+## Set it up
+
+1. In [Cloud credentials](/docs/cloud/credentials/), connect GitHub and OpenRouter if needed. The GitHub installation needs access to this repository. The workflow needs one Actions secret, `FREESTYLE_API_KEY`.
+2. Copy [pr-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pr-review.yml) to `.github/workflows/pr-review.yml` on the default branch. If your connection IDs differ from `github-review` and `openrouter`, change the defaults in the file. Replace an existing reviewer to avoid duplicate reviews.
+3. [Trust this workflow](/docs/cloud/workflows/#trust-the-workflow) for `pull_request_target` on the default branch. Select those two connections and **Read &amp; review PRs** access. Reuse an existing rule if it matches.
+
+Open a same-repository PR against the default branch, or mark a draft ready. For public repos, [allow `pull_request_target` for this workflow](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target). Look for a review from your GitHub App and the `pi-pr-review` service in **Traces**.
+
+<Code code={workflow} lang="yaml" title=".github/workflows/pr-review.yml" />
+
+## Make it yours
+
+- Edit `TASK` to change what Pi checks. Add `synchronize` to `types` to review new commits too.
+- Change `MODEL` to a model your gateway serves. For a repository linked to multiple Cloud organizations, set `BEACHSIDE_ORG` to your org slug.
+
+## What runs where
+
+GitHub Actions authenticates with OIDC. Beachside builds a clean Freestyle snapshot on the first run. Later runs reuse it until the setup changes, Pi or the [tracing extension](https://www.npmjs.com/package/@beachside/pi-otel) updates, or the cache expires. Only the review sandbox receives the temporary grants and PR checkout.
+
+Use this for trusted teammates. The job skips forks and drafts. Pi can run shell commands with the granted permissions. Beachside removes the sandbox and revokes the grants on exit. Both expire after 30 minutes if the runner disappears.
+
+For a standalone workflow using GitHub Actions secrets, see [Review pull requests with Pi](/docs/recipes/pr-review/).

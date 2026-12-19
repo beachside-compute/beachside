@@ -17,7 +17,8 @@ The prompt is in the workflow. Edit `TASK` to change what the agent does.
 
 ## Use Beachside Cloud
 
-Keep your OpenRouter key in the credential broker and give Pi temporary access for each run. [Set up Beachside Cloud for these recipes](/docs/recipes/cloud/).
+- [Review PRs with Beachside Cloud](/docs/recipes/cloud-pr-review/). Copy [pr-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pr-review.yml) to give Pi temporary GitHub and OpenRouter access and trace the entire review.
+- [Add a temporary OpenRouter grant to an existing recipe](/docs/recipes/cloud/). Keep GitHub’s built-in token for posting.
 
 ## More examples
 

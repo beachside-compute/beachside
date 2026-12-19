@@ -11,7 +11,7 @@ Identify the external result the user wants. Separate local tests, a pending set
 
 ## One-file GitHub workflows
 
-Start here for a new PR reviewer, issue triager or daily gardener. Check existing workflows first, including renamed files and pending setup PRs. Update the installed recipe in place. Keep the existing credentials and provider unless the user wants to change them.
+Start here for a new PR reviewer, issue triager or daily gardener. Check existing workflows first, including renamed files and pending setup PRs. Update the installed recipe in place. Keep the existing credentials and provider unless the user wants to change them. For new PR reviews with Beachside Cloud, brokered GitHub access or full tracing, use the Cloud workflow below. The following standalone workflows need no account.
 
 | Request                     | Copy from `examples/recipes/` to `.github/workflows/` | Actions secrets                           |
 | --------------------------- | ----------------------------------------------------- | ----------------------------------------- |
@@ -27,9 +27,18 @@ For issue research, check for an existing `issues.labeled` workflow or rule-base
 
 Edit `TASK` to customize the prompt. For new commits add `synchronize` once to the existing review trigger. Preserve the other triggers and checks. Review the diff and follow the target repository's normal PR process. After merge, verify a review on an authorized team PR or run the gardener manually on the default branch with authorization. A gardener run can legitimately produce no changes. To stop a job, disable its workflow. Leave shared secrets alone.
 
-If the user has an OpenRouter key in Beachside Cloud, follow [the shared Pi grant guide](https://beachside.run/docs/recipes/cloud/). With authorization, trust only the default-branch workflow and OpenRouter connection for `issues` (triager) or `pull_request_target` (reviewer). GitHub OIDC identifies the event. Keep the action, label and open-issue checks in the workflow. Add `id-token: write`, keep the provider key on the runner and GitHub's job token for posting, and use `--broker cloud --grant <openrouter-id> --grant-ttl 15m` without a static Beachside or model secret. For brokered GitHub access too, see the PR reviewer below.
+For issue triage or an existing reviewer that uses GitHub’s job token and only needs a brokered model, follow [the shared Pi grant guide](https://beachside.run/docs/recipes/cloud/). With authorization, trust only the default-branch workflow and OpenRouter connection for `issues` (triager) or `pull_request_target` (reviewer). GitHub OIDC identifies the event. Keep the action, label and open-issue checks in the workflow. Add `id-token: write`, keep the provider key on the runner and GitHub's job token for posting, and use `--broker cloud --grant <openrouter-id> --grant-ttl 15m` without a static Beachside or model secret.
 
-## GitHub PR review with a credential broker
+## PR review with Beachside Cloud
+
+Copy [examples/recipes/pr-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pr-review.yml) to `.github/workflows/pr-review.yml` from a reviewed revision. Keep a single reviewer. This [one-file recipe](https://beachside.run/docs/recipes/cloud-pr-review/) gives Pi both grants. Pi posts through `gh`. The CLI caches a clean Freestyle image, traces the run and handles cleanup.
+
+1. Check for `FREESTYLE_API_KEY` by name. Inspect `beachside workflow inspect OWNER/REPO --json` for the target org, installation, model connection and matching rule. Reuse existing connections. Set the GitHub and model IDs in the workflow or the corresponding Actions variables. Keep `id-token: write` and `BEACHSIDE_CLOUD: "1"`. No static Beachside token, GitHub key or model key is needed.
+2. Keep the same-repository and author checks. Customize `TASK`. To review new commits, add `synchronize` to the existing trigger. Follow the repository's normal PR process.
+3. After merge, if trust is missing, preview `beachside workflow trust OWNER/REPO pr-review.yml --event pull_request_target --integration GITHUB_ID --integration MODEL_ID --github-access pr-review --json` with the actual IDs and filename. Check the repository, workflow and access. Apply the reviewed scope with `--apply <plan-id>` when authorized. A trigger activity change alone needs no new trust.
+4. Verify a review on the expected commit and a Cloud trace with `pi.run`, model, tool and sandbox cleanup spans. Never post a probe comment.
+
+## Self-hosted broker or separate review posting step
 
 Look for `pull_request_target`, `beachside:pr-review`, `REVIEW_OPENROUTER`, `.github/beachside/pr-review/README.md` and differently named equivalents. If a setup PR exists, inspect its files before proceeding. Report it as pending until merged. Never install a second reviewer.
 

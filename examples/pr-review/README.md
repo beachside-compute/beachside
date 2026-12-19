@@ -1,6 +1,6 @@
 # Review pull requests with Pi
 
-For a first review, [copy the one-file Pi workflow](../recipes/pi-review.yml) and [add two Actions secrets](https://beachside.run/docs/recipes/pr-review/). If your team uses Beachside Cloud or a self-hosted broker, see [PR reviews with a credential broker](portable/README.md).
+For a first review, [copy the one-file Pi workflow](../recipes/pi-review.yml) and [add two Actions secrets](https://beachside.run/docs/recipes/pr-review/). For brokered GitHub and OpenRouter access and end-to-end tracing, use the [one-file Cloud workflow](../recipes/pr-review.yml) and [setup guide](https://beachside.run/docs/recipes/cloud-pr-review/). For a self-hosted broker, see [PR reviews with a credential broker](portable/README.md).
 
 ## How Beachside reviews its own pull requests
 

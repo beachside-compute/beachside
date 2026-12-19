@@ -108,6 +108,7 @@ export default defineConfig({
             { slug: "docs/recipes/pr-review" },
             { slug: "docs/recipes/issue-triager" },
             { slug: "docs/recipes/code-gardener" },
+            { slug: "docs/recipes/cloud-pr-review" },
             { slug: "docs/recipes/cloud" },
             { slug: "docs/recipes/pi-tracing" },
             { slug: "docs/recipes/opencode" },

@@ -5,6 +5,8 @@ description: Keep your OpenRouter key in Beachside Cloud and give Pi temporary a
 
 Use GitHub Actions OIDC to give the [issue triager](/docs/recipes/issue-triager/) or [PR reviewer](/docs/recipes/pr-review/) a 15-minute OpenRouter grant. The broker keeps your model key. Actions needs neither a Beachside org token nor an OpenRouter key.
 
+For a new reviewer with brokered GitHub access and tracing, [copy the Cloud PR workflow](/docs/recipes/cloud-pr-review/).
+
 ## Connect OpenRouter once
 
 In Beachside Cloud, open **Credentials → Connections** and [add OpenRouter](/docs/cloud/credentials/#connect-a-service). Save the connection ID. We'll use `reviews-router` below. Link the GitHub installation that covers your repository.
@@ -53,5 +55,5 @@ The broker supplies `OPENROUTER_BASE_URL` and a temporary `OPENROUTER_API_KEY`. 
 
 ## Other options
 
-- To broker GitHub access too, use the [PR reviewer with GitHub and model grants](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review/portable). It also supports a self-hosted broker.
+- For a self-hosted broker, see the [reviewer with a separate posting step](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review/portable).
 - [Code Gardener](/docs/recipes/code-gardener/) uses fx and Vercel AI Gateway. Keep its `AI_GATEWAY_API_KEY`. GitHub OIDC supports `schedule` and `workflow_dispatch` as [separate trusted events](/docs/cloud/workflows/).
