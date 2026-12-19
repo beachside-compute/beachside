@@ -25,4 +25,4 @@ env:
 
 Remove any static `BEACHSIDE_TOKEN` from the job to use OIDC. Run the [CI example](/docs/cli/ci/) and check Fleet history. If a grant fails, compare the integration ID with the rule and verify GitHub App access. Edit or remove the trust rule when the workflow changes.
 
-See [Cloud authentication in CI](/docs/cli/cloud/#in-ci) for other opt-ins and the [PR reviewer with a credential broker](/docs/recipes/pr-review/#use-a-credential-broker) for a working application.
+See [Cloud authentication in CI](/docs/cli/cloud/#in-ci) for other opt-ins. To give Pi temporary OpenRouter access, [adapt a GitHub Actions recipe](/docs/recipes/cloud/).

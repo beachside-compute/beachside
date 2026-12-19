@@ -1,6 +1,6 @@
 ---
 name: beachside-recipes
-description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including durable webhook inboxes, MCP Events delivery to Hermes, GitHub PR reviews with OpenRouter, reviews on new commits, Sentry issue fixes on boxd and daily Code Gardener cleanup drafts.
+description: Use when a developer asks to install, adapt, verify or remove a Beachside automation in their repo, including Pi research on labeled GitHub issues, PR reviews with OpenRouter, reviews on new commits, daily Code Gardener cleanup drafts, durable webhook inboxes, MCP Events delivery to Hermes and Sentry issue fixes on boxd.
 ---
 
 # Beachside recipes
@@ -11,20 +11,23 @@ Identify the external result the user wants. Separate local tests, a pending set
 
 ## One-file GitHub workflows
 
-Start here for a new PR reviewer or daily gardener. Check existing workflows first, including renamed files and pending setup PRs. Update the installed recipe in place. Keep the existing credentials and provider unless the user wants to change them.
+Start here for a new PR reviewer, issue triager or daily gardener. Check existing workflows first, including renamed files and pending setup PRs. Update the installed recipe in place. Keep the existing credentials and provider unless the user wants to change them.
 
 | Request                     | Copy from `examples/recipes/` to `.github/workflows/` | Actions secrets                           |
 | --------------------------- | ----------------------------------------------------- | ----------------------------------------- |
 | Review PRs with Pi          | `pi-review.yml`                                       | `FREESTYLE_API_KEY`, `OPENROUTER_API_KEY` |
+| Research issues with Pi     | `issue-triager.yml`                                   | `FREESTYLE_API_KEY`, `OPENROUTER_API_KEY` |
 | Daily Code Gardener with fx | `code-gardener.yml`                                   | `FREESTYLE_API_KEY`, `AI_GATEWAY_API_KEY` |
 
 Fetch just that file from a reviewed commit of `beachside-compute/beachside`. Check Actions secret names with `gh secret list` without reading values. No Beachside login, CLI install on the user's machine, broker, Bun project or workflow trust is needed. The job uses GitHub's own token. Explain that the sandbox receives this token and the model key, and that Actions, Freestyle and the model can all incur charges.
 
-Keep Pi limited to trusted same-repository PRs against the default branch. Only check out PR code in the sandbox. On public repositories, check that GitHub allows `pull_request_target` for this workflow. For fx check that Actions can create PRs and that the default branch is protected.
+For PR review, keep Pi limited to trusted same-repository PRs against the default branch. Only check out PR code in the sandbox. On public repositories, check that GitHub allows `pull_request_target` for this workflow. For fx check that Actions can create PRs and that the default branch is protected.
 
-Edit `TASK` to customize the prompt. For new commits add `synchronize` once to the existing review trigger. Preserve the other triggers and checks. Review the diff and follow the target repository's normal PR process. After merge, verify a review on an authorized team PR or run the gardener manually on the default branch with authorization. A gardener run can legitimately produce no changes. To stop either job, disable its workflow. Leave shared secrets alone.
+For issue research, check for an existing `issues.labeled` workflow or rule-based triager. Use the requested label (default `research`) and check that it exists. Keep the event's title and body in a data file, Pi's tools read-only, and the comment target fixed to the triggering repository and issue number. After merge, an authorized test should skip unrelated labels and post a single comment when the chosen label is added to an open issue. Removing and reapplying the label starts another run and adds a new comment.
 
-If the user mentions a key in the broker, use the broker instructions below. If they want a model-free gardener, use the rule-based version below.
+Edit `TASK` to customize the prompt. For new commits add `synchronize` once to the existing review trigger. Preserve the other triggers and checks. Review the diff and follow the target repository's normal PR process. After merge, verify a review on an authorized team PR or run the gardener manually on the default branch with authorization. A gardener run can legitimately produce no changes. To stop a job, disable its workflow. Leave shared secrets alone.
+
+If the user has an OpenRouter key in Beachside Cloud, follow [the shared Pi grant guide](https://beachside.run/docs/recipes/cloud/) instead of requesting that key. Keep GitHub's job token. For PR review, scope OIDC trust to the workflow and model connection. For issue research, `issues` lacks OIDC support. Only use a runner-side developer org token with authorization for its broader access. Never pass it to the sandbox. If the user wants GitHub access brokered too, see the PR reviewer below. For model-free maintenance, use the rule-based recipes.
 
 ## GitHub PR review with a credential broker
 
@@ -97,7 +100,7 @@ Look for existing schedules, `beachside/code-gardener`, its open or closed PRs a
 
 Confirm the workflow has `contents: write` and `pull-requests: write` with the operator. Never display the token. Explain Actions cost, the duplicate guard and the recovery procedure. No broker or provider setup is needed. Open the setup PR with the enable variable unset. After merge, obtain authorization before enabling or testing on GitHub. Use manual workflow dispatch on the protected default branch with the same enable flag. Verify a quiet run, a draft's exact head and coverage links, then a repeated run with the same PR. Reconcile orphan branches before removal. Keep files shared with other recipes.
 
-## GitHub Issue Triager
+## Rule-based GitHub Issue Triager
 
 Check for an existing `issues.labeled` workflow, `beachside:issue-triager` comments, shared maintenance files and the operator's chosen label. From a single reviewed upstream revision fetch `examples/github-maintenance/TRIAGE.md`, the workflow and the six files it lists. Review the protected default branch, fork and label policy. Test a standalone copy without credentials. Preserve local edits and keep issue text out of shell commands.
 

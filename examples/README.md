@@ -3,6 +3,7 @@
 Each of these agents runs in a single GitHub Actions workflow with the open-source Beachside CLI. Edit `TASK` to change the prompt.
 
 - [Pi review](recipes/pi-review.yml) reads a pull request and posts a review. [Set up Pi](https://beachside.run/docs/recipes/pr-review/).
+- [Pi issue triager](recipes/issue-triager.yml) investigates an open issue when you add the `research` label and posts a comment. [Set up issue triage](https://beachside.run/docs/recipes/issue-triager/).
 - [Code Gardener](recipes/code-gardener.yml) runs fx every morning to find a small cleanup and open a draft PR. [Set up fx](https://beachside.run/docs/recipes/code-gardener/).
 
 ## More examples
@@ -13,7 +14,7 @@ Each of these agents runs in a single GitHub Actions workflow with the open-sour
 
 [Rule-based Code Gardener](github-maintenance/README.md) proposes a small draft PR for duplicate skipped tests and expired cleanup notes. It runs in GitHub Actions.
 
-[GitHub Issue Triager](github-maintenance/TRIAGE.md) posts one updatable research comment for a chosen issue label. It links related work and code without requesting contents write access.
+[Rule-based issue triager](github-maintenance/TRIAGE.md) finds related work and code without a model or sandbox. It updates one research comment per issue.
 
 [Trace a Pi run](https://beachside.run/docs/recipes/pi-tracing/) ([source](pi-tracing/README.md)) shows how to follow model and tool calls.
 

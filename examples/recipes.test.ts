@@ -1,50 +1,80 @@
 import { expect, test } from "bun:test";
+import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 
 const workflow = z.object({
   on: z.record(z.string(), z.unknown()),
+  permissions: z.record(z.string(), z.string()),
   jobs: z.record(
     z.string(),
     z.object({
       if: z.string(),
-      steps: z.tuple([z.object({ uses: z.string() }), z.object({ run: z.string() })]),
+      steps: z.tuple([
+        z.object({ uses: z.string() }),
+        z.object({ env: z.record(z.string(), z.string()), run: z.string() }),
+      ]),
     }),
   ),
 });
 
 for (const [name, modelKey] of [
   ["pi-review", "OPENROUTER_API_KEY"],
+  ["issue-triager", "OPENROUTER_API_KEY"],
   ["code-gardener", "AI_GATEWAY_API_KEY"],
 ]) {
-  test.skipIf(process.platform === "win32")(
+  const triage = name === "issue-triager";
+
+  test.skipIf(process.platform === "win32" || (triage && !process.env.CI && !Bun.which("jq")))(
     `${name} passes the job token and model key to one sandbox`,
     async () => {
       const file = Bun.file(new URL(`./recipes/${name}.yml`, import.meta.url));
-      const { on, jobs } = workflow.parse(Bun.YAML.parse(await file.text()));
+      const { on, jobs, permissions } = workflow.parse(Bun.YAML.parse(await file.text()));
       const [job] = Object.values(jobs);
+      const [setup, step] = job.steps;
       expect(Object.keys(jobs)).toHaveLength(1);
-      expect(job.if).toContain("github.event.repository.default_branch");
+      expect(step.env.GH_TOKEN).toBe("${{ github.token }}");
+
+      if (!triage) expect(job.if).toContain("github.event.repository.default_branch");
 
       if (name === "pi-review") {
         expect(Object.keys(on)).toEqual(["pull_request_target"]);
         expect(job.if).toContain(
           "github.event.pull_request.head.repo.full_name == github.repository",
         );
+      } else if (triage) {
+        expect(on).toEqual({ issues: { types: ["labeled"] } });
+        expect(job.if).toBe(
+          "github.event.label.name == 'research' && github.event.issue.state == 'open'",
+        );
+        expect(permissions).toEqual({ contents: "read", issues: "write" });
+        expect(step.env.ISSUE_NUMBER).toBe("${{ github.event.issue.number }}");
       } else {
         expect(on.schedule).toHaveLength(1);
         expect(on).toHaveProperty("workflow_dispatch");
       }
 
       // Capture the CLI arguments without installing software or contacting a provider.
-      const [setup, step] = job.steps;
       expect(setup.uses).toMatch(
         /^beachside-compute\/beachside\/actions\/setup-beachside@[0-9a-f]{40}$/,
       );
       const script = `beachside() { printf '%s\\0' "$@"; }\n${step.run}`;
+      using dir = mkdtempDisposableSync(join(tmpdir(), "beachside-recipe-"));
+      const report = { title: "Check $HOME", body: "Two lines\n`print(2)`" };
+      const event = join(dir.path, "event.json");
+
+      if (triage) writeFileSync(event, JSON.stringify({ issue: { ...report, number: 42 } }));
 
       const run = (key: string) =>
         Bun.spawnSync(["/bin/bash", "-ec", script], {
-          env: { PATH: "", FREESTYLE_API_KEY: "provider-fixture", [modelKey]: key },
+          cwd: dir.path,
+          env: {
+            PATH: triage ? process.env.PATH : "",
+            GITHUB_EVENT_PATH: event,
+            FREESTYLE_API_KEY: "provider-fixture",
+            [modelKey]: key,
+          },
         });
 
       const missing = run("");
@@ -61,6 +91,18 @@ for (const [name, modelKey] of [
       expect(forwarded).toEqual(expect.arrayContaining(["GH_TOKEN", modelKey, "TASK"]));
       expect(forwarded).not.toContain("FREESTYLE_API_KEY");
       expect(args.join(" ")).not.toContain("-fixture");
+
+      if (triage) {
+        expect(forwarded).toContain("ISSUE_NUMBER");
+        expect(args[args.indexOf("--push") + 1]).toBe("report");
+        expect(JSON.parse(readFileSync(join(dir.path, "report/issue.json"), "utf8"))).toEqual(
+          report,
+        );
+        expect(args.at(-1)).toContain("--tools read,grep,ls ");
+        expect(args.at(-1)).toContain(
+          'gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file',
+        );
+      }
 
       for (const command of [args[args.indexOf("--setup-cmd") + 1], args.at(-1)!]) {
         expect(Bun.spawnSync(["/bin/bash", "-nc", command]).exitCode).toBe(0);
