@@ -12,7 +12,7 @@ const workflow = z.object({
     z.object({
       if: z.string(),
       steps: z.tuple([
-        z.object({ uses: z.string() }),
+        z.object({ uses: z.string().optional(), run: z.string().optional() }),
         z.object({ env: z.record(z.string(), z.string()), run: z.string() }),
       ]),
     }),
@@ -112,3 +112,66 @@ for (const [name, modelKey] of [
     },
   );
 }
+
+test.skipIf(process.platform === "win32" || (!process.env.CI && !Bun.which("jq")))(
+  "Cloud review sends the PR body on stdin and grants GitHub and model access only for the run",
+  async () => {
+    const file = Bun.file(new URL("./recipes/pr-review.yml", import.meta.url));
+    const { on, jobs, permissions } = workflow.parse(Bun.YAML.parse(await file.text()));
+    expect(on).toEqual({ pull_request_target: { types: ["opened", "ready_for_review"] } });
+    expect(permissions).toEqual({ contents: "read", "id-token": "write" });
+    const [install, step] = jobs.review.steps;
+    expect(install.run).toContain("@beachside/cli@latest");
+    expect(install.run).toContain("freestyle@latest");
+    expect(step.env.BEACHSIDE_CLOUD).toBe("1");
+    expect(step.env.BEACHSIDE_PROVIDER).toBe("freestyle");
+
+    using dir = mkdtempDisposableSync(join(tmpdir(), "beachside-cloud-recipe-"));
+    const body = "Two lines\n`echo $FREESTYLE_API_KEY`";
+    writeFileSync(join(dir.path, "event.json"), JSON.stringify({ pull_request: { body } }));
+
+    const script = `
+      npm() { test "$1" = view && echo "$2"; }
+      beachside() { cat > prompt; printf '%s\\0' "$@"; }
+      ${step.run}`;
+
+    const result = Bun.spawnSync(["/bin/bash", "-eo", "pipefail", "-c", script], {
+      cwd: dir.path,
+      env: {
+        ...step.env,
+        PATH: process.env.PATH,
+        GITHUB_EVENT_PATH: "event.json",
+        FREESTYLE_API_KEY: "provider-fixture",
+        GITHUB_CONNECTION: "github-review",
+        GATEWAY: "openrouter",
+      },
+    });
+
+    expect(result.exitCode).toBe(0);
+    const args = result.stdout.toString().split("\0").slice(0, -1);
+    expect(args[0]).toBe("run");
+    expect(args).toEqual(expect.arrayContaining(["--trace", "--cache", "--stdin"]));
+    expect(args[args.indexOf("--broker") + 1]).toBe("cloud");
+    expect(args.filter((_, i) => args[i - 1] === "--grant")).toEqual([
+      "github-review",
+      "openrouter=MODEL_BASE_URL,MODEL_API_KEY",
+    ]);
+    expect(args.filter((_, i) => args[i - 1] === "--env")).toEqual([
+      "GITHUB_REPOSITORY",
+      "HEAD_SHA",
+      "MODEL",
+      "TASK",
+    ]);
+    const setup = args.filter((_, i) => args[i - 1] === "--setup-cmd");
+    expect(setup[1]).toContain("@earendil-works/pi-coding-agent@latest @beachside/pi-otel@latest");
+    expect(args.at(-1)).toContain('--append-system-prompt "$TASK"');
+    expect(args.join(" ")).not.toContain("provider-fixture");
+    expect(readFileSync(join(dir.path, "prompt"), "utf8")).toBe(
+      `Review this PR.\nPR body\n${body}\n`,
+    );
+
+    for (const command of [...setup, args.at(-1)!]) {
+      expect(Bun.spawnSync(["/bin/bash", "-nc", command]).exitCode).toBe(0);
+    }
+  },
+);

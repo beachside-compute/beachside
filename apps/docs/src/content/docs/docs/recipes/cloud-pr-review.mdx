@@ -6,7 +6,7 @@ description: Copy one workflow to have Pi review pull requests with temporary Gi
 import { Code } from "@astrojs/starlight/components";
 import workflow from "../../../../../../../examples/recipes/pr-review.yml?raw";
 
-Pi reads the PR description, checks the diff against a shallow checkout and posts one review with `gh`. Open the run in Beachside Cloud to see sandbox startup, model calls, token counts, tools and cleanup in one trace.
+Pi reads the PR description, checks the diff against a shallow checkout and posts feedback with `gh`. Open the run in Beachside Cloud to see sandbox startup, model calls, token counts, tools and cleanup in one trace.
 
 ## Set it up
 
@@ -27,6 +27,8 @@ Open a same-repository PR against the default branch, or mark a draft ready. For
 
 GitHub Actions authenticates with OIDC. Beachside builds a clean Freestyle snapshot on the first run. Later runs reuse it until the setup changes, Pi or the [tracing extension](https://www.npmjs.com/package/@beachside/pi-otel) updates, or the cache expires. Only the review sandbox receives the temporary grants and PR checkout.
 
-Use this for trusted teammates. The job skips forks and drafts. Pi can run shell commands with the granted permissions. Beachside removes the sandbox and revokes the grants on exit. Both expire after 30 minutes if the runner disappears.
+Beachside removes the sandbox and revokes the grants on exit. Both expire after 30 minutes if the runner disappears.
+
+Use this for trusted teammates. The job skips forks and drafts and installs the latest releases. Pi can run shell commands with the granted permissions. Pi checks for an existing review and a matching head before posting. These checks are in the prompt, so confirm the review on GitHub before retrying an interrupted run.
 
 For a standalone workflow using GitHub Actions secrets, see [Review pull requests with Pi](/docs/recipes/pr-review/).
