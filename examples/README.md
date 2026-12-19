@@ -6,6 +6,10 @@ Each of these agents runs in a single GitHub Actions workflow with the open-sour
 - [Pi issue triager](recipes/issue-triager.yml) investigates an open issue when you add the `research` label and posts a comment. [Set up issue triage](https://beachside.run/docs/recipes/issue-triager/).
 - [Code Gardener](recipes/code-gardener.yml) runs fx every morning to find a small cleanup and open a draft PR. [Set up fx](https://beachside.run/docs/recipes/code-gardener/).
 
+## Beachside Cloud
+
+[PR review with Beachside Cloud](recipes/pr-review.yml) gives Pi temporary GitHub and OpenRouter grants, reuses a Freestyle snapshot and records one trace from startup to cleanup. [Set up the Cloud reviewer](https://beachside.run/docs/recipes/cloud-pr-review/).
+
 ## More examples
 
 [Connect an inbox to Hermes](inbox-hermes/README.md) installs a signed, no-expiry MCP Events subscription on an existing sandbox and verifies both ends. Its [Sentry setup](inbox-hermes/README.md#investigate-production-sentry-issues) can also create the inbox, configure the integration and investigate production errors.

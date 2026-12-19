@@ -3,6 +3,8 @@ title: Trace a Pi run
 description: Run the Pi agent locally or in a boxd sandbox, trace its model and tool calls, and export Beachside SDK metrics from the sandbox host process.
 ---
 
+To trace Pi, run `pi install npm:@beachside/pi-otel@latest` and start a new session with `OTEL_EXPORTER_OTLP_ENDPOINT` set. In a sandbox, `beachside run --trace` supplies the endpoint and parent trace. See the [Cloud PR review workflow](/docs/recipes/cloud-pr-review/) for a complete example.
+
 This recipe runs the [Pi](https://github.com/earendil-works/pi) coding agent in a separate process, asks it to write `4` to `answer.txt` and read it back, then checks the file independently. The host and Pi share one OpenTelemetry trace: the parent passes W3C trace context to Pi, and Pi's model and tool calls appear as children of the host's run span. In the sandbox variant, the Beachside SDK's create, exec and file spans join the same trace.
 
 **Source:** [`examples/pi-tracing`](https://github.com/beachside-compute/beachside/tree/main/examples/pi-tracing).
