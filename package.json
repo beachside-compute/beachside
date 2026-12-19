@@ -56,5 +56,8 @@
     "oxfmt": "0.70.0",
     "oxlint": "1.97.0",
     "typescript": "5.9.3"
+  },
+  "patchedDependencies": {
+    "@beachside/credential-client@0.10.0": "patches/@beachside%2Fcredential-client@0.10.0.patch"
   }
 }
