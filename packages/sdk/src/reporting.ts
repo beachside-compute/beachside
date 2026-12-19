@@ -192,7 +192,7 @@ export const ObservedSandboxRecordRead = z.object({
       nativeId: z.string().min(1),
       generation: z.string().min(1).optional(),
       ownership: z.enum(["borrowed", "verified-created", "unknown"]),
-      receipt: z.string().min(1).optional(),
+      receipt: z.string().min(1).max(4096).optional().catch(undefined),
     })
     .nullable(),
   adopted: z.literal(true).optional(),

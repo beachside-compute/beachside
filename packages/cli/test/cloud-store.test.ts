@@ -490,4 +490,40 @@ test("CloudStateStore.get preserves reference.receipt when projecting SDK-writte
 
   expect(found?.record.profile).toBe("e2b");
   expect(found?.record.reference?.receipt).toBe(receipt);
+
+  for (const [name, badReceipt] of [
+    ["sdk-empty-receipt", ""],
+    ["sdk-long-receipt", "r".repeat(5000)],
+  ] as const) {
+    cloud.active.set(`sandbox/${name}`, {
+      id: `sbx_0000000000000000010${name.length % 10}`,
+      version: "v1",
+      record: {
+        format: 1,
+        kind: "sandbox",
+        name,
+        status: "created",
+        provider: "e2b",
+        createdAt: "2026-12-18T00:00:00.000Z",
+        labels: {},
+        reference: {
+          version: 1,
+          kind: "sandbox",
+          provider: "e2b",
+          scope: {
+            authority: { kind: "account", id: "acc-1" },
+            partition: { region: "us-east-1" },
+          },
+          nativeId: `sbx-${name}`,
+          ownership: "verified-created",
+          receipt: badReceipt,
+        },
+      },
+    });
+
+    const projected = await store.get("sandbox", name);
+
+    expect(projected?.record.profile).toBe("e2b");
+    expect(projected?.record.reference?.receipt).toBeUndefined();
+  }
 });

@@ -39,7 +39,7 @@ let records: {
   labels: Record<string, string>;
   resources?: { vcpus: number; memoryMiB: number };
   region?: string;
-  reference?: { nativeId: string } | null;
+  reference?: { nativeId: string; receipt?: string } | null;
 }[] = [];
 
 /** What the fake provider's inspect answers with. */
@@ -170,7 +170,10 @@ const Sent = z.object({
     labels: z.record(z.string(), z.string()),
     resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).optional(),
     region: z.string().optional(),
-    reference: z.object({ nativeId: z.string() }).nullable().optional(),
+    reference: z
+      .object({ nativeId: z.string(), receipt: z.string().optional() })
+      .nullable()
+      .optional(),
   }),
 });
 
@@ -449,7 +452,12 @@ test("a confirmed suspend sends suspended and a resume sends created, with the c
     { status: "suspended", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
     { status: "created", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
   ]);
+  expect(box.reference?.receipt).toBeTruthy();
   expect(records.map((record) => record.reference?.nativeId)).toEqual([box.id, box.id]);
+  expect(records.map((record) => record.reference?.receipt)).toEqual([
+    box.reference?.receipt,
+    box.reference?.receipt,
+  ]);
 });
 
 test("the requested size is sent when the sandbox's own is unknown or cannot be read", async () => {
@@ -3044,7 +3052,7 @@ test("injected cloud.client still syncs sandbox lifecycle under BEACHSIDE_CLOUD_
   }
 });
 
-test("CloudSync.settle and sandboxLifecycle preserve reference.receipt", async () => {
+test("CloudSync.settle preserves reference.receipt", async () => {
   const receipt = JSON.stringify({ operation: "op_1", submission: "sub_1" });
 
   const reference: SandboxReference = {
