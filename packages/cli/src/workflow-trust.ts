@@ -290,7 +290,7 @@ export async function trustWorkflow(
 
   if (workflow.event === "issues")
     warnings.push(
-      "This rule covers all issue actions for this workflow. Filter by action, label and issue state in the workflow.",
+      "This rule covers all issue actions for this workflow. Check the action, label and issue state in the workflow. In public repositories, restrict who can start paid runs (github.actor for the labeler).",
     );
 
   if (githubAccess.data === "pr-review")

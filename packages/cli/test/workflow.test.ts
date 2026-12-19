@@ -356,7 +356,11 @@ test("self-hosted admin discovery works signed out and remains selected after lo
     })),
   });
 
-  reply("/v1/admin/workflows", { source: "deployment", audience: "own", workflows: [rule] });
+  const workflows = [
+    rule,
+    { ...rule, event: "issues", workflowRef: rule.workflowRef.replace("pr-review", "triage") },
+  ];
+  reply("/v1/admin/workflows", { source: "deployment", audience: "own", workflows });
 
   for (const stored of [
     { brokers },
@@ -370,7 +374,7 @@ test("self-hosted admin discovery works signed out and remains selected after lo
       broker: { kind: "self-hosted", audience: "own", source: "deployment" },
       github: ["work"],
       githubPermissions: null,
-      workflows: [rule],
+      workflows,
       integrations: [{ id: model.id, kind: model.kind }],
     });
   }

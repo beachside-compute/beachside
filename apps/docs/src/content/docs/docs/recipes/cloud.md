@@ -17,6 +17,8 @@ In Beachside Cloud, open **Credentials → Connections** and [add OpenRouter](/d
 
 Trust `.github/workflows/issue-triager.yml` for `issues`. GitHub's OIDC token omits the action, label and issue state. Keep `types: [labeled]` and the job's checks for the `research` label and an open issue in the workflow.
 
+In a public repository, restrict who can start a paid run. For example, add `&& contains(fromJSON('["alice","bob"]'), github.actor)` to the job's `if` condition, replacing the names with your maintainers. On a label event, `github.actor` is the person who added the label.
+
 To [preview the rule from your machine](/docs/cli/cloud/#add-a-missing-rule), substitute your repository and connection ID.
 
 ```sh
