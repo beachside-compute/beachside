@@ -18,6 +18,7 @@ The prompt is in the workflow. Edit `TASK` to change what the agent does.
 ## Use Beachside Cloud
 
 - [Review PRs with Beachside Cloud](/docs/recipes/cloud-pr-review/). Copy [pr-review.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/pr-review.yml) to give Pi temporary GitHub and OpenRouter access and trace the entire review.
+- [Review PRs with the TypeScript SDK](/docs/recipes/sdk-pr-review/). Copy the workflow and script we run on Beachside to customize the reviewer in TypeScript.
 - [Add a temporary OpenRouter grant to an existing recipe](/docs/recipes/cloud/). Keep GitHub’s built-in token for posting.
 
 ## More examples

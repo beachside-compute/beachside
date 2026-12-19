@@ -2,13 +2,17 @@
 
 For a first review, [copy the one-file Pi workflow](../recipes/pi-review.yml) and [add two Actions secrets](https://beachside.run/docs/recipes/pr-review/). For brokered GitHub and OpenRouter access and end-to-end tracing, use the [one-file Cloud workflow](../recipes/pr-review.yml) and [setup guide](https://beachside.run/docs/recipes/cloud-pr-review/). For a self-hosted broker, see [PR reviews with a credential broker](portable/README.md).
 
-## How Beachside reviews its own pull requests
+Beachside's own [workflow](../../.github/workflows/pr-review.yml) runs [the TypeScript SDK recipe](../recipes/review.ts). See [its setup guide](https://beachside.run/docs/recipes/sdk-pr-review/).
 
-A GitHub Actions workflow that reviews each pull request when it is opened ready for review, or when a draft is marked ready. Pi runs in a Freestyle sandbox, reads the change in a clone of the repository without building or running it, and posts one comment-only review: a brief summary plus an inline comment on each line it has a finding about.
+## Shared reviewer for Cloud and the credential broker
+
+The rest of this page describes the original [shared runner](review.ts) used by the Cloud and credential broker repositories.
+
+The GitHub Actions workflow reviews each pull request when it is opened ready for review, or when a draft is marked ready. Pi runs in a Freestyle sandbox, reads the change in a clone of the repository without building or running it, and posts one comment-only review: a brief summary plus an inline comment on each line it has a finding about.
 
 The repository holds no GitHub or model keys. The job asks the [credential broker](https://beachside.run/docs/credential-broker/) for a grant with its own GitHub Actions OIDC token. The grant lets `git` and `gh` in the sandbox reach GitHub, and Pi reach the model gateway, through the broker. The only secret in the repository is the Freestyle API key, which stays on the runner.
 
-- [`.github/workflows/pr-review.yml`](../../.github/workflows/pr-review.yml) runs [`review.ts`](review.ts) for each pull request.
+- Call [`review.ts`](review.ts) from the consuming repository’s workflow.
 - [`.github/workflows/pr-review-maintenance.yml`](../../.github/workflows/pr-review-maintenance.yml) runs [`image.ts`](image.ts) weekly and [`sweep.ts`](sweep.ts) hourly.
 
 ## When it runs

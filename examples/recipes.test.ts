@@ -175,3 +175,109 @@ test.skipIf(process.platform === "win32" || (!process.env.CI && !Bun.which("jq")
     }
   },
 );
+
+test("Beachside runs the SDK recipe from the trusted branch with OIDC", async () => {
+  const file = Bun.file(new URL("../.github/workflows/pr-review.yml", import.meta.url));
+  const step = z.looseObject({ run: z.string().optional() });
+  const review = z.object({ if: z.string(), steps: z.array(step) });
+
+  const { on, jobs, permissions } = workflow
+    .extend({ jobs: z.object({ review }) })
+    .parse(Bun.YAML.parse(await file.text()));
+
+  expect(on).toEqual({ pull_request_target: { types: ["opened", "ready_for_review"] } });
+  expect(permissions).toEqual({ contents: "read", "id-token": "write" });
+  expect(jobs.review.if).toContain(
+    "github.event.pull_request.head.repo.full_name == github.repository",
+  );
+  expect(jobs.review.if).toContain("github.event.repository.default_branch");
+  expect(jobs.review.if).toContain("github.event.pull_request.author_association");
+  expect(jobs.review.steps[0]).toEqual({
+    uses: "actions/checkout@main",
+    with: {
+      "persist-credentials": false,
+      "sparse-checkout": "examples/recipes/review.ts",
+      "sparse-checkout-cone-mode": false,
+    },
+  });
+  expect(jobs.review.steps.at(-1)?.run).toBe('bun "$RUNNER_TEMP/reviewer/review.ts"');
+});
+
+test("the SDK recipe caches clean tools and gives only the reviewer the PR and a grant", () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "sdk-review-"));
+  const sha = "a".repeat(40);
+  const body = "Untrusted\n$(echo $FREESTYLE_API_KEY)";
+  const event = join(dir.path, "event.json");
+  const image = join(dir.path, "image-id");
+  writeFileSync(event, JSON.stringify({ pull_request: { number: 42, body, head: { sha } } }));
+
+  // Run the copyable file unchanged in a separate process. No network or real sandboxes.
+  const fixture = `
+    import { Beachside } from "beachside";
+    const report = { boxes: [], exec: [] };
+    globalThis.fetch = async () => { throw Error("Unexpected network request"); };
+    Beachside.connect = async (_, options) => ({
+      sandboxes: { async with(input, run) {
+        report.boxes.push({ ...input, grant: !!input.grant?.acquire });
+        return run({
+          snapshot: () => ({ snapshot: { reference: { nativeId: "sh-prepared" } } }),
+          exec: command => report.exec.push(command),
+          makeDirectory() {},
+          writeTextFile: (_, text) => { report.models = JSON.parse(text); },
+        });
+      }},
+      close() { console.log(JSON.stringify({ ...report, ...options })); },
+    });
+    await import("./recipes/review.ts");
+  `;
+
+  for (const cold of [true, false]) {
+    const result = Bun.spawnSync([process.execPath, "-e", fixture], {
+      cwd: import.meta.dir,
+      env: {
+        GITHUB_EVENT_PATH: event,
+        GITHUB_REPOSITORY: "acme/web",
+        GITHUB_RUN_ID: "1",
+        REVIEW_IMAGE_FILE: image,
+        REVIEW_MODEL: "sample/model",
+        FREESTYLE_API_KEY: "fixture-provider",
+        BEACHSIDE_BROKER_URL: "https://broker.example.com",
+        BEACHSIDE_BROKER_AUDIENCE: "fixture-audience",
+        ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.com/oidc",
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture-oidc",
+      },
+    });
+
+    expect(result.exitCode).toBe(0);
+    const output = result.stdout.toString();
+    expect(output).not.toContain("fixture-provider");
+    expect(output).not.toContain("fixture-oidc");
+    const { cloud, boxes, exec, models } = JSON.parse(output);
+    expect(cloud).toEqual({ githubActionsOidc: true, trace: true });
+    expect(boxes).toHaveLength(cold ? 2 : 1);
+
+    if (cold) {
+      expect(boxes[0]).toMatchObject({ grant: false, cloud: false, trace: false });
+      expect(boxes[0].setup.join(" ")).toContain("@beachside/pi-otel@latest");
+      expect(readFileSync(image, "utf8")).toBe("sh-prepared");
+    }
+
+    expect(boxes.at(-1)).toMatchObject({
+      environment: { kind: "prepared", value: "sh-prepared" },
+      trace: true,
+      grant: true,
+    });
+    expect(exec[1].slice(-3)).toEqual(["--depth=1", "https://github.com/acme/web.git", sha]);
+    expect(models.providers.broker.apiKey).toBe("$OPENROUTER_API_KEY");
+    const pi = exec.at(-1);
+    expect(pi.stdin).toBe(`Review this PR.\nPR body\n${body}`);
+    expect(pi.trace).toBe(true);
+    expect(pi.env.OTEL_SERVICE_NAME).toBe("pi-pr-review");
+    const args = pi.command.argv;
+    expect(args).toContain("./node_modules/@beachside/pi-otel");
+    expect(args).toContain("sample/model");
+    expect(args.join(" ")).not.toContain(body);
+    expect(args.at(-1)).toContain("acme/web#42");
+    expect(args.at(-1)).toContain("probe");
+  }
+});

@@ -1,0 +1,41 @@
+---
+title: PR reviews with the TypeScript SDK
+description: Copy Beachside's own GitHub Actions workflow and TypeScript script to run Pi in Freestyle with brokered credentials and Cloud tracing.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import script from "../../../../../../../examples/recipes/review.ts?raw";
+import workflow from "../../../../../../../.github/workflows/pr-review.yml?raw";
+
+This is the reviewer we run on Beachside. Pi gets a shallow checkout of the PR, its description and `gh`. It reads the diff and posts one comment-only review. Edit `task` in the script to change what it checks.
+
+Prefer a single file? Use the [Cloud CLI workflow](/docs/recipes/cloud-pr-review/).
+
+## Set it up
+
+1. Copy [review.ts](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/review.ts) and [pr-review.yml](https://github.com/beachside-compute/beachside/blob/main/.github/workflows/pr-review.yml) to the paths below on your default branch. Replace any existing reviewer.
+2. [Trust the workflow](/docs/cloud/workflows/#trust-the-workflow) for `pull_request_target`, with your GitHub and OpenRouter connections and **Read &amp; review PRs** access. Reuse a matching rule. In a public repo, [allow this event](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+3. Run `beachside workflow inspect OWNER/REPO --json` from your signed-in machine. Add `FREESTYLE_API_KEY` as an Actions secret. Set these Actions variables from the result.
+
+| Variable                        | Value                                                                 |
+| ------------------------------- | --------------------------------------------------------------------- |
+| `BEACHSIDE_BROKER_URL`          | `data.broker.url`                                                     |
+| `BEACHSIDE_BROKER_AUDIENCE`     | `data.broker.audience`                                                |
+| `PR_REVIEW_GITHUB_INTEGRATION`  | The installation ID from `data.github`, including `github-`           |
+| `PR_REVIEW_GATEWAY_INTEGRATION` | Your OpenRouter ID from `data.integrations`, defaults to `openrouter` |
+
+Set `BEACHSIDE_ORG` to your org slug if the repo belongs to multiple orgs. Set `PR_REVIEW_MODEL` to change models. Turn on reviews with `PR_REVIEW_ENABLED=true`.
+
+Open a same-repo PR against the default branch or mark a draft ready. Look for the review on GitHub and `pi-pr-review` in Cloud **Traces**. The same trace shows sandbox startup, Pi's model and tool calls, and cleanup.
+
+## The reviewer
+
+<Code code={script} lang="ts" title="examples/recipes/review.ts" />
+
+## The workflow
+
+<Code code={workflow} lang="yaml" title=".github/workflows/pr-review.yml" />
+
+GitHub Actions runs the default branch's script. The first run builds a clean Freestyle image. Runs reuse it for the rest of the week unless Pi or the tracing extension updates. Only the review sandbox receives the checkout and the temporary grant. The SDK revokes the grant and removes the sandbox on exit. Both expire after 30 minutes if the runner disappears.
+
+Use this with trusted teammates. Pi can run shell commands with the granted access. The prompt asks Pi to skip stale or duplicate reviews. Check GitHub before rerunning an interrupted job.

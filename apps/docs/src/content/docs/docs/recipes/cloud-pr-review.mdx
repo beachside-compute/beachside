@@ -8,6 +8,8 @@ import workflow from "../../../../../../../examples/recipes/pr-review.yml?raw";
 
 Pi reads the PR description, checks the diff against a shallow checkout and posts feedback with `gh`. Open the run in Beachside Cloud to see sandbox startup, model calls, token counts, tools and cleanup in one trace.
 
+Prefer TypeScript? Copy [the SDK reviewer we run on Beachside](/docs/recipes/sdk-pr-review/).
+
 ## Set it up
 
 1. In [Cloud credentials](/docs/cloud/credentials/), connect GitHub and OpenRouter if needed. The GitHub installation needs access to this repository. The workflow needs one Actions secret, `FREESTYLE_API_KEY`.
