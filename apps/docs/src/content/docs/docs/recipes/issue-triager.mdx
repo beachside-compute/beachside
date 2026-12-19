@@ -1,0 +1,35 @@
+---
+title: Research GitHub issues with Pi
+description: Add the research label to an open GitHub issue. Pi investigates the code in a fresh sandbox and posts its findings on the issue.
+---
+
+import { Code } from "@astrojs/starlight/components";
+import workflow from "../../../../../../../examples/recipes/issue-triager.yml?raw";
+
+Add the `research` label to an open issue. [Pi](https://pi.dev/) searches the code and tests, then leaves a comment with relevant files and lines, a likely cause and a way to check it. You don't need a Beachside account.
+
+## Set it up
+
+1. In **Settings → Secrets and variables → Actions**, add `FREESTYLE_API_KEY` and `OPENROUTER_API_KEY`. If you already use the [Pi reviewer](/docs/recipes/pr-review/), you can reuse its secrets.
+2. Copy [issue-triager.yml](https://github.com/beachside-compute/beachside/blob/main/examples/recipes/issue-triager.yml) to `.github/workflows/issue-triager.yml` and merge it into your default branch.
+3. Create the `research` label if needed, then add it to an open issue. Look for a comment from **github-actions[bot]**.
+
+<Code code={workflow} lang="yaml" title=".github/workflows/issue-triager.yml" />
+
+## Make it yours
+
+Edit `TASK` to change the comment. For example, ask Pi to suggest acceptance criteria and point to an existing test you could extend.
+
+To use a different label, change `'research'` in the job's `if` condition. Adding another label to an issue that already has `research` skips the job. Remove and reapply `research` to get a fresh comment.
+
+## What runs where
+
+GitHub Actions captures the issue title and body when you add the label. The open-source Beachside CLI starts a [Freestyle](/docs/providers/freestyle/) sandbox and sends it that report. The sandbox clones the default branch, runs Pi with read-only tools and uses `gh issue comment` to post its answer. Pi can inspect tests but can't run them. Beachside removes the sandbox on success or failure.
+
+Only label reports you trust. Pi sends the report and relevant code to OpenRouter. The sandbox receives your model key and a GitHub token that can read code and write issues. Each run uses Actions minutes, sandbox time and model tokens.
+
+Prefer a triager that uses fixed rules and no model? See the [TypeScript example](https://github.com/beachside-compute/beachside/blob/main/examples/github-maintenance/TRIAGE.md).
+
+## Use a credential broker
+
+To keep your OpenRouter key out of the sandbox, [give Pi a temporary grant](/docs/recipes/cloud/#issue-triager). For this trigger, the GitHub runner needs a Beachside Cloud developer token.

@@ -9,7 +9,7 @@ Start with [Getting started](/docs/direct-quickstart/) to install the SDK, run y
 
 To share a fleet with your team, receive webhooks in an [Agent Inbox](/docs/cloud/agent-inbox/) or trace a sandbox command, [get started with Beachside Cloud](/docs/cloud/).
 
-See complete applications in [Recipes](/docs/recipes/): a [pull request reviewer](/docs/recipes/pr-review/) that runs Pi on Freestyle, [traced Pi runs](/docs/recipes/pi-tracing/), and [OpenCode in a Daytona or E2B sandbox](/docs/recipes/opencode/).
+Try a [recipe](/docs/recipes/) to [review pull requests](/docs/recipes/pr-review/), [research GitHub issues](/docs/recipes/issue-triager/) or [open cleanup PRs](/docs/recipes/code-gardener/). Each takes one GitHub Actions workflow.
 
 ## Build with an agent
 

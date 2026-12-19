@@ -36,6 +36,8 @@ Use this workflow for trusted teammates. It skips drafts and forks. Pi can run s
 
 ## Use a credential broker
 
-If you want to keep your model key out of the sandbox, use the [broker version](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review/portable) instead. It works with Beachside Cloud or a self-hosted broker. Pi gets temporary model access and the GitHub runner posts the review.
+To keep your OpenRouter key out of the sandbox, [give Pi a temporary grant](/docs/recipes/cloud/) in this workflow.
+
+If you also want the GitHub runner to post and verify the review, use the [reviewer with brokered GitHub and model access](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review/portable). It works with Beachside Cloud or a self-hosted broker.
 
 [Beachside's own reviewer](https://github.com/beachside-compute/beachside/tree/main/examples/pr-review) also uses a broker and adds image caching and tracing. [See a review it posted](https://github.com/beachside-compute/beachside/pull/295#pullrequestreview-6045037268).

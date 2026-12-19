@@ -40,9 +40,9 @@ npx skills add beachside-compute/beachside --skill beachside -g
 
 ## Install and change a recipe
 
-With [the recipe skill](https://github.com/beachside-compute/beachside/blob/main/skills/beachside-recipes/SKILL.md) installed, try “Use Beachside to review PRs with Pi” or “Set up a daily Code Gardener with fx.” Each starts with one editable workflow. To change it later, try “Also review new commits.”
+With [the recipe skill](https://github.com/beachside-compute/beachside/blob/main/skills/beachside-recipes/SKILL.md) installed, ask your agent “Use Beachside to have Pi [investigate GitHub issues](/docs/recipes/issue-triager/) when I add the research label.” It can also install a [PR reviewer](/docs/recipes/pr-review/) or a [daily Code Gardener](/docs/recipes/code-gardener/). Each starts with one editable workflow.
 
-If you already use a broker, tell the agent “Use Beachside to install PR review. I added an OpenRouter key to the credential broker.” It will use the [broker version](/docs/recipes/pr-review/#use-a-credential-broker).
+To customize a recipe, try “Also review new commits.” If you already use a broker, tell the agent “Use Beachside to install PR review. I added an OpenRouter key to the credential broker.” See [how to give Pi a temporary grant](/docs/recipes/cloud/).
 
 ## Reading docs as Markdown
 

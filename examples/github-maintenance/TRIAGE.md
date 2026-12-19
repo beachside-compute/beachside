@@ -1,4 +1,6 @@
-# GitHub Issue Triager
+# Rule-based GitHub issue triager
+
+Want Pi to investigate the issue in a sandbox? Use the [one-file Pi workflow](https://beachside.run/docs/recipes/issue-triager/). This version uses fixed rules and runs entirely in GitHub Actions.
 
 Add the `research` label to an open issue to get one editable research comment with code links, related work, a reproduction plan, open questions and proposed acceptance criteria. Set `ISSUE_TRIAGER_LABEL` to the exact label name without extra whitespace. Matching ignores case. A maintainer must enable the workflow before it runs.
 
