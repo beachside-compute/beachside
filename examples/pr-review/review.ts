@@ -145,7 +145,7 @@ export async function review(
       },
       // Pi discovers project settings from its working directory, so it runs outside the checkout.
       cwd: HOME,
-      env: { PATH, PI_TELEMETRY: "0" },
+      env: { PATH, PI_TELEMETRY: "0", ...(options.trace && { OTEL_SERVICE_NAME: "pi-pr-review" }) },
       ...(options.trace && { trace: true }),
       deadlineSeconds: 1_200,
       maxOutputBytes: 262_144,

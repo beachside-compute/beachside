@@ -111,7 +111,8 @@ try {
     const file = join(temporary, path, "package.json");
     const manifest = JSON.parse(readFileSync(file, "utf8"));
 
-    manifest.version = "0.1.0";
+    // Exercise both historical releases and a new independent package awaiting its first release.
+    manifest.version = manifest.name === "@beachside/pi-otel" ? "0.0.0" : "0.1.0";
     manifest.private = false;
     manifest.repository = {
       type: "git",
@@ -246,7 +247,7 @@ if (args[1] === "view") {
 
   const initialVersions = readVersions(paths);
 
-  // 1. CLI-only change: bumps ONLY @beachside/cli, leaving all 13 other packages untouched.
+  // 1. A CLI-only change leaves the other packages untouched.
   changeset("fixture-cli-only", { "@beachside/cli": "patch" }, "Verify a CLI-only release.");
   run("bunx", ["changeset", "version"], temporary, { GITHUB_TOKEN: githubToken });
   run("bun", ["scripts/refresh-workspace-lock.mjs"]);
@@ -408,6 +409,8 @@ if (args[1] === "view") {
 
   const expectedCascadeVersions = Object.fromEntries(
     Object.entries(afterDaytonaVersions).map(([name, version]) => {
+      if (name === "@beachside/pi-otel") return [name, version];
+
       if (name === "@beachside/adapter") return [name, "0.2.0"];
       const [major, minor, patch] = version.split(".").map(Number);
 
@@ -437,9 +440,11 @@ if (args[1] === "view") {
   );
 
   assertEqual(
-    qualified.releases.length,
-    paths.length,
-    "Adapter cascade should target all 14 public packages",
+    qualified.releases.map((entry) => entry.name).sort(),
+    Object.keys(afterAdapterVersions)
+      .filter((name) => name !== "@beachside/pi-otel")
+      .sort(),
+    "Adapter releases should leave the independent Pi extension alone",
   );
   const releaseOrder = qualified.releases.map((entry) => entry.name);
 
