@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -71,6 +71,7 @@ for (const [name, modelKey] of [
           cwd: dir.path,
           env: {
             PATH: triage ? process.env.PATH : "",
+            RUNNER_TEMP: dir.path,
             GITHUB_EVENT_PATH: event,
             FREESTYLE_API_KEY: "provider-fixture",
             [modelKey]: key,
@@ -94,10 +95,11 @@ for (const [name, modelKey] of [
 
       if (triage) {
         expect(forwarded).toContain("ISSUE_NUMBER");
-        expect(args[args.indexOf("--push") + 1]).toBe("report");
-        expect(JSON.parse(readFileSync(join(dir.path, "report/issue.json"), "utf8"))).toEqual(
-          report,
-        );
+        const folder = args[args.indexOf("--push") + 1];
+        expect(folder.startsWith(join(dir.path, "issue."))).toBe(true);
+        expect(readdirSync(folder)).toEqual(["issue.json"]);
+        expect(JSON.parse(readFileSync(join(folder, "issue.json"), "utf8"))).toEqual(report);
+        expect(args.at(-1)).toContain('--append-system-prompt "$TASK" < ../issue.json');
         expect(args.at(-1)).toContain("--tools read,grep,ls ");
         expect(args.at(-1)).toContain(
           'gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file',

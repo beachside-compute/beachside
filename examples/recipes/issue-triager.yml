@@ -35,9 +35,10 @@ jobs:
             more information, ask a specific question. Never include secrets.
         run: |
           : "${FREESTYLE_API_KEY:?Add the FREESTYLE_API_KEY secret}" "${OPENROUTER_API_KEY:?Add the OPENROUTER_API_KEY secret}"
-          mkdir report
-          jq '.issue | {title, body}' "$GITHUB_EVENT_PATH" > report/issue.json
-          beachside run --prepared freestyle/ubuntu-sm --ttl 15m --timeout 10m --push report \
+          report=$(mktemp -d "$RUNNER_TEMP/issue.XXXXXX")
+          jq '.issue | {title, body}' "$GITHUB_EVENT_PATH" > "$report/issue.json"
+          beachside run --prepared freestyle/ubuntu-sm --ttl 15m --timeout 10m \
+            --push "$report" --include-ignored \
             --env GH_TOKEN --env GITHUB_REPOSITORY --env ISSUE_NUMBER --env OPENROUTER_API_KEY --env TASK \
             --setup-cmd 'set -e
               cd "$HOME"
@@ -52,7 +53,8 @@ jobs:
               cd repo
               env -u GH_TOKEN "$HOME/pi/pi" --print --no-session --offline --no-approve --no-extensions --no-mcp \
                 --no-context-files --tools read,grep,ls --provider openrouter --model openai/gpt-5-mini \
-                "$TASK" < ../issue.json > ../findings.md 2>/dev/null || { echo "Pi failed to investigate the issue" >&2; exit 1; }
+                --append-system-prompt "$TASK" < ../issue.json > ../findings.md 2>/dev/null \
+                || { echo "Pi failed to investigate the issue" >&2; exit 1; }
               grep -q "[^[:space:]]" ../findings.md || { echo "Pi returned no findings" >&2; exit 1; }
               gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file ../findings.md
             '
