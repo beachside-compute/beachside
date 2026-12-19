@@ -14,6 +14,7 @@ import { Beachside, BeachsideError, Image, SandboxCleanupError, diagnosticContex
 import { CloudSync, cloudSync, readCliCloudSession } from "./cloud-sync";
 import {
   BuiltInTracer,
+  ObservedSandboxRecord,
   StateClient,
   StateRecordPayload,
   createGitHubOidcTokenProvider,
@@ -38,7 +39,7 @@ let records: {
   labels: Record<string, string>;
   resources?: { vcpus: number; memoryMiB: number };
   region?: string;
-  reference?: { nativeId: string } | null;
+  reference?: { nativeId: string; receipt?: string } | null;
 }[] = [];
 
 /** What the fake provider's inspect answers with. */
@@ -169,7 +170,10 @@ const Sent = z.object({
     labels: z.record(z.string(), z.string()),
     resources: z.object({ vcpus: z.number(), memoryMiB: z.number() }).optional(),
     region: z.string().optional(),
-    reference: z.object({ nativeId: z.string() }).nullable().optional(),
+    reference: z
+      .object({ nativeId: z.string(), receipt: z.string().optional() })
+      .nullable()
+      .optional(),
   }),
 });
 
@@ -448,7 +452,12 @@ test("a confirmed suspend sends suspended and a resume sends created, with the c
     { status: "suspended", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
     { status: "created", resources: { vcpus: 2, memoryMiB: 4096 }, region: "eu-1" },
   ]);
+  expect(box.reference?.receipt).toBeTruthy();
   expect(records.map((record) => record.reference?.nativeId)).toEqual([box.id, box.id]);
+  expect(records.map((record) => record.reference?.receipt)).toEqual([
+    box.reference?.receipt,
+    box.reference?.receipt,
+  ]);
 });
 
 test("the requested size is sent when the sandbox's own is unknown or cannot be read", async () => {
@@ -3042,4 +3051,64 @@ test("injected cloud.client still syncs sandbox lifecycle under BEACHSIDE_CLOUD_
     if (previous === undefined) delete process.env.BEACHSIDE_CLOUD_REPORTING;
     else process.env.BEACHSIDE_CLOUD_REPORTING = previous;
   }
+});
+
+test("CloudSync.settle preserves reference.receipt", async () => {
+  const receipt = JSON.stringify({ operation: "op_1", submission: "sub_1" });
+
+  const reference: SandboxReference = {
+    version: 1,
+    kind: "sandbox",
+    provider: "e2b",
+    scope: { authority: { kind: "account", id: "acc_1" }, partition: { region: "us-east-1" } },
+    nativeId: "sbx_native_1",
+    ownership: "verified-created",
+    receipt,
+  };
+
+  const puts: ObservedSandboxRecord[] = [];
+  let seq = 0;
+
+  const fakeFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+
+      if (url.pathname === "/api/token") {
+        return Response.json({
+          org: { id: "org_1", slug: "org-1", name: "Org 1" },
+          role: "developer",
+          name: "tok",
+        });
+      }
+
+      if (init?.method === "PUT") {
+        const body = z
+          .object({ record: ObservedSandboxRecord })
+          .parse(JSON.parse(String(init.body)));
+
+        puts.push(body.record);
+        seq += 1;
+
+        return Response.json(
+          { id: "sbx_00000000000000000001", version: `v${seq}` },
+          { status: seq === 1 ? 201 : 200 },
+        );
+      }
+
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const sync = cloudSync(
+    { url: "https://cloud.beachsidecompute.com", token: "bst_test", fetch: fakeFetch, retries: 0 },
+    "e2b",
+  )!;
+
+  const registration = await sync.register({ name: "receipt-box" });
+  const settled = await sync.settle(registration, "created", reference);
+
+  expect(puts).toHaveLength(2);
+  expect(puts[1]?.reference?.receipt).toBe(receipt);
+  expect(ObservedSandboxRecord.parse(settled.record).reference?.receipt).toBe(receipt);
 });
