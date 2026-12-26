@@ -188,7 +188,7 @@
     },
     "packages/providers/e2b": {
       "name": "@beachside/e2b",
-      "version": "0.28.2",
+      "version": "0.28.3",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
         "e2b": "2.63.0",
@@ -247,7 +247,7 @@
     },
     "packages/providers/render": {
       "name": "@beachside/render",
-      "version": "0.28.0",
+      "version": "0.29.0",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
         "@renderinc/sdk": "1.18.0",
