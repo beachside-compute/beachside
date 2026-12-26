@@ -79,7 +79,7 @@ When no native size is big enough, `Beachside.connect` rejects with `UNSUPPORTED
 | Daytona     | Applied when the adapter builds a snapshot from an OCI image. A prepared snapshot must already meet the size.                   |
 | E2B         | Applied when the adapter builds a template from an OCI image. A prepared template must already meet the size.                   |
 
-Daytona and E2B fix a sandbox's size when they build its snapshot or template. With `resources` set, they build OCI images (including `images.build`) at that size, rounded up to whole vCPUs and whole GiB on Daytona, or to 1 or an even number of vCPUs and an even number of MiB on E2B. Before creating from a prepared image, they read its size and reject with `UNSUPPORTED` if it is smaller or unreported, so E2B's public `base` template is rejected. Snapshot restores keep the size of the captured sandbox.
+Daytona and E2B fix a sandbox's size when they build its snapshot or template. With `resources` set, they build OCI images (including `images.build`) at that size, rounded up to whole vCPUs and whole GiB on Daytona, or to 1 or an even number of vCPUs and an even number of MiB (at least 128) on E2B. Before creating from a prepared image, they read its size and reject with `UNSUPPORTED` if it is smaller or unreported, so E2B's public `base` template is rejected. Snapshot restores keep the size of the captured sandbox.
 
 ### Cleanup options and failures
 

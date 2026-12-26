@@ -471,9 +471,12 @@ describe("Beachside sandbox", () => {
         expect(after.nonce).toBe(memoryBefore.nonce);
         expect(after.count).toBeGreaterThan(memoryBefore.count);
 
-        // exe.dev VMs have no lifetime; every other preserving provider reports one.
+        // exe.dev VMs have no lifetime, and Render restarts its timeout without reporting the
+        // new deadline; every other preserving provider reports one.
         if (t.client.provider === "exe-dev")
           expect(resumed.observation.expires).toEqual(before.expires);
+        else if (t.client.provider === "render")
+          expect(resumed.observation.expires.status).toBe("unknown");
         else expect(resumed.observation.expires.status).toBe("known");
       }
       // Shared afterAll cleanup destroys the owned logical sandbox from any state.

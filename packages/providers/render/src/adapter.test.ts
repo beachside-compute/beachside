@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, setSystemTime } from "bun:test";
 import { adapterSuite } from "@beachside/adapter/testing";
 import { Beachside, Image, type BeachsideClient } from "beachside";
 import { createRenderAdapter } from "./adapter";
@@ -433,6 +433,16 @@ describe("@beachside/render adapter", () => {
 
     const reopened = await rotatedClient.sandboxes.get(primaryRef);
     expect(reopened.id).toBe(primaryBox.id);
+
+    // Running past the first deadline means another connection suspended and resumed it.
+    expect((await reopened.inspect()).expires.status).toBe("known");
+
+    try {
+      setSystemTime(Date.now() + 901_000);
+      expect((await reopened.inspect()).expires.status).toBe("unknown");
+    } finally {
+      setSystemTime();
+    }
 
     // sandboxList returns reopenable references, labels: null, and createdAt.
     const listed = await rotatedClient.sandboxes.list();

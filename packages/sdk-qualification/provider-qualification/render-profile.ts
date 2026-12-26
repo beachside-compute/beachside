@@ -12,7 +12,7 @@ const Routing = z.strictObject({
 
 export default defineProviderProfile({
   id: "render",
-  nativeVersion: "renderinc/sdk 1.13.0",
+  nativeVersion: "renderinc/sdk 1.18.0",
   configuredEnvironment: true,
   fileNoClobber: true,
   credentialVariables: ["RENDER_API_KEY", "RENDER_WORKSPACE_ID", "RENDER_SANDBOX_GROUP_ID"],
