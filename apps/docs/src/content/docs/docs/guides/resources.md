@@ -65,19 +65,21 @@ console.log((await box.inspect()).resources); // { status: "known", value: { vcp
 
 When no native size is big enough, `Beachside.connect` rejects with `UNSUPPORTED` before contacting the provider, and the message names the provider's largest size. `inspect().resources` reports the size the sandbox actually has, or `unknown` when the provider does not say.
 
-| Adapter   | How `resources` is applied                                                                                                      |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| boxd      | Smallest size class: 1, 2, 4 or 8 vCPUs with 4 GiB of memory per vCPU.                                                          |
-| Vercel    | Smallest vCPU count (1 or an even number up to 32) with 2 GiB per vCPU. Your plan's limit still applies.                        |
-| Boat      | Smallest machine type: `small` 2/4 GiB, `default` 4/8 GiB, `large` 8/16 GiB, `xlarge` 16/32 GiB.                                |
-| Freestyle | Smallest Ubuntu base snapshot: `freestyle/ubuntu-sm` 2/4 GiB up to `freestyle/ubuntu-2xl` 32/64 GiB. Not with a custom `image`. |
-| Archil    | Exact size: vCPUs rounded up to a whole number (1 to 32), memory as given (256 MiB to 64 GiB).                                  |
-| exe.dev   | Smallest whole vCPU count (1 to 32) with 2 GiB per vCPU, sent as `--cpu` and `--memory`. Pools and plans cap the size.          |
-| Modal     | Reserves one physical core per 2 vCPUs, at least 0.25 vCPU, and memory as given. Reported only when both numbers are set.       |
-| Daytona   | Applied when the adapter builds a snapshot from an OCI image. A prepared snapshot must already meet the size.                   |
-| E2B       | Applied when the adapter builds a template from an OCI image. A prepared template must already meet the size.                   |
+| Adapter     | How `resources` is applied                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| boxd        | Smallest size class: 1, 2, 4 or 8 vCPUs with 4 GiB of memory per vCPU.                                                          |
+| Vercel      | Smallest vCPU count (1 or an even number up to 32) with 2 GiB per vCPU. Your plan's limit still applies.                        |
+| Boat        | Smallest machine type: `small` 2/4 GiB, `default` 4/8 GiB, `large` 8/16 GiB, `xlarge` 16/32 GiB.                                |
+| Freestyle   | Smallest Ubuntu base snapshot: `freestyle/ubuntu-sm` 2/4 GiB up to `freestyle/ubuntu-2xl` 32/64 GiB. Not with a custom `image`. |
+| Archil      | Exact size: vCPUs rounded up to a whole number (1 to 32), memory as given (256 MiB to 64 GiB).                                  |
+| exe.dev     | Smallest whole vCPU count (1 to 32) with 2 GiB per vCPU, sent as `--cpu` and `--memory`. Pools and plans cap the size.          |
+| Modal       | Reserves one physical core per 2 vCPUs, at least 0.25 vCPU, and memory as given. Reported only when both numbers are set.       |
+| Render      | Smallest plan: `1c-2g`, `2c-4g`, `4c-8g`, `8c-16g`, `16c-32g`, `32c-64g` or `32c-128g`.                                         |
+| Upstash Box | Smallest box: `small` 2/4 GiB, `medium` 4/8 GiB or `large` 8/16 GiB.                                                            |
+| Daytona     | Applied when the adapter builds a snapshot from an OCI image. A prepared snapshot must already meet the size.                   |
+| E2B         | Applied when the adapter builds a template from an OCI image. A prepared template must already meet the size.                   |
 
-Daytona and E2B fix a sandbox's size when they build its snapshot or template. With `resources` set, they build OCI images (including `images.build`) at that size, rounded up to whole vCPUs and whole GiB on Daytona or an even number of MiB on E2B. Before creating from a prepared image, they read its size and reject with `UNSUPPORTED` if it is smaller or unreported, so E2B's public `base` template is rejected. Snapshot restores keep the size of the captured sandbox.
+Daytona and E2B fix a sandbox's size when they build its snapshot or template. With `resources` set, they build OCI images (including `images.build`) at that size, rounded up to whole vCPUs and whole GiB on Daytona, or to 1 or an even number of vCPUs and an even number of MiB (at least 128) on E2B. Before creating from a prepared image, they read its size and reject with `UNSUPPORTED` if it is smaller or unreported, so E2B's public `base` template is rejected. Snapshot restores keep the size of the captured sandbox.
 
 ### Cleanup options and failures
 

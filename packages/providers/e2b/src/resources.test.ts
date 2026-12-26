@@ -92,4 +92,18 @@ test("E2B resources size built templates and gate prepared ones before any effec
   } finally {
     await client.close();
   }
+
+  // E2B refuses odd vCPU counts above 1 and less than 128 MiB.
+  const odd = await Beachside.connect({
+    adapter: createE2BAdapter(() => transport),
+    config: { resources: { vcpus: 3, memoryMiB: 64 } },
+    credentials: { apiKey: "private-key" },
+  });
+
+  try {
+    await odd.sandboxes.create({ environment: Image.oci("python:3.13") });
+    expect(builds.at(-1)).toEqual({ cpuCount: 4, memoryMB: 128 });
+  } finally {
+    await odd.close();
+  }
 });

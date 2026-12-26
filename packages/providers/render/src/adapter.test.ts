@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, setSystemTime } from "bun:test";
 import { adapterSuite } from "@beachside/adapter/testing";
 import { Beachside, Image, type BeachsideClient } from "beachside";
 import { createRenderAdapter } from "./adapter";
@@ -191,7 +191,7 @@ describe("@beachside/render adapter", () => {
           resources: { vcpus: 64 },
         },
       }),
-    ).rejects.toThrow(/8 vCPU/);
+    ).rejects.toThrow(/32 vCPU/);
 
     // Protected preview rejects before provider IO.
     await expect(
@@ -286,11 +286,14 @@ describe("@beachside/render adapter", () => {
     const listedImages = await client.images.list();
     expect(listedImages.items.length).toBe(1);
 
-    // Suspend and resume.
+    // Suspend and resume. Resuming restarts Render's timeout, so the first deadline no longer holds.
+    expect((await box.inspect()).expires.status).toBe("known");
     const suspended = await box.suspend();
     expect(suspended.preserve).toBe("filesystem+memory");
+    expect((await box.inspect()).expires.status).toBe("unknown");
     const resumed = await box.resume();
     expect(resumed.execution).toBe("resumed");
+    expect((await box.inspect()).expires.status).toBe("unknown");
 
     // Snapshot capture, inspect, list, restore, delete.
     const snap = await box.snapshot();
@@ -430,6 +433,16 @@ describe("@beachside/render adapter", () => {
 
     const reopened = await rotatedClient.sandboxes.get(primaryRef);
     expect(reopened.id).toBe(primaryBox.id);
+
+    // Running past the first deadline means another connection suspended and resumed it.
+    expect((await reopened.inspect()).expires.status).toBe("known");
+
+    try {
+      setSystemTime(Date.now() + 901_000);
+      expect((await reopened.inspect()).expires.status).toBe("unknown");
+    } finally {
+      setSystemTime();
+    }
 
     // sandboxList returns reopenable references, labels: null, and createdAt.
     const listed = await rotatedClient.sandboxes.list();
