@@ -233,7 +233,7 @@
     },
     "packages/providers/modal": {
       "name": "@beachside/modal",
-      "version": "0.27.3",
+      "version": "0.27.4",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
         "@bufbuild/protobuf": "2.0.0",
