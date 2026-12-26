@@ -1,5 +1,11 @@
 # @beachside/modal
 
+## 0.27.4
+
+### Patch Changes
+
+- [#502](https://github.com/beachside-compute/beachside/pull/502) [`d830111`](https://github.com/beachside-compute/beachside/commit/d830111edd1e960f7d17f2e928a77bc9a9464a0a) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Reserve the CPU you ask for on Modal. Modal counts physical cores, each two vCPUs, but the adapter sent `resources.vcpus` as cores and so reserved, and billed, twice the request. `vcpus: 2` now reserves one core instead of two; double `vcpus` to keep the previous reservation. Sandboxes without `resources.vcpus` are unaffected.
+
 ## 0.27.3
 
 ### Patch Changes
