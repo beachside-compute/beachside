@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "zod": "4.6.6",
-    "tar-stream": "3.2.2",
+    "tar-stream": "3.3.0",
     "@beachside/adapter": "workspace:*"
   },
   "devDependencies": {
