@@ -250,7 +250,7 @@
       "version": "0.28.0",
       "dependencies": {
         "@beachside/adapter": "workspace:*",
-        "@renderinc/sdk": "1.13.0",
+        "@renderinc/sdk": "1.18.0",
         "zod": "4.6.6",
       },
       "devDependencies": {
@@ -469,6 +469,8 @@
     "@beachside/vercel": ["@beachside/vercel@workspace:packages/providers/vercel"],
 
     "@boatdev/sdk": ["@boatdev/sdk@1.16.0", "", { "dependencies": { "age-encryption": "^0.3.1" } }, "sha512-KmYfMEico6XSjDrVYjaZNRLjRmJWfLHESCHlmu5JecoVPxi+S7YUgdUDIfWmqzxuFuAXttDyArKFYU33J8MOsA=="],
+
+    "@bokuweb/zstd-wasm": ["@bokuweb/zstd-wasm@0.0.28", "", {}, "sha512-Dr3nA0oo1ZpoesYLurdoDAYJfLyomjzHT3emXJYsCLPqajv8O17VEwUE6Vve94ERqoNopD81tS5EurXymOp2aw=="],
 
     "@boxd-sh/sdk": ["@boxd-sh/sdk@0.3.9", "", { "dependencies": { "@bufbuild/protobuf": "^2.10.2", "@grpc/grpc-js": "^1.12.0" } }, "sha512-8FkMQJ0fssG4kOqzWGB5Mr83UUFWOd/8Mn8aUrRk0/K79jg39xIk7vO0oWQtEs1fvcs1BRXLR0BTLVmRPJywPA=="],
 
@@ -1014,7 +1016,7 @@
 
     "@redis/time-series": ["@redis/time-series@5.12.5", "", { "peerDependencies": { "@redis/client": "^5.12.5" } }, "sha512-0XoP5jbzYJ8eIIcCl4oiqQ5aYt8Z+5LZiRy2IP0stDa1vQdixMZ2SRihahBTRdTLU9e77UOkvPaih+7Rn0dtXA=="],
 
-    "@renderinc/sdk": ["@renderinc/sdk@1.13.0", "", { "dependencies": { "eventsource": "^4.0.0", "openapi-fetch": "^0.15.0", "redis": "^5.11.0" } }, "sha512-URK3VreARlVfWbExbclbRtJDzkypmVIAXAKvcg2OpjoRuME0E4u8VmIlv74o8BXPYGy4Bb5lgkXEMGoQRO06Pw=="],
+    "@renderinc/sdk": ["@renderinc/sdk@1.18.0", "", { "dependencies": { "@bokuweb/zstd-wasm": "^0.0.28", "eventsource": "^4.0.0", "openapi-fetch": "^0.15.0", "redis": "^5.11.0", "ws": "^8.23.1" } }, "sha512-8oRlDnwJn4WYq/0wAy4FpjkhXdtmPnQJcEm8rsWgdcqvaehMI7a/tia3bZWy+Vwd23viVGGF+B1hCKt7BKzSZg=="],
 
     "@rolldown/binding-android-arm-eabi": ["@rolldown/binding-android-arm-eabi@1.3.4", "", { "os": "android", "cpu": "arm" }, "sha512-xCW8CkL/ualx/SbYqeG9iK87lJCZGDQ0soE+kaORJ0Bd+pHALyE4qK7BStmEAyYWLEzZ3/biSIpA6/7GDFvzIg=="],
 
@@ -2097,6 +2099,8 @@
     "@poppinss/dumper/supports-color": ["supports-color@10.2.2", "", {}, "sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g=="],
 
     "@renderinc/sdk/openapi-fetch": ["openapi-fetch@0.15.2", "", { "dependencies": { "openapi-typescript-helpers": "^0.0.15" } }, "sha512-rdYTzUmSsJevmNqg7fwUVGuKc2Gfb9h6ph74EVPkPfIGJaZTfqdIbJahtbJ3qg1LKinln30hqZniLnKpH0RJBg=="],
+
+    "@renderinc/sdk/ws": ["ws@8.23.4", "", { "peerDependencies": { "bufferutil": "^4.0.1", "utf-8-validate": ">=5.0.2" }, "optionalPeers": ["bufferutil", "utf-8-validate"] }, "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw=="],
 
     "@rolldown/binding-wasm32-wasi/@oxc-project/types": ["@oxc-project/types@0.160.0", "", {}, "sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA=="],
 

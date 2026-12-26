@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@beachside/adapter": "workspace:*",
-    "@renderinc/sdk": "1.13.0",
+    "@renderinc/sdk": "1.18.0",
     "zod": "4.6.6"
   },
   "devDependencies": {

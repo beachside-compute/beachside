@@ -73,6 +73,9 @@ const PLANS = [
   { plan: "2c-4g", vcpus: 2, memoryMiB: 4096 },
   { plan: "4c-8g", vcpus: 4, memoryMiB: 8192 },
   { plan: "8c-16g", vcpus: 8, memoryMiB: 16384 },
+  { plan: "16c-32g", vcpus: 16, memoryMiB: 32768 },
+  { plan: "32c-64g", vcpus: 32, memoryMiB: 65536 },
+  { plan: "32c-128g", vcpus: 32, memoryMiB: 131072 },
 ] as const;
 
 type PlanSpec = (typeof PLANS)[number];
@@ -399,6 +402,8 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
 
       const activeProcesses = new Set<NativeProcess>();
       const heldSandboxes = new Set<string>();
+      // Render restarts the runtime timeout on resume and does not report the new deadline.
+      const everSuspended = new Set<string>();
 
       host.onClose(async () => {
         for (const proc of activeProcesses) {
@@ -539,17 +544,27 @@ export function createRenderAdapter(options: RenderAdapterOptions = {}) {
       function toSandboxInfo(native: RenderSandbox, ref?: Sandbox["reference"]): SandboxInfo {
         const base = unknownSandboxFacts();
         const resources = planResources(native.plan);
-        const createdMs = Date.parse(native.createdAt);
+        const deadlineMs = Date.parse(native.createdAt) + native.timeoutSeconds * 1000;
+
+        if (["suspending", "suspended", "resuming"].includes(native.status))
+          everSuspended.add(native.id);
+
+        // Still running past the first deadline means another connection suspended and resumed it.
+        const timerRestarted =
+          everSuspended.has(native.id) || (native.status === "running" && deadlineMs <= Date.now());
 
         const expires =
-          native.timeoutSeconds > 0 && Number.isFinite(createdMs)
-            ? nativeDeadline(
-                new Date(createdMs + native.timeoutSeconds * 1000).toISOString(),
-                "running-session",
-              )
-            : native.timeoutSeconds === 0
-              ? ({ status: "none" } as const)
-              : base.expires;
+          native.timeoutSeconds === 0
+            ? ({ status: "none" } as const)
+            : timerRestarted
+              ? ({
+                  status: "unknown",
+                  reason:
+                    "Render restarts the runtime timeout on resume and does not report the new deadline",
+                } as const)
+              : native.timeoutSeconds > 0 && Number.isFinite(deadlineMs)
+                ? nativeDeadline(new Date(deadlineMs).toISOString(), "running-session")
+                : base.expires;
 
         const idleStop =
           native.idleTimeoutSeconds > 0

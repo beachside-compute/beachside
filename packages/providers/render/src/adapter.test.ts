@@ -191,7 +191,7 @@ describe("@beachside/render adapter", () => {
           resources: { vcpus: 64 },
         },
       }),
-    ).rejects.toThrow(/8 vCPU/);
+    ).rejects.toThrow(/32 vCPU/);
 
     // Protected preview rejects before provider IO.
     await expect(
@@ -286,11 +286,14 @@ describe("@beachside/render adapter", () => {
     const listedImages = await client.images.list();
     expect(listedImages.items.length).toBe(1);
 
-    // Suspend and resume.
+    // Suspend and resume. Resuming restarts Render's timeout, so the first deadline no longer holds.
+    expect((await box.inspect()).expires.status).toBe("known");
     const suspended = await box.suspend();
     expect(suspended.preserve).toBe("filesystem+memory");
+    expect((await box.inspect()).expires.status).toBe("unknown");
     const resumed = await box.resume();
     expect(resumed.execution).toBe("resumed");
+    expect((await box.inspect()).expires.status).toBe("unknown");
 
     // Snapshot capture, inspect, list, restore, delete.
     const snap = await box.snapshot();

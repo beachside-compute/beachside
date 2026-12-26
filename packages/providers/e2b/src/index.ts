@@ -160,14 +160,16 @@ function nativeLifetime(seconds: number): number {
 
 const CompactObservation = SandboxInfoSchema.omit({ reference: true });
 
-/** Native build size: whole vCPUs and an even number of MiB, rounded up from the minimums. */
+/** Native build size: 1 or an even number of vCPUs and at least 128 even MiB, rounded up. */
 function templateBuildSize(minimums: ResourceMinimums | undefined) {
   if (!minimums) return undefined;
   const size: E2BTemplateSize = {};
 
-  if (minimums.vcpus !== undefined) size.cpuCount = Math.ceil(minimums.vcpus);
+  if (minimums.vcpus !== undefined)
+    size.cpuCount = minimums.vcpus <= 1 ? 1 : Math.ceil(minimums.vcpus / 2) * 2;
 
-  if (minimums.memoryMiB !== undefined) size.memoryMB = Math.ceil(minimums.memoryMiB / 2) * 2;
+  if (minimums.memoryMiB !== undefined)
+    size.memoryMB = Math.max(128, Math.ceil(minimums.memoryMiB / 2) * 2);
 
   return size;
 }
