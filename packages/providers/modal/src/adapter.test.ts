@@ -1221,12 +1221,19 @@ test("Modal resources reserve the configured size and inspect reports it", async
 
   const adapter = createModalAdapter(() => transport);
 
-  for (const [resources, expected] of [
+  for (const [resources, cores, expected] of [
+    [{ vcpus: 2, memoryMiB: 4096 }, 1, { status: "known", value: { vcpus: 2, memoryMiB: 4096 } }],
+    [
+      { vcpus: 0.1, memoryMiB: 1024 },
+      0.125,
+      { status: "known", value: { vcpus: 0.25, memoryMiB: 1024 } },
+    ],
     [
       { vcpus: 0.5, memoryMiB: 1024 },
+      0.25,
       { status: "known", value: { vcpus: 0.5, memoryMiB: 1024 } },
     ],
-    [{ vcpus: 2 }, { status: "unknown", reason: expect.any(String) }],
+    [{ vcpus: 2 }, 1, { status: "unknown", reason: expect.any(String) }],
   ] as const) {
     const client = await Beachside.connect({
       adapter,
@@ -1238,7 +1245,7 @@ test("Modal resources reserve the configured size and inspect reports it", async
       const box = await client.sandboxes.create({ environment: Image.prepared("im-fixture") });
       const { cpu, memoryMiB } = creates.at(-1)!;
       expect({ cpu, memoryMiB }).toEqual({
-        cpu: resources.vcpus,
+        cpu: cores,
         memoryMiB: "memoryMiB" in resources ? resources.memoryMiB : undefined,
       });
       expect((await box.inspect()).resources).toEqual(expected);

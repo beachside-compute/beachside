@@ -73,7 +73,7 @@ When no native size is big enough, `Beachside.connect` rejects with `UNSUPPORTED
 | Freestyle | Smallest Ubuntu base snapshot: `freestyle/ubuntu-sm` 2/4 GiB up to `freestyle/ubuntu-2xl` 32/64 GiB. Not with a custom `image`. |
 | Archil    | Exact size: vCPUs rounded up to a whole number (1 to 32), memory as given (256 MiB to 64 GiB).                                  |
 | exe.dev   | Smallest whole vCPU count (1 to 32) with 2 GiB per vCPU, sent as `--cpu` and `--memory`. Pools and plans cap the size.          |
-| Modal     | Reserved exactly as given; `vcpus` may be fractional. Reported only when both numbers are set.                                  |
+| Modal     | Reserves one physical core per 2 vCPUs, at least 0.25 vCPU, and memory as given. Reported only when both numbers are set.       |
 | Daytona   | Applied when the adapter builds a snapshot from an OCI image. A prepared snapshot must already meet the size.                   |
 | E2B       | Applied when the adapter builds a template from an OCI image. A prepared template must already meet the size.                   |
 

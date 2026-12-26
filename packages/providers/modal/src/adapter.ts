@@ -60,8 +60,8 @@ const Configuration = z
       ])
       .default(DEFAULT_IMAGE),
     /**
-     * Minimum size, reserved exactly: `vcpus` becomes Modal's CPU reservation (fractions allowed) and
-     * `memoryMiB` its memory reservation. Unset dimensions take Modal's defaults.
+     * Minimum size: `vcpus` (fractions allowed) reserves half as many Modal physical cores, at least
+     * 0.125, and `memoryMiB` is reserved as given. Unset dimensions take Modal's defaults.
      */
     resources: ResourceMinimums.optional(),
     /**
@@ -216,7 +216,11 @@ type PreparedCreate = {
   networkPolicy: string;
 };
 
-/** Modal does not report reservations back, so the adapter records the full one in a tag. */
+/** Modal's `cpu` counts physical cores, each two vCPUs, and reserves at least 0.125 of one. */
+const VCPUS_PER_CORE = 2;
+const MIN_CORES = 0.125;
+
+/** Modal does not report reservations back, so the adapter records the full one, in vCPUs, in a tag. */
 const RESOURCES_TAG = "beachside_resources";
 
 function recordSize(record: RecordValue): Fact<SandboxResources> {
@@ -476,13 +480,14 @@ export function createModalAdapter(
           if (config.preview.access === "public" && config.preview.ports.length)
             request.encryptedPorts = [...config.preview.ports];
 
-          if (config.resources?.vcpus !== undefined) request.cpu = config.resources.vcpus;
+          if (config.resources?.vcpus !== undefined)
+            request.cpu = Math.max(config.resources.vcpus / VCPUS_PER_CORE, MIN_CORES);
 
           if (config.resources?.memoryMiB !== undefined)
             request.memoryMiB = config.resources.memoryMiB;
 
           if (request.cpu !== undefined && request.memoryMiB !== undefined)
-            request.tags[RESOURCES_TAG] = `${request.cpu}/${request.memoryMiB}`;
+            request.tags[RESOURCES_TAG] = `${request.cpu * VCPUS_PER_CORE}/${request.memoryMiB}`;
 
           if (input.ociReference) request.ociReference = input.ociReference;
 
