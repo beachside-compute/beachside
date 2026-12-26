@@ -1,5 +1,11 @@
 # @beachside/render
 
+## 0.29.0
+
+### Minor Changes
+
+- [#504](https://github.com/beachside-compute/beachside/pull/504) [`c4d357c`](https://github.com/beachside-compute/beachside/commit/c4d357c107e3d2846c016752df18fa7f2c5d7637) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Add Render's `16c-32g`, `32c-64g` and `32c-128g` plans to `resources`, and stop reporting a stale deadline after a suspend. Render restarts the runtime timeout on resume without reporting the new deadline, so `inspect().expires` is now `unknown` once a sandbox has been suspended.
+
 ## 0.28.0
 
 ### Minor Changes

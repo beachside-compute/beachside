@@ -1,5 +1,11 @@
 # @beachside/e2b
 
+## 0.28.3
+
+### Patch Changes
+
+- [#504](https://github.com/beachside-compute/beachside/pull/504) [`c4d357c`](https://github.com/beachside-compute/beachside/commit/c4d357c107e3d2846c016752df18fa7f2c5d7637) Thanks [@pandemicsyn](https://github.com/pandemicsyn)! - Round template builds up to a CPU count E2B accepts. E2B takes 1 or an even number of vCPUs and at least 128 MiB, so `resources: { vcpus: 3 }` was refused; it now builds with 4.
+
 ## 0.28.2
 
 ### Patch Changes
